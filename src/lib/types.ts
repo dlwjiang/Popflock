@@ -1,0 +1,128 @@
+export type AuthorColorId =
+  | "terracotta"
+  | "cobalt"
+  | "emerald"
+  | "amber"
+  | "plum"
+  | "teal"
+  | "crimson"
+  | "indigo"
+  | "olive"
+  | "magenta"
+  | "slate"
+  | "ochre";
+
+export interface AuthorColor {
+  id: AuthorColorId;
+  label: string;
+  hex: string;
+  softBg: string;
+  border: string;
+  text: string;
+  darkSoftBg: string;
+  darkBorder: string;
+  darkText: string;
+}
+
+export type AiOrganizeMode = "organize" | "summary" | "actions" | "handoff";
+
+export interface PinnedAiSummary {
+  mode: AiOrganizeMode;
+  title: string;
+  content: string;
+  generatedAt: string;
+  model: string;
+  slotCount: number;
+  isFallback?: boolean;
+}
+
+export interface CacheRecord {
+  slug: string;
+  prompt: string;
+  hostTokenHash: string;
+  pinHash: string | null;
+  isBlind: boolean;
+  isFrozen: boolean;
+  votingEnabled: boolean;
+  maxVotesPerAuthor: number; // 0 = unlimited
+  pinnedAiSummary: PinnedAiSummary | null;
+  expiresAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SlotRecord {
+  id: string;
+  cacheSlug: string;
+  authorTokenHash: string;
+  displayName: string;
+  colorId: AuthorColorId;
+  content: string;
+  isHost: boolean;
+  isAgent: boolean;
+  isHidden: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VoteRecord {
+  cacheSlug: string;
+  voterSlotId: string;
+  targetSlotId: string;
+  createdAt: string;
+}
+
+export type MaskedSizeBucket = "empty" | "short" | "medium" | "long";
+
+export interface PublicSlotView {
+  id: string;
+  displayName: string;
+  colorId: AuthorColorId;
+  content: string;
+  contentLength: number;
+  maskedSize?: MaskedSizeBucket;
+  isMasked: boolean;
+  isMine: boolean;
+  isHost: boolean;
+  isAgent: boolean;
+  isHidden: boolean;
+  voteCount: number;
+  votedByMe: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicCacheView {
+  slug: string;
+  prompt: string;
+  hasPin: boolean;
+  isBlind: boolean;
+  isFrozen: boolean;
+  votingEnabled: boolean;
+  maxVotesPerAuthor: number;
+  myVotesUsed: number;
+  isHost: boolean;
+  mySlotId: string | null;
+  pinnedAiSummary: PinnedAiSummary | null;
+  expiresAt: string;
+  createdAt: string;
+  updatedAt: string;
+  storageMode: "supabase" | "local";
+  aiConfigured: boolean;
+  slots: PublicSlotView[];
+  hiddenCount: number;
+}
+
+export interface CacheSyncEvent {
+  type: "sync";
+  slug: string;
+  updatedAt: string;
+}
+
+export interface RecentCacheEntry {
+  slug: string;
+  prompt: string;
+  colorId?: AuthorColorId;
+  displayName?: string;
+  visitedAt: string;
+}

@@ -1,0 +1,10 @@
+node_modules/
+.next/
+out/
+.env
+.env*.local
+.geocache-local.json
+.geocache-local.json.tmp
+.DS_Store
+*.tsbuildinfo
+next-env.d.ts

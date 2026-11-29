@@ -1,0 +1,17 @@
+{
+  "name": "Geocache",
+  "short_name": "Geocache",
+  "description": "Drop a live shared cache at a two-word address. Every participant gets a protected, color-locked lane.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF9F6",
+  "theme_color": "#FAF9F6",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
