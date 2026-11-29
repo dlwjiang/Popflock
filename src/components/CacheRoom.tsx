@@ -1130,10 +1130,10 @@ export function CacheRoom({ slug }: { slug: string }) {
       : Math.max(0, view.maxVotesPerAuthor - view.myVotesUsed);
 
   return (
-    <div ref={roomRef} className="flex min-h-dvh flex-col pb-24 md:pb-10">
+    <div ref={roomRef} className="flex min-h-dvh flex-col pb-16 md:pb-10">
       {/* Sticky Minimal Top Chrome */}
       <header inert={overlayOpen} className="sticky top-0 z-30 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/90 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3.5 sm:px-6">
+        <div className="mx-auto flex h-12 max-w-6xl items-center justify-between gap-2 px-2.5 sm:h-14 sm:px-6">
           {/* Left: Home + 2-Word Coordinate Pill */}
           <div className="flex min-w-0 items-center gap-1 sm:gap-2">
             <Link
@@ -1271,10 +1271,10 @@ export function CacheRoom({ slug }: { slug: string }) {
       </header>
 
       {/* Main Content */}
-      <main inert={overlayOpen} className="mx-auto w-full max-w-6xl flex-1 px-3.5 pt-4 sm:px-6 sm:pt-6">
+      <main inert={overlayOpen} className="mx-auto w-full max-w-6xl flex-1 px-2.5 pt-2.5 sm:px-6 sm:pt-6">
         {/* Prompt & Active Mode Strip */}
         {(view.prompt || view.isHost || view.isBlind || view.isFrozen || view.votingEnabled) && (
-          <div className="mb-4 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="mb-2.5 flex flex-col gap-1.5 sm:mb-4 sm:flex-row sm:items-center sm:justify-between sm:gap-2.5">
             <div className="min-w-0 flex-1">
               {editingPromptInline && view.isHost ? (
                 <form
@@ -1341,16 +1341,16 @@ export function CacheRoom({ slug }: { slug: string }) {
             </div>
 
             {/* Active Mode Pills */}
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
               {view.isBlind && (
-                <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/70 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+                <div className="inline-flex items-center gap-1 rounded-full border border-amber-300/70 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200 sm:gap-1.5 sm:px-2.5 sm:py-1 sm:text-xs">
                   <EyeOff className="h-3 w-3" />
                   <span>{isZh ? "盲写模式" : "Blind Mode"}</span>
                   {view.isHost && (
                     <button
                       type="button"
                       onClick={() => handleHostPatch({ isBlind: false })}
-                      className="active:scale-[0.97] ml-1 inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white transition hover:bg-emerald-700"
+                      className="active:scale-[0.97] ml-0.5 inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white transition hover:bg-emerald-700 sm:ml-1 sm:text-[11px]"
                     >
                       <Eye className="h-3 w-3" />
                       {isZh ? "全部揭晓" : "Reveal all"}
@@ -1360,15 +1360,15 @@ export function CacheRoom({ slug }: { slug: string }) {
               )}
 
               {view.isFrozen && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-sky-300/70 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-900 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-200">
+                <span className="inline-flex items-center gap-1 rounded-full border border-sky-300/70 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-900 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-200 sm:px-2.5 sm:py-1 sm:text-xs">
                   <Snowflake className="h-3 w-3" />
                   {isZh ? "已冻结" : "Frozen"}
                 </span>
               )}
 
               {view.votingEnabled && view.maxVotesPerAuthor > 0 && mySlot && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)]">
-                  <ThumbsUp className="h-3 w-3" />
+                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] sm:px-2.5 sm:py-1 sm:text-[11px]">
+                  <ThumbsUp className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
                   {isZh
                     ? `剩余 ${votesRemaining}/${view.maxVotesPerAuthor} 票`
                     : votesRemaining === 0
@@ -1377,8 +1377,8 @@ export function CacheRoom({ slug }: { slug: string }) {
                 </span>
               )}
 
-              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] text-[var(--ink-muted)]">
-                <Clock className="h-3 w-3" />
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2 py-0.5 text-[10px] text-[var(--ink-muted)] sm:px-2.5 sm:py-1 sm:text-[11px]">
+                <Clock className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
                 {formatTimeRemaining(view.expiresAt, undefined, locale)}
               </span>
             </div>
@@ -1409,7 +1409,7 @@ export function CacheRoom({ slug }: { slug: string }) {
 
         {/* Minimal View / Sort / Search Toolbar (only when 2+ lanes) */}
         {view.slots.length > 1 && (
-          <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5 sm:mb-3.5 sm:gap-2">
             <div className="flex items-center gap-1">
               {(
                 [
@@ -1472,8 +1472,8 @@ export function CacheRoom({ slug }: { slug: string }) {
         <div
           className={
             compact
-              ? "mx-auto flex max-w-3xl flex-col gap-2.5"
-              : "grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3"
+              ? "mx-auto flex max-w-3xl flex-col gap-1.5 sm:gap-2.5"
+              : "grid grid-cols-1 gap-2 sm:gap-3.5 md:grid-cols-2 xl:grid-cols-3"
           }
         >
           {visibleSlots.map((slot) => (
@@ -1518,7 +1518,7 @@ export function CacheRoom({ slug }: { slug: string }) {
 
         {/* Helpful invitation footer when solo */}
         {view.slots.length === 1 && (
-          <div className="mt-6 flex flex-col items-center justify-between gap-3 rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-card)]/60 p-5 text-center sm:flex-row sm:text-left">
+          <div className="mt-3 flex flex-col items-center justify-between gap-2.5 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-card)]/60 p-3.5 text-center sm:mt-6 sm:flex-row sm:gap-3 sm:rounded-2xl sm:p-5 sm:text-left">
             <div>
               <p className="text-sm font-medium">
                 {isZh ? "正在等待其他人加入" : "Waiting for others to join"}{" "}
@@ -1554,14 +1554,14 @@ export function CacheRoom({ slug }: { slug: string }) {
       <nav
         inert={overlayOpen}
         aria-label={isZh ? "移动端快捷操作" : "Mobile quick actions"}
-        className="safe-pb fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/95 px-3 pt-2 backdrop-blur-md md:hidden"
+        className="safe-pb fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/95 px-2 pt-1 backdrop-blur-md md:hidden"
       >
-        <div className="mx-auto grid max-w-md grid-cols-4 gap-1.5">
+        <div className="mx-auto grid max-w-md grid-cols-4 gap-1">
           <button
             type="button"
             onClick={focusMyLane}
             disabled={!mySlot}
-            className="transition active:scale-[0.97] flex flex-col items-center gap-1 rounded-xl py-1.5 text-[11px] font-medium text-[var(--ink-primary)] active:bg-[var(--bg-subtle)] disabled:opacity-40"
+            className="transition active:scale-[0.97] flex flex-col items-center gap-0.5 rounded-lg py-1 text-[10px] font-medium text-[var(--ink-primary)] active:bg-[var(--bg-subtle)] disabled:opacity-40"
           >
             <PenLine className="h-4 w-4" />
             <span>{isZh ? "我的泳道" : "My Lane"}</span>
@@ -1570,7 +1570,7 @@ export function CacheRoom({ slug }: { slug: string }) {
           <button
             type="button"
             onClick={handleToggleAiPanel}
-            className="transition active:scale-[0.97] flex flex-col items-center gap-1 rounded-xl py-1.5 text-[11px] font-medium text-[var(--ink-primary)] active:bg-[var(--bg-subtle)]"
+            className="transition active:scale-[0.97] flex flex-col items-center gap-0.5 rounded-lg py-1 text-[10px] font-medium text-[var(--ink-primary)] active:bg-[var(--bg-subtle)]"
           >
             <Sparkles className="h-4 w-4" />
             <span>{isZh ? "整理" : "Organize"}</span>
@@ -1579,7 +1579,7 @@ export function CacheRoom({ slug }: { slug: string }) {
           <button
             type="button"
             onClick={() => openOverlay("share")}
-            className="transition active:scale-[0.97] flex flex-col items-center gap-1 rounded-xl py-1.5 text-[11px] font-medium text-[var(--ink-primary)] active:bg-[var(--bg-subtle)]"
+            className="transition active:scale-[0.97] flex flex-col items-center gap-0.5 rounded-lg py-1 text-[10px] font-medium text-[var(--ink-primary)] active:bg-[var(--bg-subtle)]"
           >
             <Share2 className="h-4 w-4" />
             <span>{isZh ? "分享" : "Share"}</span>
@@ -1588,7 +1588,7 @@ export function CacheRoom({ slug }: { slug: string }) {
           <button
             type="button"
             onClick={() => (view.isHost ? openOverlay("host") : openOverlay("api"))}
-            className="transition active:scale-[0.97] flex flex-col items-center gap-1 rounded-xl py-1.5 text-[11px] font-medium text-[var(--ink-primary)] active:bg-[var(--bg-subtle)]"
+            className="transition active:scale-[0.97] flex flex-col items-center gap-0.5 rounded-lg py-1 text-[10px] font-medium text-[var(--ink-primary)] active:bg-[var(--bg-subtle)]"
           >
             {view.isHost ? (
               <>

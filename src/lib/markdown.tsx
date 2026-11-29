@@ -281,7 +281,7 @@ export function SimpleMarkdown({
   }
 
   return (
-    <div className={`text-[var(--ink-primary)] break-words ${className}`}>
+    <div className={`text-[var(--ink-primary)] break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 ${className}`}>
       {blocks}
     </div>
   );
