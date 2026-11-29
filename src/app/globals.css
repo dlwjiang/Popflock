@@ -37,8 +37,8 @@ body {
   background-color: var(--bg-canvas);
   color: var(--ink-primary);
   font-family:
-    "SF Pro Text", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI",
-    Roboto, sans-serif;
+    "SF Pro Text", "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -51,6 +51,15 @@ body {
 
 .safe-pb {
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+/* Prevent iOS Safari from auto-zooming on focus when an input computes below 16px */
+@supports (-webkit-touch-callout: none) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  textarea,
+  select {
+    font-size: max(16px, 1em);
+  }
 }
 
 .landing-dot-grid {
@@ -168,6 +177,60 @@ body {
   animation: hubPingDark 2.4s ease-out infinite;
 }
 
+@keyframes panelEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.99);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes toastEnter {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 10px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@keyframes shimmerSlide {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.ease-spring {
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-panel-enter {
+  animation: panelEnter 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-toast-enter {
+  animation: toastEnter 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--bg-subtle) 25%,
+    var(--bg-hover) 50%,
+    var(--bg-subtle) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmerSlide 1.4s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-subtle-pulse,
   .animate-packet-flow,
@@ -175,7 +238,10 @@ body {
   .animate-packet-flow-delayed-2,
   .animate-cursor-blink,
   .animate-soft-reveal,
-  .animate-hub-ping {
+  .animate-hub-ping,
+  .animate-panel-enter,
+  .animate-toast-enter,
+  .animate-shimmer {
     animation: none !important;
   }
 }

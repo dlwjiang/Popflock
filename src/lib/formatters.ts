@@ -73,8 +73,22 @@ export function formatCacheAsPlainText(view: PublicCacheView): string {
   return lines.join("\n") + "\n";
 }
 
-export function formatRelativeTime(iso: string, nowMs = Date.now()): string {
+export function formatRelativeTime(
+  iso: string,
+  nowMs = Date.now(),
+  locale: "en" | "zh" = "en"
+): string {
   const diffSec = Math.max(0, Math.floor((nowMs - new Date(iso).getTime()) / 1000));
+  if (locale === "zh") {
+    if (diffSec < 10) return "刚刚";
+    if (diffSec < 60) return `${diffSec}秒前`;
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}分钟前`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}小时前`;
+    const diffDays = Math.floor(diffHr / 24);
+    return `${diffDays}天前`;
+  }
   if (diffSec < 10) return "just now";
   if (diffSec < 60) return `${diffSec}s ago`;
   const diffMin = Math.floor(diffSec / 60);
@@ -85,8 +99,23 @@ export function formatRelativeTime(iso: string, nowMs = Date.now()): string {
   return `${diffDays}d ago`;
 }
 
-export function formatTimeRemaining(expiresAt: string, nowMs = Date.now()): string {
+export function formatTimeRemaining(
+  expiresAt: string,
+  nowMs = Date.now(),
+  locale: "en" | "zh" = "en"
+): string {
   const diffMs = new Date(expiresAt).getTime() - nowMs;
+  if (locale === "zh") {
+    if (diffMs <= 0) return "已过期";
+    const hours = Math.floor(diffMs / (1000 * 60 * 60));
+    if (hours < 1) {
+      const mins = Math.max(1, Math.ceil(diffMs / (1000 * 60)));
+      return `剩余 ${mins} 分钟`;
+    }
+    if (hours < 48) return `剩余 ${hours} 小时`;
+    const days = Math.ceil(hours / 24);
+    return `剩余 ${days} 天`;
+  }
   if (diffMs <= 0) return "Expired";
   const hours = Math.floor(diffMs / (1000 * 60 * 60));
   if (hours < 1) {

@@ -39,33 +39,48 @@ export async function emitCacheSync(slug: string): Promise<void> {
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   if (!supabaseUrl || !serviceKey) return;
 
-  try {
-    const endpoint = `${supabaseUrl.replace(/\/+$/, "")}/realtime/v1/api/broadcast`;
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      apikey: serviceKey,
-    };
-    // Legacy service_role JWTs expect Authorization: Bearer; newer opaque
-    // sb_secret_... keys are authenticated via the apikey header alone.
-    if (!serviceKey.startsWith("sb_")) {
-      headers.Authorization = `Bearer ${serviceKey}`;
-    }
+  const baseUrl = supabaseUrl.replace(/\/+$/, "");
+  const topic = `geocache:${slug}`;
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    apikey: serviceKey,
+  };
+  // Legacy service_role JWTs expect Authorization: Bearer; newer opaque
+  // sb_secret_... keys are authenticated via the apikey header alone.
+  if (!serviceKey.startsWith("sb_")) {
+    headers.Authorization = `Bearer ${serviceKey}`;
+  }
 
-    await fetch(endpoint, {
+  try {
+    // Primary: Realtime v2 single-event HTTP Broadcast endpoint (matches supabase-js httpSend)
+    const v2Url = `${baseUrl}/realtime/v1/api/broadcast/${encodeURIComponent(topic)}/events/sync`;
+    const res = await fetch(v2Url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(event),
+      signal: AbortSignal.timeout(2500),
+    });
+
+    if (res.ok) return;
+
+    // Fallback: batch broadcast endpoint for older Realtime servers
+    const batchUrl = `${baseUrl}/realtime/v1/api/broadcast`;
+    await fetch(batchUrl, {
       method: "POST",
       headers,
       body: JSON.stringify({
         messages: [
           {
-            topic: `geocache:${slug}`,
+            topic,
             event: "sync",
             payload: event,
+            private: false,
           },
         ],
       }),
       signal: AbortSignal.timeout(2500),
     });
   } catch {
-    // Best-effort realtime notification; clients also gracefully poll as fallback.
+    // Best-effort realtime notification; clients also gracefully sync via WebSocket & poll.
   }
 }

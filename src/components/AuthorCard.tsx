@@ -16,8 +16,24 @@ import {
 } from "lucide-react";
 import { getAuthorColor } from "@/lib/colors";
 import { formatRelativeTime } from "@/lib/formatters";
+import { useLocale } from "@/lib/i18n";
 import { SimpleMarkdown } from "@/lib/markdown";
 import type { PublicSlotView } from "@/lib/types";
+
+const ZH_COLOR_LABELS: Record<PublicSlotView["colorId"], string> = {
+  terracotta: "陶土红",
+  cobalt: "钴蓝",
+  emerald: "祖母绿",
+  amber: "琥珀色",
+  plum: "梅紫",
+  teal: "蓝绿色",
+  crimson: "绯红",
+  indigo: "靛蓝",
+  olive: "橄榄绿",
+  magenta: "品红",
+  slate: "板岩灰",
+  ochre: "赭石色",
+};
 
 interface AuthorCardProps {
   slot: PublicSlotView;
@@ -58,6 +74,7 @@ export function AuthorCard({
   onToggleVote,
   onToggleHide,
 }: AuthorCardProps) {
+  const { locale, isZh } = useLocale();
   const color = getAuthorColor(slot.colorId);
   const [editingName, setEditingName] = useState(false);
   const [nameInput, setNameInput] = useState(slot.displayName);
@@ -68,9 +85,11 @@ export function AuthorCard({
   const nameInputRef = useRef<HTMLInputElement>(null);
 
   const currentText = slot.isMine ? (draftContent ?? slot.content) : slot.content;
-  const wordCount = currentText.trim()
-    ? currentText.trim().split(/\s+/).length
-    : 0;
+  const textCount = !currentText.trim()
+    ? 0
+    : isZh
+      ? Array.from(currentText.replace(/\s/g, "")).length
+      : currentText.trim().split(/\s+/).length;
 
   useEffect(() => {
     if (!slot.isMine || !editorRef?.current) return;
@@ -126,8 +145,8 @@ export function AuthorCard({
     setTimeout(() => setBarrierFlash(false), 1800);
   };
 
-  const voteDisabled =
-    isFrozen || slot.isMasked || (!slot.votedByMe && !canCastMoreVotes);
+  const voteDisabled = isFrozen || slot.isMasked || slot.isHidden;
+  const voteLimitReached = !slot.votedByMe && !canCastMoreVotes;
 
   // Coarse frosted lines for Blind Mode (never leaks exact character count)
   const maskedLineCount =
@@ -144,17 +163,10 @@ export function AuthorCard({
   return (
     <article
       data-slot-id={slot.id}
-      style={
+      className={`group relative flex flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] transition ${
         slot.isMine
-          ? {
-              boxShadow: `0 4px 20px rgba(0,0,0,0.045), 0 0 0 1px color-mix(in srgb, ${color.hex} 34%, var(--border-strong))`,
-            }
-          : undefined
-      }
-      className={`group relative flex flex-col overflow-hidden rounded-xl border transition ${
-        slot.isMine
-          ? "border-transparent bg-[var(--bg-card)]"
-          : "border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-[0_1px_2px_rgba(0,0,0,0.02)] hover:border-[var(--border-strong)]"
+          ? "shadow-[0_4px_20px_rgba(0,0,0,0.045)]"
+          : "shadow-[0_1px_2px_rgba(0,0,0,0.02)] hover:border-[var(--border-strong)]"
       } ${slot.isHidden ? "opacity-55" : ""}`}
     >
       {/* Card Header — Archival tinted cap with solid immutable color badge */}
@@ -169,7 +181,9 @@ export function AuthorCard({
         <div className="flex min-w-0 items-center gap-2.5">
           {/* Immutable Author Color Swatch */}
           <span
-            title={`Fixed session color: ${color.label} (cannot be changed)`}
+            title={isZh
+              ? `本次会话的固定颜色：${ZH_COLOR_LABELS[color.id]}`
+              : `Fixed session color: ${color.label} (cannot be changed)`}
             style={{ backgroundColor: color.hex }}
             className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[11px] font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]"
           >
@@ -181,7 +195,7 @@ export function AuthorCard({
             {(isOnlineRemote || slot.isMine) && (
               <span
                 className="absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-card)]"
-                title="Active now"
+                title={isZh ? "当前在线" : "Active now"}
               />
             )}
           </span>
@@ -202,15 +216,15 @@ export function AuthorCard({
                   setEditingName(false);
                 }
               }}
-              aria-label="Edit your display name"
-              className="min-w-0 max-w-[170px] rounded border border-[var(--ink-primary)] bg-[var(--bg-card)] px-1.5 py-0.5 text-sm font-semibold outline-none"
+              aria-label={isZh ? "编辑你的昵称" : "Edit your display name"}
+              className="min-w-0 max-w-[170px] rounded border border-[var(--ink-primary)] bg-[var(--bg-card)] px-1.5 py-0.5 text-base font-semibold outline-none sm:text-sm"
             />
           ) : slot.isMine ? (
             <button
               type="button"
               disabled={isFrozen}
               onClick={() => setEditingName(true)}
-              title="Click to rename yourself (your color stays fixed)"
+              title={isZh ? "点击修改昵称，颜色保持固定" : "Click to rename yourself (your color stays fixed)"}
               className="inline-flex min-w-0 items-center gap-1 rounded px-1 py-0.5 text-left text-sm font-semibold transition hover:bg-[var(--bg-subtle)] disabled:cursor-default"
             >
               <span className="truncate">{slot.displayName}</span>
@@ -233,27 +247,27 @@ export function AuthorCard({
               }}
               className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
             >
-              You
+              {isZh ? "你" : "You"}
             </span>
           )}
           {slot.isAgent && (
             <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
               <Bot className="h-2.5 w-2.5" />
-              Agent
+              {isZh ? "智能体" : "Agent"}
             </span>
           )}
           {slot.isHost && (
             <span
-              title="Cache host"
+              title={isZh ? "空间主持人" : "Cache host"}
               className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]"
             >
               <Crown className="h-2.5 w-2.5" />
-              Host
+              {isZh ? "主持" : "Host"}
             </span>
           )}
           {slot.isHidden && (
             <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-200">
-              Hidden
+              {isZh ? "已隐藏" : "Hidden"}
             </span>
           )}
         </div>
@@ -269,7 +283,7 @@ export function AuthorCard({
                 className="h-1.5 w-1.5 rounded-full"
                 style={{ backgroundColor: color.hex }}
               />
-              writing
+              {isZh ? "正在输入" : "writing"}
             </span>
           )}
 
@@ -281,7 +295,7 @@ export function AuthorCard({
                   onClick={() => setPreviewMode((v) => !v)}
                   className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)]"
                 >
-                  {previewMode ? "Write" : "Preview"}
+                  {previewMode ? (isZh ? "编辑" : "Write") : (isZh ? "预览" : "Preview")}
                 </button>
               )}
               {saveStatus === "error" ? (
@@ -290,24 +304,27 @@ export function AuthorCard({
                   onClick={() => onRetrySave?.()}
                   className="rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-semibold text-red-700 hover:bg-red-200 dark:bg-red-950 dark:text-red-300"
                 >
-                  Retry save
+                  {isZh ? "重试保存" : "Retry save"}
                 </button>
               ) : (
                 <span className="text-[11px] text-[var(--ink-muted)]">
                   {saveStatus === "saving"
-                    ? "Saving…"
+                    ? (isZh ? "保存中…" : "Saving…")
                     : saveStatus === "saved"
-                      ? "Saved"
-                      : formatRelativeTime(slot.updatedAt)}
+                      ? (isZh ? "已保存" : "Saved")
+                      : formatRelativeTime(slot.updatedAt, undefined, locale)}
                 </span>
               )}
             </div>
           ) : (
             <span
-              title={`Protected barrier — only ${slot.displayName} can edit this lane`}
+              aria-label={isZh ? "已保护" : "Locked"}
+              title={isZh
+                ? `此泳道受保护，仅「${slot.displayName}」可编辑`
+                : `Protected lane. Only ${slot.displayName} can edit it.`}
               className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]"
             >
-              <span>{formatRelativeTime(slot.updatedAt)}</span>
+              <span>{formatRelativeTime(slot.updatedAt, undefined, locale)}</span>
               <Lock className="h-3 w-3 opacity-70" />
             </span>
           )}
@@ -328,8 +345,8 @@ export function AuthorCard({
               ) : (
                 <p className="text-sm italic text-[var(--ink-muted)]">
                   {isFrozen
-                    ? "Cache is frozen (read-only)."
-                    : "Nothing to preview yet."}
+                    ? (isZh ? "空间已冻结，仅可查看。" : "Cache is frozen (read-only).")
+                    : (isZh ? "暂无内容可预览。" : "Nothing to preview yet.")}
                 </p>
               )}
             </div>
@@ -338,9 +355,10 @@ export function AuthorCard({
               ref={editorRef}
               value={currentText}
               onChange={(e) => onDraftChange?.(e.target.value)}
-              placeholder="Write in your protected lane… Markdown, links, code, or votes all work."
+              placeholder={isZh ? "在你的专属泳道中记录想法…支持 Markdown、链接和代码。" : "Write in your protected lane… Markdown, links, code, or votes all work."}
+              aria-label={isZh ? "编辑我的泳道" : "Edit my lane"}
               rows={compact ? 3 : 5}
-              className="w-full resize-y bg-transparent text-sm leading-relaxed text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)]/65"
+              className="w-full resize-y bg-transparent text-base leading-relaxed text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)]/65 sm:text-sm"
             />
           )
         ) : slot.isMasked ? (
@@ -359,12 +377,12 @@ export function AuthorCard({
               </div>
             ) : (
               <p className="text-xs italic text-[var(--ink-muted)]">
-                Waiting for entry…
+                {isZh ? "等待填写…" : "Waiting for entry…"}
               </p>
             )}
             <div className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
               <EyeOff className="h-3 w-3" />
-              <span>Sealed in barrier until host reveals</span>
+              <span>{isZh ? "已封存，等待主持人揭晓" : "Sealed in barrier until host reveals"}</span>
             </div>
           </div>
         ) : (
@@ -376,13 +394,15 @@ export function AuthorCard({
               <SimpleMarkdown content={currentText} />
             ) : (
               <p className="text-sm italic text-[var(--ink-muted)]">
-                {isTypingRemote ? "Typing…" : "Empty lane"}
+                {isTypingRemote ? (isZh ? "正在输入…" : "Typing…") : (isZh ? "暂无内容" : "Empty lane")}
               </p>
             )}
             {barrierFlash && (
               <p className="mt-2 inline-flex items-center gap-1 rounded-md bg-[var(--bg-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)]">
                 <Shield className="h-3 w-3" />
-                Protected barrier — only {slot.displayName} can edit this card.
+                {isZh
+                  ? `此泳道受保护，仅「${slot.displayName}」可编辑。`
+                  : `Protected lane. Only ${slot.displayName} can edit this card.`}
               </p>
             )}
           </div>
@@ -396,17 +416,20 @@ export function AuthorCard({
             <button
               type="button"
               disabled={voteDisabled}
+              aria-pressed={slot.votedByMe}
               onClick={() => onToggleVote?.(slot.id)}
               title={
                 isFrozen
-                  ? "Voting locked while frozen"
-                  : slot.isMasked
-                    ? "Reveal barriers before voting"
-                    : slot.votedByMe
-                      ? "Remove your vote"
-                      : canCastMoreVotes
-                        ? "Upvote this lane"
-                        : "Vote limit reached — remove another vote first"
+                  ? (isZh ? "空间冻结期间无法投票" : "Voting locked while frozen")
+                  : slot.isHidden
+                    ? (isZh ? "隐藏的泳道无法投票" : "Voting is unavailable on hidden lanes")
+                    : slot.isMasked
+                      ? (isZh ? "揭晓后即可投票" : "Reveal lanes before voting")
+                      : slot.votedByMe
+                        ? (isZh ? "撤回点赞" : "Remove your vote")
+                        : voteLimitReached
+                          ? (isZh ? "点赞票已用完，请先撤回一票" : "Vote limit reached. Remove another vote first")
+                          : (isZh ? "为这条泳道点赞" : "Upvote this lane")
               }
               style={
                 slot.votedByMe
@@ -417,16 +440,16 @@ export function AuthorCard({
                     }
                   : undefined
               }
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium transition active:scale-[0.97] ${
                 slot.votedByMe
                   ? ""
                   : "border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
-              } disabled:cursor-not-allowed disabled:opacity-45`}
+              } ${voteLimitReached ? "opacity-55" : ""} disabled:cursor-not-allowed disabled:opacity-45`}
             >
               <ChevronUp className="h-3.5 w-3.5" />
               <span>{slot.voteCount}</span>
               {isTopVoted && slot.voteCount > 0 && (
-                <span className="ml-0.5 text-[10px] font-semibold opacity-80">Top</span>
+                <span className="ml-0.5 text-[10px] font-semibold opacity-80">{isZh ? "最高" : "Top"}</span>
               )}
             </button>
           )}
@@ -434,7 +457,9 @@ export function AuthorCard({
           {slot.isMine && (
             <span className="hidden items-center gap-1 text-[11px] text-[var(--ink-muted)] sm:inline-flex">
               <Shield className="h-3 w-3" />
-              {wordCount > 0 ? `${wordCount} ${wordCount === 1 ? "word" : "words"}` : "Only you can edit"}
+              {textCount > 0
+                ? (isZh ? `${textCount} 个字符` : `${textCount} ${textCount === 1 ? "word" : "words"}`)
+                : (isZh ? "仅你可编辑" : "Only you can edit")}
             </span>
           )}
         </div>
@@ -450,7 +475,7 @@ export function AuthorCard({
                 }}
                 className="rounded-md bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white transition hover:bg-red-700"
               >
-                Clear?
+                {isZh ? "确认清空？" : "Clear?"}
               </button>
             ) : (
               <button
@@ -462,7 +487,7 @@ export function AuthorCard({
                     onDraftChange?.("");
                   }
                 }}
-                title="Clear your lane"
+                title={isZh ? "清空你的泳道" : "Clear your lane"}
                 className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
               >
                 <Trash2 className="h-3 w-3" />
@@ -474,18 +499,18 @@ export function AuthorCard({
             <button
               type="button"
               onClick={handleCopy}
-              title="Copy text"
+              title={isZh ? "复制内容" : "Copy text"}
               className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
             >
               {copied ? (
                 <>
                   <Check className="h-3 w-3 text-emerald-600" />
-                  <span className="text-emerald-600">Copied</span>
+                  <span className="text-emerald-600">{isZh ? "已复制" : "Copied"}</span>
                 </>
               ) : (
                 <>
                   <Copy className="h-3 w-3" />
-                  <span className="hidden sm:inline">Copy</span>
+                  <span className="hidden sm:inline">{isZh ? "复制" : "Copy"}</span>
                 </>
               )}
             </button>
@@ -495,13 +520,15 @@ export function AuthorCard({
             <button
               type="button"
               onClick={() => onToggleHide(slot.id, !slot.isHidden)}
-              title={slot.isHidden ? "Restore hidden lane" : "Hide lane from room"}
+              title={slot.isHidden
+                ? (isZh ? "恢复已隐藏的泳道" : "Restore hidden lane")
+                : (isZh ? "在空间中隐藏此泳道" : "Hide lane from room")}
               className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
             >
               {slot.isHidden ? (
                 <>
                   <Eye className="h-3 w-3" />
-                  <span>Restore</span>
+                  <span>{isZh ? "恢复" : "Restore"}</span>
                 </>
               ) : (
                 <EyeOff className="h-3 w-3" />

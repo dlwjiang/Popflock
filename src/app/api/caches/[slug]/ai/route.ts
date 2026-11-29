@@ -26,10 +26,12 @@ export async function POST(req: Request, { params }: RouteParams) {
       mode?: AiOrganizeMode;
       customPrompt?: string;
       pinResult?: boolean;
+      locale?: "en" | "zh";
     }>(req);
 
     const mode: AiOrganizeMode =
       body.mode && ALLOWED_MODES.has(body.mode) ? body.mode : "organize";
+    const locale: "en" | "zh" = body.locale === "zh" ? "zh" : "en";
 
     const cacheResult = await getCacheView(slug, auth);
     if (cacheResult.status === "not_found") {
@@ -49,7 +51,12 @@ export async function POST(req: Request, { params }: RouteParams) {
     }
 
     const preHiddenCount = cacheResult.view.hiddenCount;
-    const summary = await runAiOrganize(cacheResult.view, mode, body.customPrompt);
+    const summary = await runAiOrganize(
+      cacheResult.view,
+      mode,
+      body.customPrompt,
+      locale
+    );
 
     let updatedView = cacheResult.view;
     let didPin = false;

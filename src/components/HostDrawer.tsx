@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Clock,
   Crown,
@@ -12,62 +12,147 @@ import {
   Unlock,
   X,
 } from "lucide-react";
+import { useLocale } from "@/lib/i18n";
 import type { HostPatchInput } from "@/lib/store";
 import type { PublicCacheView } from "@/lib/types";
 
+function HostSwitch({
+  label,
+  checked,
+  onToggle,
+}: {
+  label: string;
+  checked: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-label={label}
+      aria-checked={checked}
+      onClick={onToggle}
+      className={`inline-flex h-7 w-12 shrink-0 items-center rounded-full border p-0.5 transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 active:scale-[0.97] ${
+        checked
+          ? "border-transparent bg-[var(--accent-ink)]"
+          : "border-[var(--border-strong)] bg-[var(--bg-subtle)]"
+      }`}
+    >
+      <span
+        aria-hidden="true"
+        className={`ease-spring h-5 w-5 rounded-full shadow-sm transition-transform duration-200 motion-reduce:transition-none ${
+          checked ? "translate-x-5 bg-[var(--accent-contrast)]" : "translate-x-0 bg-[var(--bg-card)]"
+        }`}
+      />
+    </button>
+  );
+}
+
 export function HostDrawer({
+  open,
   view,
-  busy,
   onPatch,
   onClose,
 }: {
+  open: boolean;
   view: PublicCacheView;
-  busy: boolean;
-  onPatch: (patch: HostPatchInput) => Promise<void>;
+  onPatch: (patch: HostPatchInput) => Promise<boolean>;
   onClose: () => void;
 }) {
-  const [promptInput, setPromptInput] = useState(view.prompt);
+  const { isZh } = useLocale();
+  const [promptDraft, setPromptDraft] = useState<string | null>(null);
   const [pinInput, setPinInput] = useState("");
-  const [pinError, setPinError] = useState<string | null>(null);
+  const [pinError, setPinError] = useState(false);
+  const [pinPending, setPinPending] = useState(false);
+  const [ttlPending, setTtlPending] = useState<number | null>(null);
+  const promptInput = promptDraft ?? view.prompt;
+  const blindLabel = isZh ? "盲写模式" : "Blind Mode";
+  const votingLabel = isZh ? "点赞投票" : "Dot-Voting";
+  const freezeLabel = isZh ? "冻结空间" : "Freeze cache";
+
+  useEffect(() => {
+    if (!open) {
+      setPromptDraft(null);
+      setPinInput("");
+      setPinError(false);
+    }
+  }, [open]);
 
   const handleSavePrompt = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onPatch({ prompt: promptInput });
+    if (await onPatch({ prompt: promptInput })) {
+      setPromptDraft((draft) => draft === promptInput ? null : draft);
+    }
   };
 
-  const handleSetPin = async (e: React.FormEvent) => {
+  const updatePin = async (pin: string | null) => {
+    setPinError(false);
+    setPinPending(true);
+    try {
+      if (await onPatch({ pin })) {
+        setPinInput((input) => input.trim() === pin ? "" : input);
+      }
+    } finally {
+      setPinPending(false);
+    }
+  };
+
+  const handleSetPin = (e: React.FormEvent) => {
     e.preventDefault();
-    setPinError(null);
-    if (pinInput.trim().length < 4) {
-      setPinError("PIN must be at least 4 characters.");
+    const pin = pinInput.trim();
+    if (pin.length < 4) {
+      setPinError(true);
       return;
     }
-    await onPatch({ pin: pinInput.trim() });
-    setPinInput("");
+    void updatePin(pin);
+  };
+
+  const extendExpiration = async (ttlHours: number) => {
+    setTtlPending(ttlHours);
+    try {
+      await onPatch({ ttlHours });
+    } finally {
+      setTtlPending(null);
+    }
   };
 
   return (
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Host controls"
-      className="fixed inset-0 z-50 flex items-end justify-end bg-black/40 backdrop-blur-[2px] sm:items-stretch"
-      onClick={onClose}
+      data-room-overlay
+      inert={!open}
+      aria-hidden={!open}
+      className={`fixed inset-0 z-50 flex items-end justify-end overflow-hidden transition-[visibility] duration-0 motion-reduce:delay-0 sm:items-stretch ${
+        open ? "visible" : "pointer-events-none invisible delay-300"
+      }`}
     >
       <div
-        className="flex max-h-[90dvh] w-full flex-col overflow-y-auto rounded-t-2xl border-l border-[var(--border-hairline)] bg-[var(--bg-card)] p-5 shadow-2xl sm:max-h-dvh sm:max-w-sm sm:rounded-none"
-        onClick={(e) => e.stopPropagation()}
+        aria-hidden="true"
+        onClick={onClose}
+        className={`absolute inset-0 bg-black/40 backdrop-blur-[2px] transition-opacity duration-200 motion-reduce:transition-none ${
+          open ? "opacity-100" : "opacity-0"
+        }`}
+      />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={isZh ? "主持人设置" : "Host controls"}
+        tabIndex={-1}
+        className={`ease-spring safe-pb relative flex max-h-[90dvh] w-full flex-col overflow-y-auto overscroll-contain rounded-t-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-5 shadow-2xl transition-transform duration-300 motion-reduce:transition-none sm:max-h-dvh sm:max-w-sm sm:rounded-none ${
+          open ? "translate-y-0 sm:translate-x-0" : "translate-y-full sm:translate-x-full sm:translate-y-0"
+        }`}
       >
+        <div aria-hidden="true" className="mx-auto mb-4 -mt-2 h-1 w-9 shrink-0 rounded-full bg-[var(--border-strong)] sm:hidden" />
+
         <div className="mb-5 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Crown className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-            <h2 className="text-sm font-semibold tracking-tight">Host Controls</h2>
+            <h2 className="text-sm font-semibold tracking-tight">{isZh ? "主持人设置" : "Host Controls"}</h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close host controls"
-            className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)]"
+            aria-label={isZh ? "关闭主持人设置" : "Close host controls"}
+            className="rounded-lg p-1.5 transition active:scale-[0.97] text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -76,29 +161,30 @@ export function HostDrawer({
         <div className="space-y-5 text-sm">
           {/* Prompt */}
           <form onSubmit={handleSavePrompt} className="space-y-2">
-            <label className="block text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-              Room Prompt
+            <label htmlFor="host-room-prompt" className="block text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+              {isZh ? "空间主题" : "Room Prompt"}
             </label>
             <textarea
+              id="host-room-prompt"
               rows={2}
               maxLength={280}
               value={promptInput}
-              onChange={(e) => setPromptInput(e.target.value)}
-              placeholder="Set a question or instructions shown at the top…"
-              className="w-full resize-none rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-xs outline-none focus:border-[var(--ink-primary)]"
+              onChange={(e) => setPromptDraft(e.target.value)}
+              placeholder={isZh ? "设置显示在顶部的问题或说明…" : "Set a question or instructions shown at the top…"}
+              className="w-full resize-none rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-base outline-none focus:border-[var(--ink-primary)] sm:text-xs"
             />
             <button
               type="submit"
-              disabled={busy || promptInput === view.prompt}
-              className="h-8 rounded-lg bg-[var(--accent-ink)] px-3 text-xs font-semibold text-[var(--accent-contrast)] disabled:opacity-40"
+              disabled={promptInput.trim() === view.prompt}
+              className="h-8 rounded-lg transition active:scale-[0.97] bg-[var(--accent-ink)] px-3 text-xs font-semibold text-[var(--accent-contrast)] disabled:opacity-40"
             >
-              Save prompt
+              {isZh ? "保存主题" : "Save prompt"}
             </button>
           </form>
 
           {/* Blind / Reveal */}
           <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
-            <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="flex items-center gap-1.5 text-xs font-semibold">
                   {view.isBlind ? (
@@ -106,25 +192,20 @@ export function HostDrawer({
                   ) : (
                     <Eye className="h-3.5 w-3.5 text-emerald-600" />
                   )}
-                  Blind Mode (Fog of War)
+                  {blindLabel}
                 </div>
                 <p className="mt-1 text-[11px] leading-relaxed text-[var(--ink-muted)]">
-                  Everyone writes privately inside their barrier. Nothing leaks until you reveal.
+                  {isZh
+                    ? "揭晓之前，每个人只能看到自己的泳道内容。"
+                    : "Everyone writes privately in their own lane until you reveal all lanes."}
                 </p>
               </div>
+              <HostSwitch
+                label={blindLabel}
+                checked={view.isBlind}
+                onToggle={() => onPatch({ isBlind: !view.isBlind })}
+              />
             </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => onPatch({ isBlind: !view.isBlind })}
-              className={`mt-3 h-9 w-full rounded-lg text-xs font-semibold transition ${
-                view.isBlind
-                  ? "bg-emerald-600 text-white hover:bg-emerald-700"
-                  : "border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]"
-              }`}
-            >
-              {view.isBlind ? "Reveal all barriers now" : "Enable Blind Mode"}
-            </button>
           </div>
 
           {/* Voting */}
@@ -132,26 +213,19 @@ export function HostDrawer({
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-xs font-semibold">
                 <ThumbsUp className="h-3.5 w-3.5" />
-                Dot-Voting (+1)
+                {votingLabel} (+1)
               </span>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onPatch({ votingEnabled: !view.votingEnabled })}
-                className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
-                  view.votingEnabled
-                    ? "bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
-                    : "border border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-muted)]"
-                }`}
-              >
-                {view.votingEnabled ? "On" : "Off"}
-              </button>
+              <HostSwitch
+                label={votingLabel}
+                checked={view.votingEnabled}
+                onToggle={() => onPatch({ votingEnabled: !view.votingEnabled })}
+              />
             </div>
 
             {view.votingEnabled && (
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] text-[var(--ink-muted)]">
-                  Votes per person
+                  {isZh ? "每人票数" : "Votes per person"}
                 </span>
                 <div className="flex items-center gap-1">
                   {[
@@ -163,9 +237,10 @@ export function HostDrawer({
                     <button
                       key={opt.value}
                       type="button"
-                      disabled={busy}
+                      aria-pressed={view.maxVotesPerAuthor === opt.value}
+                      aria-label={opt.value === 0 ? (isZh ? "不限票数" : "Unlimited votes") : undefined}
                       onClick={() => onPatch({ maxVotesPerAuthor: opt.value })}
-                      className={`h-7 min-w-[28px] rounded-md px-2 text-xs font-medium ${
+                      className={`h-7 min-w-[28px] transition active:scale-[0.97] rounded-md px-2 text-xs font-medium ${
                         view.maxVotesPerAuthor === opt.value
                           ? "bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
                           : "border border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)]"
@@ -184,24 +259,17 @@ export function HostDrawer({
             <div>
               <div className="flex items-center gap-1.5 text-xs font-semibold">
                 <Snowflake className="h-3.5 w-3.5 text-sky-600" />
-                Freeze cache
+                {freezeLabel}
               </div>
               <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                Lock all lanes read-only.
+                {isZh ? "将所有泳道设为只读。" : "Lock all lanes read-only."}
               </p>
             </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => onPatch({ isFrozen: !view.isFrozen })}
-              className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
-                view.isFrozen
-                  ? "bg-sky-600 text-white"
-                  : "border border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)]"
-              }`}
-            >
-              {view.isFrozen ? "Frozen" : "Active"}
-            </button>
+            <HostSwitch
+              label={freezeLabel}
+              checked={view.isFrozen}
+              onToggle={() => onPatch({ isFrozen: !view.isFrozen })}
+            />
           </div>
 
           {/* PIN */}
@@ -213,16 +281,16 @@ export function HostDrawer({
                 ) : (
                   <Unlock className="h-3.5 w-3.5" />
                 )}
-                PIN Protection
+                {isZh ? "PIN 保护" : "PIN Protection"}
               </span>
               {view.hasPin && (
                 <button
                   type="button"
-                  disabled={busy}
-                  onClick={() => onPatch({ pin: null })}
+                  disabled={pinPending}
+                  onClick={() => updatePin(null)}
                   className="text-[11px] font-medium text-red-600 hover:underline"
                 >
-                  Remove PIN
+                  {isZh ? "移除 PIN" : "Remove PIN"}
                 </button>
               )}
             </div>
@@ -230,46 +298,58 @@ export function HostDrawer({
               <input
                 type="password"
                 autoComplete="new-password"
+                aria-label={view.hasPin
+                  ? (isZh ? "更改 PIN" : "Change PIN")
+                  : (isZh ? "设置 PIN" : "Set PIN")}
                 maxLength={16}
-                placeholder={view.hasPin ? "Change PIN…" : "Set 4+ char PIN"}
+                placeholder={view.hasPin
+                  ? (isZh ? "更改 PIN…" : "Change PIN…")
+                  : (isZh ? "设置至少 4 个字符的 PIN" : "Set 4+ char PIN")}
                 value={pinInput}
-                onChange={(e) => setPinInput(e.target.value)}
-                className="flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--ink-primary)]"
+                onChange={(e) => {
+                  setPinInput(e.target.value);
+                  setPinError(false);
+                }}
+                className="min-w-0 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-1.5 text-base outline-none focus:border-[var(--ink-primary)] sm:text-xs"
               />
               <button
                 type="submit"
-                disabled={busy || !pinInput.trim()}
+                disabled={pinPending || !pinInput.trim()}
                 className="rounded-lg bg-[var(--accent-ink)] px-3 text-xs font-semibold text-[var(--accent-contrast)] disabled:opacity-40"
               >
-                Save
+                {pinPending ? (isZh ? "保存中…" : "Saving…") : (isZh ? "保存" : "Save")}
               </button>
             </form>
             <p className="text-[11px] text-[var(--ink-muted)]">
-              Existing joined participants keep access; new visitors need the PIN.
+              {isZh ? "已加入的参与者可以继续访问，新访客需要输入 PIN。" : "Existing joined participants keep access; new visitors need the PIN."}
             </p>
-            {pinError && <p className="text-[11px] text-red-600">{pinError}</p>}
+            {pinError && (
+              <p role="alert" className="text-[11px] text-red-600">
+                {isZh ? "PIN 至少需要 4 个字符。" : "PIN must be at least 4 characters."}
+              </p>
+            )}
           </div>
 
           {/* TTL */}
           <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
             <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold">
               <Clock className="h-3.5 w-3.5" />
-              Extend expiration
+              {isZh ? "延长有效期" : "Extend expiration"}
             </div>
             <div className="flex gap-1.5">
               {[
-                { hours: 24, label: "24 hours" },
-                { hours: 168, label: "7 days" },
-                { hours: 720, label: "30 days" },
+                { hours: 24, label: isZh ? "24 小时" : "24 hours" },
+                { hours: 168, label: isZh ? "7 天" : "7 days" },
+                { hours: 720, label: isZh ? "30 天" : "30 days" },
               ].map((opt) => (
                 <button
                   key={opt.hours}
                   type="button"
-                  disabled={busy}
-                  onClick={() => onPatch({ ttlHours: opt.hours })}
-                  className="flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
+                  disabled={ttlPending !== null}
+                  onClick={() => extendExpiration(opt.hours)}
+                  className="min-w-0 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-50"
                 >
-                  {opt.label}
+                  {ttlPending === opt.hours ? (isZh ? "延长中…" : "Extending…") : opt.label}
                 </button>
               ))}
             </div>
