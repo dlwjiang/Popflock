@@ -12,14 +12,14 @@ export default function NotFound() {
           Invalid location format
         </h1>
         <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-muted)]">
-          Geocache locations use two simple English words, like{" "}
+          Popflock addresses use two simple English words, like{" "}
           <span className="font-mono-code text-[var(--ink-primary)]">amber-otter</span>.
         </p>
         <Link
           href="/"
           className="mt-5 inline-flex h-10 w-full items-center justify-center rounded-xl bg-[var(--accent-ink)] px-4 text-xs font-semibold text-[var(--accent-contrast)] transition hover:opacity-90"
         >
-          Return to Geocache
+          Return to Popflock
         </Link>
       </div>
     </div>

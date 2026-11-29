@@ -1,15 +1,23 @@
+import { renderTextWithMentions } from "@/components/MentionText";
 import { SimpleMarkdown } from "@/lib/markdown";
+import type { MentionTarget } from "@/lib/mentions";
 import { computeRedlineDiff, hasRedlineEdits } from "@/lib/redline";
 
 interface RedlineTextProps {
   originalContent: string | null;
   content: string;
+  mentions?: readonly MentionTarget[];
   className?: string;
 }
 
-export function RedlineText({ originalContent, content, className = "" }: RedlineTextProps) {
+export function RedlineText({
+  originalContent,
+  content,
+  mentions,
+  className = "",
+}: RedlineTextProps) {
   if (!hasRedlineEdits(originalContent, content)) {
-    return <SimpleMarkdown content={content} className={className} />;
+    return <SimpleMarkdown content={content} mentions={mentions} className={className} />;
   }
 
   return (
@@ -29,7 +37,11 @@ export function RedlineText({ originalContent, content, className = "" }: Redlin
             </ins>
           );
         }
-        return <span key={index}>{segment.text}</span>;
+        return (
+          <span key={index}>
+            {renderTextWithMentions(segment.text, mentions, `rl-${index}`)}
+          </span>
+        );
       })}
     </div>
   );

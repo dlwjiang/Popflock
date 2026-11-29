@@ -1,0 +1,162 @@
+import { getAuthorColor } from "./colors";
+import type { AuthorColorId, PublicAuthorIdentity, PublicSlotView } from "./types";
+
+export interface MentionTarget {
+  name: string;
+  colorHex: string;
+  textHex: string;
+  softBg: string;
+  darkTextHex: string;
+  darkSoftBg: string;
+}
+
+export type MentionSegment =
+  | { type: "text"; text: string }
+  | { type: "mention"; text: string; target: MentionTarget };
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const ASCII_WORD_CHAR_RE = /^[A-Za-z0-9_-]$/;
+const SINGLE_ASCII_RE = /^[A-Za-z0-9]$/;
+
+export function mentionTargetFromColorId(
+  name: string,
+  colorId: AuthorColorId
+): MentionTarget {
+  const color = getAuthorColor(colorId);
+  return {
+    name,
+    colorHex: color.hex,
+    textHex: color.text,
+    softBg: color.softBg,
+    darkTextHex: color.darkText,
+    darkSoftBg: color.darkSoftBg,
+  };
+}
+
+export function mentionTargetFromHex(
+  name: string,
+  colorHex: string
+): MentionTarget {
+  return {
+    name,
+    colorHex,
+    textHex: `color-mix(in srgb, ${colorHex} 88%, #18181b)`,
+    softBg: `color-mix(in srgb, ${colorHex} 12%, transparent)`,
+    darkTextHex: `color-mix(in srgb, ${colorHex} 76%, #ffffff)`,
+    darkSoftBg: `color-mix(in srgb, ${colorHex} 22%, transparent)`,
+  };
+}
+
+/**
+ * Collects unique mentionable participants from a room's slots and current author identity.
+ */
+export function buildRoomMentions(
+  slots: readonly Pick<PublicSlotView, "displayName" | "colorId" | "isHidden">[],
+  me?: Pick<PublicAuthorIdentity, "displayName" | "colorId"> | null
+): MentionTarget[] {
+  const byKey = new Map<string, MentionTarget>();
+
+  const register = (displayName: string, colorId: AuthorColorId) => {
+    const trimmed = displayName.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (byKey.has(key)) return;
+    byKey.set(key, mentionTargetFromColorId(trimmed, colorId));
+  };
+
+  if (me) {
+    register(me.displayName, me.colorId);
+  }
+  for (const slot of slots) {
+    if (slot.isHidden) continue;
+    register(slot.displayName, slot.colorId);
+  }
+
+  return Array.from(byKey.values());
+}
+
+/**
+ * Builds a single boundary-aware regex matching any participant's name (with optional leading `@`).
+ * - Longest names match first so e.g. `amber-otter-2` beats `amber-otter`.
+ * - ASCII word/hyphen boundaries prevent matching inside unrelated words (e.g. `fox` inside `firefox`).
+ * - Single-char ASCII names require an explicit `@` prefix so common letters like `a` or `I` don't match.
+ */
+export function buildMentionRegex(mentions: readonly MentionTarget[]): RegExp | null {
+  const unique = new Map<string, string>();
+  for (const target of mentions) {
+    const trimmed = target.name.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (!unique.has(key)) unique.set(key, trimmed);
+  }
+  if (unique.size === 0) return null;
+
+  const sortedNames = Array.from(unique.values()).sort((a, b) => b.length - a.length);
+  const branches = sortedNames.map((name) => {
+    const escaped = escapeRegExp(name);
+    const firstChar = name[0];
+    const lastChar = name[name.length - 1];
+    const isSingleAscii = name.length === 1 && SINGLE_ASCII_RE.test(firstChar);
+    const leadBoundary = ASCII_WORD_CHAR_RE.test(firstChar)
+      ? "(?<![A-Za-z0-9_@-])"
+      : "(?<!@)";
+    const trailBoundary = ASCII_WORD_CHAR_RE.test(lastChar)
+      ? "(?![A-Za-z0-9_-])"
+      : "";
+    const prefix = isSingleAscii ? "@" : "@?";
+    return `${leadBoundary}${prefix}${escaped}${trailBoundary}`;
+  });
+
+  return new RegExp(`(${branches.join("|")})`, "gi");
+}
+
+/**
+ * Splits a plain text string into plain runs and matched participant mentions.
+ */
+export function splitMentions(
+  text: string,
+  mentions: readonly MentionTarget[] | undefined
+): MentionSegment[] {
+  if (!text || !mentions || mentions.length === 0) {
+    return text ? [{ type: "text", text }] : [];
+  }
+
+  const regex = buildMentionRegex(mentions);
+  if (!regex) return [{ type: "text", text }];
+
+  const lookup = new Map<string, MentionTarget>();
+  for (const target of mentions) {
+    const key = target.name.trim().toLowerCase();
+    if (key && !lookup.has(key)) lookup.set(key, target);
+  }
+
+  const segments: MentionSegment[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(text)) !== null) {
+    const matched = match[0];
+    if (!matched) {
+      regex.lastIndex++;
+      continue;
+    }
+    const normalized = (matched.startsWith("@") ? matched.slice(1) : matched).toLowerCase();
+    const target = lookup.get(normalized);
+    if (!target) continue;
+
+    if (match.index > lastIndex) {
+      segments.push({ type: "text", text: text.slice(lastIndex, match.index) });
+    }
+    segments.push({ type: "mention", text: matched, target });
+    lastIndex = match.index + matched.length;
+  }
+
+  if (lastIndex < text.length) {
+    segments.push({ type: "text", text: text.slice(lastIndex) });
+  }
+
+  return segments;
+}

@@ -57,6 +57,7 @@ export interface SlotRecord {
   authorTokenHash: string;
   displayName: string;
   colorId: AuthorColorId;
+  avatarId?: string | null;
   content: string;
   originalContent: string | null;
   parentId: string | null;
@@ -81,14 +82,17 @@ export interface PublicAuthorIdentity {
   slotId: string;
   displayName: string;
   colorId: AuthorColorId;
+  avatarId?: string | null;
   isHost: boolean;
   isAgent: boolean;
 }
 
 export interface PublicSlotView {
   id: string;
+  authorId?: string;
   displayName: string;
   colorId: AuthorColorId;
+  avatarId?: string | null;
   content: string;
   originalContent: string | null;
   parentId: string | null;

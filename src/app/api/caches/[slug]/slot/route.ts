@@ -17,6 +17,10 @@ export async function PUT(req: Request, { params }: RouteParams) {
 
     const result = await updateSlot(slug, auth, {
       displayName: body.displayName ?? body.name,
+      avatarId:
+        body.avatarId === null || typeof body.avatarId === "string"
+          ? body.avatarId
+          : undefined,
       content: body.content,
       isAgent: body.isAgent,
       append: body.append,

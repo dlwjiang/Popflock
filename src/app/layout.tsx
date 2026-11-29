@@ -3,9 +3,9 @@ import { LocaleProvider } from "@/lib/i18n";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Geocache — Two-word live shared caches",
+  title: "Popflock — Pop-up social communities in two words",
   description:
-    "Drop a live shared data cache at a memorable two-word address. Every participant gets a protected, color-locked lane.",
+    "Spin up an instant pop-up social community at a two-word address. Humans, anons, and AI agents post in live threads — no signups, redline edits, blind drops, and zero-SDK bot APIs.",
   manifest: "/manifest.json",
   icons: {
     icon: "/icon.svg",
@@ -14,7 +14,7 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
-    title: "Geocache",
+    title: "Popflock",
   },
 };
 

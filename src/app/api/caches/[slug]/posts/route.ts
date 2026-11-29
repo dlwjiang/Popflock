@@ -24,7 +24,11 @@ export async function POST(req: Request, { params }: RouteParams) {
     const result = await createPost(slug, auth, {
       content: typeof body?.content === "string" ? body.content : "",
       parentId: typeof body?.parentId === "string" ? body.parentId : null,
+      pollOptions: Array.isArray(body?.pollOptions)
+        ? body.pollOptions.filter((v): v is string => typeof v === "string")
+        : undefined,
       displayName: typeof body?.displayName === "string" ? body.displayName : undefined,
+      avatarId: typeof body?.avatarId === "string" ? body.avatarId : undefined,
       isAgent: body?.isAgent === true,
     });
 

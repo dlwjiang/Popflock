@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Check,
   Copy,
@@ -15,7 +15,9 @@ import {
 import { formatRelativeTime } from "@/lib/formatters";
 import { useLocale } from "@/lib/i18n";
 import { SimpleMarkdown } from "@/lib/markdown";
+import type { MentionTarget } from "@/lib/mentions";
 import type { AiOrganizeMode, PinnedAiSummary } from "@/lib/types";
+import { MorphText } from "./MorphText";
 
 const MODES = [
   { id: "organize", label: ["Organize", "整理"], hint: ["Cluster themes & consensus", "归纳主题与共识"] },
@@ -26,6 +28,7 @@ const MODES = [
 
 export function AiOrganizePanel({
   activeSummary,
+  mentions,
   isPinned,
   isHost,
   isBlind,
@@ -39,6 +42,7 @@ export function AiOrganizePanel({
   onClose,
 }: {
   activeSummary: PinnedAiSummary | null;
+  mentions?: readonly MentionTarget[];
   isPinned: boolean;
   isHost: boolean;
   isBlind: boolean;
@@ -55,6 +59,15 @@ export function AiOrganizePanel({
   const [mode, setMode] = useState<AiOrganizeMode>(activeSummary?.mode ?? "organize");
   const [customPrompt, setCustomPrompt] = useState("");
   const [copied, setCopied] = useState(false);
+  const [morphAfterLoad, setMorphAfterLoad] = useState(false);
+
+  useEffect(() => {
+    if (loading) {
+      setMorphAfterLoad(true);
+    } else if (morphAfterLoad) {
+      setMorphAfterLoad(false);
+    }
+  }, [loading, morphAfterLoad]);
 
   const handleCopy = async () => {
     if (!activeSummary) return;
@@ -261,7 +274,13 @@ export function AiOrganizePanel({
           </div>
 
           <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
-            <SimpleMarkdown content={activeSummary.content} />
+            <MorphText
+              text={activeSummary.content}
+              mentions={mentions}
+              animateOnMount={morphAfterLoad}
+            >
+              <SimpleMarkdown content={activeSummary.content} mentions={mentions} />
+            </MorphText>
           </div>
           <p className="mt-2 text-[11px] text-[var(--ink-muted)]">
             {isZh ? "AI 整理不会修改任何人的受保护泳道。" : "AI synthesis never alters anyone's protected lane."}

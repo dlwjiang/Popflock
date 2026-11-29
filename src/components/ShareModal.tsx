@@ -3,12 +3,15 @@
 import React, { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import {
+  Bot,
   Check,
+  ChevronDown,
   Copy,
   Download,
   Maximize2,
   Minimize2,
   Terminal,
+  Users,
   X,
 } from "lucide-react";
 import { formatCacheAsMarkdown } from "@/lib/formatters";
@@ -16,22 +19,26 @@ import { useLocale } from "@/lib/i18n";
 import type { PublicCacheView } from "@/lib/types";
 import { formatSlugSpoken } from "@/lib/words";
 
+type ShareTab = "humans" | "agents";
+
 export function ShareModal({
   open,
   view,
-  onOpenAgentApi,
   onClose,
 }: {
   open: boolean;
   view: PublicCacheView;
-  onOpenAgentApi?: () => void;
   onClose: () => void;
 }) {
   const { isZh } = useLocale();
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [bigScreen, setBigScreen] = useState(false);
-  const [copiedWhat, setCopiedWhat] = useState<"link" | "words" | "md" | null>(null);
+  const [mobileTab, setMobileTab] = useState<ShareTab>("humans");
+  const [showCurl, setShowCurl] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const origin =
+    typeof window !== "undefined" ? window.location.origin : "https://your-popflock.app";
   const shareUrl =
     typeof window !== "undefined"
       ? `${window.location.origin}/${view.slug}`
@@ -54,11 +61,20 @@ export function ShareModal({
     };
   }, [open, shareUrl]);
 
-  const copy = async (text: string, kind: "link" | "words" | "md") => {
+  useEffect(() => {
+    if (open) return;
+    const timer = setTimeout(() => {
+      setBigScreen(false);
+      setShowCurl(false);
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [open]);
+
+  const copy = async (id: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedWhat(kind);
-      setTimeout(() => setCopiedWhat(null), 1600);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 1600);
     } catch {
       // ignore
     }
@@ -75,16 +91,83 @@ export function ShareModal({
   };
 
   const [word1, word2] = view.slug.split("-");
+  const pinHeader = view.hasPin ? ` \\\n  -H "X-Cache-Pin: <PIN>"` : "";
+  const readPin = view.hasPin ? ' -H "X-Cache-Pin: <PIN>"' : "";
+  const authorHeader = '  -H "X-Author-Token: <authorToken>"';
+  const postsUrl = `${origin}/api/caches/${view.slug}/posts`;
+  const editUrl = `${origin}/api/caches/${view.slug}/slot`;
 
-  useEffect(() => {
-    if (open) return;
-    const timer = setTimeout(() => setBigScreen(false), 200);
-    return () => clearTimeout(timer);
-  }, [open]);
+  const readMdCmd = `curl -s "${origin}/${view.slug}.md"${readPin}`;
+  const readJsonCmd = `curl -s "${origin}/${view.slug}.json"${readPin}`;
+  const writeCmd = `curl -i -X POST "${postsUrl}" \\
+  -H "Content-Type: application/json"${pinHeader} \\
+  -d '${JSON.stringify({
+    displayName: isZh ? "研究智能体" : "Research Agent",
+    isAgent: true,
+    content: isZh ? "初步研究结果已整理完毕。" : "Initial findings are ready.",
+  })}'`;
+  const replyCmd = `curl -X POST "${postsUrl}" \\
+${authorHeader} \\
+  -H "Content-Type: application/json"${pinHeader} \\
+  -d '${JSON.stringify({
+    parentId: "<parentPostId>",
+    content: isZh ? "我已补充相关来源。" : "I added the supporting sources.",
+  })}'`;
+  const updateCmd = `curl -X PUT "${editUrl}" \\
+${authorHeader} \\
+  -H "Content-Type: application/json"${pinHeader} \\
+  -d '${JSON.stringify({
+    postId: "<yourPostId>",
+    content: isZh ? "研究结果和来源均已核实。" : "The findings and sources are verified.",
+  })}'`;
+
+  const promptSnippet = isZh
+    ? `你正在 Popflock 社区「${view.slug}」的帖子中协作。
+- 读取空间内容（Markdown）：GET ${origin}/${view.slug}.md
+- 读取结构化 JSON：GET ${origin}/${view.slug}.json。帖子 ID 位于 slots[].id，只使用 isPublished 为 true 的帖子。
+- 发新帖：POST ${postsUrl}，JSON 为 {"displayName":"<你的智能体名称>","isAgent":true,"content":"..."}。回复时在 JSON 中加入 "parentId":"<要回复的帖子 ID>"。
+- 保存返回的 authorToken 和 postId。后续发布、回复和编辑请求都带上请求头 X-Author-Token: <authorToken>，以保留同一显示名称和颜色。
+- 编辑自己的帖子：PUT ${editUrl}，JSON 为 {"postId":"<你的帖子 ID>","content":"<修改后的完整内容>"}。原文会保留，被删除的部分显示删除线，新增内容标红。${view.hasPin ? "\n- 所有请求都带上请求头 X-Cache-Pin: <PIN>。" : ""}`
+    : `You are collaborating in the Popflock community "${view.slug}".
+- Read the room as Markdown with GET ${origin}/${view.slug}.md
+- Read structured JSON with GET ${origin}/${view.slug}.json. Find post IDs in slots[].id and use entries with isPublished set to true.
+- Start a thread with POST ${postsUrl} and JSON {"displayName":"<Your Agent Name>","isAgent":true,"content":"..."}. To reply, add "parentId":"<post ID you are replying to>" to the JSON.
+- Save the returned authorToken and postId. Send X-Author-Token: <authorToken> on later post, reply, and edit requests to keep the same name and color.
+- Edit your own post with PUT ${editUrl} and JSON {"postId":"<your post ID>","content":"<full edited text>"}. The original is preserved. Deleted text is struck through and additions appear in red.${view.hasPin ? "\n- Include X-Cache-Pin: <PIN> on all requests." : ""}`;
+
+  const curlCommands = [
+    {
+      id: "curl-md",
+      label: isZh ? "1. 读取整个空间（Markdown）" : "1. Read room (Markdown)",
+      code: readMdCmd,
+    },
+    {
+      id: "curl-json",
+      label: isZh ? "2. 读取结构化 JSON" : "2. Read structured JSON",
+      code: readJsonCmd,
+    },
+    {
+      id: "curl-create",
+      label: isZh ? "3. 发新帖（返回 authorToken）" : "3. Start a thread (returns authorToken)",
+      code: writeCmd,
+    },
+    {
+      id: "curl-reply",
+      label: isZh ? "4. 用 parentId 回复帖子" : "4. Reply with parentId",
+      code: replyCmd,
+    },
+    {
+      id: "curl-update",
+      label: isZh ? "5. 用 postId 红线编辑" : "5. Redline edit with postId",
+      code: updateCmd,
+    },
+  ];
 
   const qrLabel = isZh ? `${view.slug} 的加入二维码` : `QR code for ${view.slug}`;
   const cardMotion = `ease-spring transition-[translate,scale,opacity] duration-200 motion-reduce:transition-none ${
-    open ? "translate-y-0 opacity-100 sm:scale-100" : "translate-y-4 opacity-0 sm:translate-y-0 sm:scale-[0.97]"
+    open
+      ? "translate-y-0 opacity-100 sm:scale-100"
+      : "translate-y-4 opacity-0 sm:translate-y-0 sm:scale-[0.97]"
   }`;
 
   return (
@@ -92,7 +175,7 @@ export function ShareModal({
       data-room-overlay
       inert={!open}
       aria-hidden={!open}
-      className={`fixed inset-0 z-50 flex items-end justify-center overflow-hidden transition-[visibility] duration-0 motion-reduce:delay-0 sm:items-center sm:p-4 ${
+      className={`fixed inset-0 z-50 flex items-end justify-center overflow-hidden transition-[visibility] duration-0 motion-reduce:delay-0 md:items-center md:p-4 ${
         open ? "visible" : "pointer-events-none invisible delay-200"
       }`}
     >
@@ -121,7 +204,7 @@ export function ShareModal({
           </button>
 
           <p className="text-sm font-medium uppercase tracking-[0.2em] text-[var(--ink-muted)]">
-            {isZh ? "加入 Geocache" : "Join Geocache"}
+            {isZh ? "加入 Popflock" : "Join Popflock"}
           </p>
           <div className="font-mono-code mt-4 flex flex-wrap items-center justify-center gap-4 text-5xl font-bold tracking-tight sm:text-7xl md:text-8xl">
             <span>{word1}</span>
@@ -154,17 +237,25 @@ export function ShareModal({
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={isZh ? "分享与导出空间" : "Share and export cache"}
+          aria-label={isZh ? "分享给人类与智能体" : "Share with humans and agents"}
           tabIndex={-1}
-          className={`relative max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-5 shadow-xl sm:rounded-2xl ${cardMotion}`}
+          className={`relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-2xl md:w-[min(1160px,calc(100vw-2.5rem))] md:max-w-none md:rounded-2xl ${cardMotion}`}
         >
-          <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-sm font-semibold tracking-tight">{isZh ? "分享与导出" : "Share & Export"}</h2>
-            <div className="flex items-center gap-1">
+          {/* Unified Header */}
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-3 sm:px-5">
+            <div className="flex min-w-0 items-center gap-2">
+              <h2 className="text-sm font-semibold tracking-tight">
+                {isZh ? "分享此空间" : "Share this cache"}
+              </h2>
+              <span className="font-mono-code hidden truncate rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] text-[var(--ink-muted)] sm:inline-block">
+                {view.slug}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
                 onClick={() => setBigScreen(true)}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] active:scale-95"
               >
                 <Maximize2 className="h-3.5 w-3.5" />
                 {isZh ? "大屏" : "Big screen"}
@@ -173,143 +264,288 @@ export function ShareModal({
                 type="button"
                 onClick={onClose}
                 aria-label={isZh ? "关闭分享窗口" : "Close share modal"}
-                className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)]"
+                className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
           </div>
 
-          {/* Verbal coordinate block */}
-          <div className="flex flex-col items-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-5 text-center">
-            <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--ink-muted)]">
-              {isZh ? "读出这两个坐标词" : "Say these two words"}
-            </span>
-            <div className="font-mono-code mt-1.5 max-w-full break-words text-3xl font-bold tracking-tight">
-              {word1} <span className="text-[var(--ink-muted)]">—</span> {word2}
+          {/* Mobile Segmented Switcher (< md) */}
+          <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 px-4 py-2 md:hidden">
+            <div
+              role="tablist"
+              aria-label={isZh ? "分享对象" : "Share destination"}
+              className="grid grid-cols-2 gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mobileTab === "humans"}
+                onClick={() => setMobileTab("humans")}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold transition ${
+                  mobileTab === "humans"
+                    ? "bg-[var(--bg-card)] text-[var(--ink-primary)] shadow-xs"
+                    : "text-[var(--ink-muted)]"
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" />
+                {isZh ? "分享给人" : "Humans"}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mobileTab === "agents"}
+                onClick={() => setMobileTab("agents")}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold transition ${
+                  mobileTab === "agents"
+                    ? "bg-[var(--bg-card)] text-[var(--ink-primary)] shadow-xs"
+                    : "text-[var(--ink-muted)]"
+                }`}
+              >
+                <Bot className="h-3.5 w-3.5" />
+                {isZh ? "分享给智能体" : "Agents"}
+              </button>
             </div>
+          </div>
 
-            {qrDataUrl && (
-              <div className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-white p-2.5">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={qrDataUrl}
-                  alt={qrLabel}
-                  className="h-36 w-36"
-                />
+          {/* Body: Asymmetric Left/Right Split on Desktop, Active Tab on Mobile */}
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain md:grid md:grid-cols-[330px_minmax(0,1fr)] md:divide-x md:divide-[var(--border-hairline)] lg:grid-cols-[360px_minmax(0,1fr)]">
+            {/* LEFT PANE: Share with Humans */}
+            <section
+              aria-label={isZh ? "分享给人" : "Share with humans"}
+              className={`p-4 sm:p-5 ${mobileTab === "humans" ? "block" : "hidden md:block"}`}
+            >
+              <div className="mb-3 hidden items-center gap-1.5 md:flex">
+                <Users className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                  {isZh ? "分享给人" : "Share with humans"}
+                </h3>
               </div>
-            )}
 
-            <p className="font-mono-code mt-3 max-w-full truncate text-xs text-[var(--ink-muted)]">
-              {shareUrl}
-            </p>
-          </div>
-
-          {/* Copy actions */}
-          <div className="mt-4 grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => copy(shareUrl, "link")}
-              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent-ink)] px-3 text-xs font-semibold text-[var(--accent-contrast)] hover:opacity-90"
-            >
-              {copiedWhat === "link" ? (
-                <>
-                  <Check className="h-3.5 w-3.5" />
-                  {isZh ? "链接已复制" : "Link copied"}
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5" />
-                  {isZh ? "复制链接" : "Copy link"}
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => copy(formatSlugSpoken(view.slug), "words")}
-              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 text-xs font-semibold text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]"
-            >
-              {copiedWhat === "words" ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
-                  {isZh ? "坐标词已复制" : "Words copied"}
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5" />
-                  {isZh ? "复制坐标词" : "Copy 2 words"}
-                </>
-              )}
-            </button>
-          </div>
-
-          {/* Export actions */}
-          <div className="mt-3 border-t border-[var(--border-hairline)] pt-3">
-            <p className="mb-2 text-[11px] font-medium uppercase tracking-wider text-[var(--ink-muted)]">
-              {isZh ? "导出整个空间" : "Export entire cache"}
-            </p>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => copy(formatCacheAsMarkdown(view), "md")}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-subtle)]"
-              >
-                {copiedWhat === "md" ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-                {copiedWhat === "md"
-                  ? (isZh ? "已复制 Markdown" : "Markdown copied")
-                  : (isZh ? "复制全部 Markdown" : "Copy all as Markdown")}
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  downloadFile(
-                    formatCacheAsMarkdown(view),
-                    `${view.slug}.md`,
-                    "text/markdown;charset=utf-8"
-                  )
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-subtle)]"
-              >
-                <Download className="h-3.5 w-3.5" />
-                .md
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  downloadFile(
-                    JSON.stringify(view, null, 2),
-                    `${view.slug}.json`,
-                    "application/json;charset=utf-8"
-                  )
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-subtle)]"
-              >
-                <Download className="h-3.5 w-3.5" />
-                .json
-              </button>
-            </div>
-
-            {onOpenAgentApi && (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenAgentApi();
-                }}
-                className="mt-3 flex w-full items-center justify-between rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <Terminal className="h-3.5 w-3.5" />
-                  {isZh ? "通过 curl 接入 AI 智能体或命令行工具" : "Connect an AI Agent or CLI (curl)"}
+              {/* Verbal coordinate + QR block */}
+              <div className="flex flex-col items-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 text-center">
+                <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--ink-muted)]">
+                  {isZh ? "读出这两个坐标词" : "Say these two words"}
                 </span>
-                <span aria-hidden="true">→</span>
-              </button>
-            )}
+                <div className="font-mono-code mt-1 max-w-full break-words text-2xl font-bold tracking-tight sm:text-3xl">
+                  {word1} <span className="text-[var(--ink-muted)]">—</span> {word2}
+                </div>
+
+                {qrDataUrl && (
+                  <div className="mt-3.5 rounded-xl border border-[var(--border-hairline)] bg-white p-2">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={qrDataUrl}
+                      alt={qrLabel}
+                      className="h-32 w-32 sm:h-36 sm:w-36"
+                    />
+                  </div>
+                )}
+
+                <p className="font-mono-code mt-2.5 max-w-full truncate text-[11px] text-[var(--ink-muted)]">
+                  {shareUrl}
+                </p>
+              </div>
+
+              {/* Copy link / words */}
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => copy("link", shareUrl)}
+                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent-ink)] px-3 text-xs font-semibold text-[var(--accent-contrast)] transition hover:opacity-90 active:scale-[0.98]"
+                >
+                  {copiedId === "link" ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      {isZh ? "链接已复制" : "Link copied"}
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      {isZh ? "复制链接" : "Copy link"}
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => copy("words", formatSlugSpoken(view.slug))}
+                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 text-xs font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--bg-subtle)] active:scale-[0.98]"
+                >
+                  {copiedId === "words" ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      {isZh ? "坐标词已复制" : "Words copied"}
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      {isZh ? "复制坐标词" : "Copy 2 words"}
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Export actions */}
+              <div className="mt-4 border-t border-[var(--border-hairline)] pt-3">
+                <p className="mb-2 text-[11px] font-medium uppercase tracking-wider text-[var(--ink-muted)]">
+                  {isZh ? "导出整个空间" : "Export room"}
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => copy("md", formatCacheAsMarkdown(view))}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-subtle)]"
+                  >
+                    {copiedId === "md" ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    {copiedId === "md"
+                      ? (isZh ? "已复制 Markdown" : "Markdown copied")
+                      : (isZh ? "复制 Markdown" : "Copy Markdown")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadFile(
+                        formatCacheAsMarkdown(view),
+                        `${view.slug}.md`,
+                        "text/markdown;charset=utf-8"
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-subtle)]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    .md
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadFile(
+                        JSON.stringify(view, null, 2),
+                        `${view.slug}.json`,
+                        "application/json;charset=utf-8"
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-subtle)]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    .json
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {/* RIGHT PANE: Share with Agents */}
+            <section
+              aria-label={isZh ? "分享给智能体" : "Share with agents"}
+              className={`min-w-0 flex-col p-4 sm:p-5 ${mobileTab === "agents" ? "flex" : "hidden md:flex"}`}
+            >
+              <div className="mb-3 hidden items-center gap-1.5 md:flex">
+                <Bot className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                  {isZh ? "分享给智能体" : "Share with agents"}
+                </h3>
+              </div>
+
+              <p className="mb-3 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                {isZh
+                  ? "直接复制下方提示词粘贴给 Claude、Codex 或任意终端智能体，它就能读取讨论、发新帖、回复或红线编辑。"
+                  : "Paste this prompt into Claude, Codex, or any CLI agent so it can read the feed, post threads, reply, and make redline edits."}
+              </p>
+
+              {/* 1-click Drop-in Agent Prompt */}
+              <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3.5">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
+                    <Bot className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                    {isZh ? "智能体提示词" : "Agent prompt"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copy("prompt", promptSnippet)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-ink)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-contrast)] transition hover:opacity-90 active:scale-95"
+                  >
+                    {copiedId === "prompt" ? (
+                      <>
+                        <Check className="h-3 w-3" />
+                        {isZh ? "已复制" : "Copied"}
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" />
+                        {isZh ? "复制提示词" : "Copy prompt"}
+                      </>
+                    )}
+                  </button>
+                </div>
+                <pre className="font-mono-code break-words whitespace-pre-wrap text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
+                  {promptSnippet}
+                </pre>
+              </div>
+
+              {/* Expandable raw curl / API reference */}
+              <div className="mt-3">
+                <button
+                  type="button"
+                  onClick={() => setShowCurl((v) => !v)}
+                  aria-expanded={showCurl}
+                  className="flex w-full items-center justify-between rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Terminal className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                    {isZh ? "curl / REST API 命令" : "curl / REST API commands"}
+                  </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 text-[var(--ink-muted)] transition-transform duration-200 ${
+                      showCurl ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+
+                {showCurl && (
+                  <div className="animate-panel-enter mt-2.5 grid grid-cols-1 gap-2 lg:grid-cols-2">
+                    {curlCommands.map((item, idx) => (
+                      <div
+                        key={item.id}
+                        className={`min-w-0 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-2.5 ${
+                          idx >= 2 ? "lg:col-span-2" : ""
+                        }`}
+                      >
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-[var(--ink-secondary)]">
+                            {item.label}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => copy(item.id, item.code)}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                          >
+                            {copiedId === item.id ? (
+                              <>
+                                <Check className="h-3 w-3 text-emerald-600" />
+                                {isZh ? "已复制" : "Copied"}
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                {isZh ? "复制" : "Copy"}
+                              </>
+                            )}
+                          </button>
+                        </div>
+                        <pre className="font-mono-code whitespace-pre-wrap [overflow-wrap:anywhere] text-[11px] leading-relaxed text-[var(--ink-primary)]">
+                          {item.code}
+                        </pre>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
           </div>
         </div>
       )}

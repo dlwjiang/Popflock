@@ -5,12 +5,16 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
+  BarChart3,
   Check,
   Clock,
   Copy,
   Crown,
   Eye,
   EyeOff,
+  Feather,
+  Flame,
+  Home,
   Lock,
   Moon,
   PenLine,
@@ -20,28 +24,45 @@ import {
   Snowflake,
   Sparkles,
   Sun,
-  Terminal,
-  ThumbsUp,
+  Trash2,
+  User,
+  X,
 } from "lucide-react";
-import { AgentApiModal } from "./AgentApiModal";
 import { AiOrganizePanel } from "./AiOrganizePanel";
 import { AuthorCard } from "./AuthorCard";
+import { AvatarBadge } from "./AvatarBadge";
+import { AvatarPickerModal } from "./AvatarPickerModal";
 import { BrandMark } from "./BrandMark";
 import { HostDrawer } from "./HostDrawer";
+import { MentionText } from "./MentionText";
 import { PinGate } from "./PinGate";
 import { ShareModal } from "./ShareModal";
+import { getAvatarForAuthor } from "@/lib/avatars";
 import {
   clearCachePin,
   getActiveTheme,
   loadCacheCredentials,
+  loadPreferredAvatar,
   loadPreferredName,
   saveCacheCredentials,
+  savePreferredAvatar,
   savePreferredName,
   toggleActiveTheme,
 } from "@/lib/client-storage";
-import { getAuthorColor } from "@/lib/colors";
+import { getAuthorColor, getSlugAccentColor } from "@/lib/colors";
 import { formatTimeRemaining } from "@/lib/formatters";
 import { LocaleToggle, useLocale } from "@/lib/i18n";
+import { buildRoomMentions } from "@/lib/mentions";
+import {
+  decodePollOption,
+  encodePollOption,
+  isPollOptionContent,
+  MAX_POLL_OPTION_LEN,
+  MAX_POLL_OPTIONS,
+  MIN_POLL_OPTIONS,
+  partitionThreadChildren,
+  sanitizePollOptions,
+} from "@/lib/polls";
 import type { HostPatchInput } from "@/lib/store";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 import type {
@@ -52,7 +73,7 @@ import type {
 } from "@/lib/types";
 
 type SortMode = "mine" | "recent" | "votes";
-type RoomOverlay = "share" | "host" | "api";
+type RoomOverlay = "share" | "host" | "compose";
 type RoomUpdate = (view: PublicCacheView) => PublicCacheView;
 type Message = [en: string, zh: string];
 
@@ -64,13 +85,14 @@ const ZH_API_ERRORS: Record<string, string> = {
   JOIN_REQUIRED: "请先加入空间再试。",
   HOST_REQUIRED: "只有主持人可以更改空间设置。",
   VOTING_DISABLED: "主持人已关闭点赞投票。",
-  VOTE_LIMIT_REACHED: "点赞票已用完。撤回一票后即可为此帖点赞。",
+  VOTE_LIMIT_REACHED: "票数已用完。撤回一票后再试。",
   SLOT_NOT_FOUND: "找不到此帖子。",
   POST_NOT_FOUND: "找不到此帖子。",
   PARENT_NOT_FOUND: "找不到要回复的帖子。",
   FORBIDDEN_POST: "只能编辑自己的帖子。",
   EMPTY_POST: "请先输入帖子内容。",
   INVALID_AUTHOR_TOKEN: "此空间的作者令牌无效。",
+  INVALID_AVATAR: "无效的头像选择。",
   BLIND_MODE_ACTIVE: "盲写模式下，揭晓后才能对此帖进行投票或回复。",
   AI_UNAVAILABLE: "请先添加可见的帖子，再运行 AI 整理。",
   AI_RATE_LIMITED: "AI 整理请求过于频繁，请稍后重试。",
@@ -152,6 +174,7 @@ type PostWriteResponse = {
 
 interface Thread {
   root: PublicSlotView;
+  pollOptions: PublicSlotView[];
   replies: PublicSlotView[];
   latestActivity: number;
   topVotes: number;
@@ -159,11 +182,11 @@ interface Thread {
 }
 
 const LOCAL_POST_PREFIX = "pending:";
-const replyRail = "ml-3 mt-2 space-y-2 border-l-2 border-[var(--border-hairline)] pl-2.5 sm:ml-4 sm:pl-3.5";
 
 function groupThreads(posts: PublicSlotView[], byId: Map<string, PublicSlotView>) {
   const rootById = new Map<string, string>();
-  const threads = new Map<string, Thread>();
+  const rawChildren = new Map<string, PublicSlotView[]>();
+  const roots = new Map<string, PublicSlotView>();
   const byCreation = [...posts].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
 
   for (const start of byCreation) {
@@ -179,20 +202,38 @@ function groupThreads(posts: PublicSlotView[], byId: Map<string, PublicSlotView>
     for (const id of path) rootById.set(id, rootId);
 
     const root = byId.get(rootId)!;
-    const thread = threads.get(rootId) ?? {
-      root,
-      replies: [],
-      latestActivity: Date.parse(root.createdAt),
-      topVotes: root.voteCount,
-      isMine: root.isMine,
-    };
-    if (start.id !== rootId) thread.replies.push(start);
-    thread.latestActivity = Math.max(thread.latestActivity, Date.parse(start.editedAt ?? start.createdAt));
-    thread.topVotes = Math.max(thread.topVotes, start.voteCount);
-    thread.isMine ||= start.isMine;
-    threads.set(rootId, thread);
+    roots.set(rootId, root);
+    const list = rawChildren.get(rootId) ?? [];
+    if (start.id !== rootId) list.push(start);
+    rawChildren.set(rootId, list);
   }
-  return { threads: Array.from(threads.values()), rootById };
+
+  const threads: Thread[] = [];
+  for (const [rootId, root] of roots) {
+    const { pollOptions, replies } = partitionThreadChildren(rootId, rawChildren.get(rootId) ?? []);
+    const allEntries = [root, ...replies];
+    const pollVotes = pollOptions.reduce((sum, opt) => sum + opt.voteCount, 0);
+    let latestActivity = Date.parse(root.editedAt ?? root.createdAt);
+    let topVotes = Math.max(root.voteCount, pollVotes);
+    let isMine = root.isMine;
+
+    for (const item of allEntries) {
+      latestActivity = Math.max(latestActivity, Date.parse(item.editedAt ?? item.createdAt));
+      topVotes = Math.max(topVotes, item.voteCount);
+      isMine ||= item.isMine;
+    }
+
+    threads.push({
+      root,
+      pollOptions,
+      replies,
+      latestActivity,
+      topVotes,
+      isMine,
+    });
+  }
+
+  return { threads, rootById };
 }
 
 function PostComposer({
@@ -202,6 +243,14 @@ function PostComposer({
   onCancel,
   pending,
   textareaRef,
+  placeholder,
+  pollOpen = false,
+  pollChoices = [],
+  onTogglePoll,
+  onChangePollChoice,
+  onAddPollChoice,
+  onRemovePollChoice,
+  leftAccessory,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -209,14 +258,27 @@ function PostComposer({
   onCancel?: () => void;
   pending: boolean;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
+  placeholder?: string;
+  pollOpen?: boolean;
+  pollChoices?: string[];
+  onTogglePoll?: () => void;
+  onChangePollChoice?: (index: number, next: string) => void;
+  onAddPollChoice?: () => void;
+  onRemovePollChoice?: (index: number) => void;
+  leftAccessory?: React.ReactNode;
 }) {
   const { isZh } = useLocale();
   const ownRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = textareaRef ?? ownRef;
   const isReply = Boolean(onCancel);
-  const label = isReply
-    ? (isZh ? "写下回复…" : "Write a reply…")
-    : (isZh ? "写下新帖…" : "Write a new post…");
+  const label =
+    placeholder ??
+    (isReply
+      ? (isZh ? "写下你的回复…" : "Post your reply…")
+      : (isZh ? "分享此刻的想法…" : "What's happening?"));
+
+  const validPollCount = pollOpen ? sanitizePollOptions(pollChoices).length : 0;
+  const canSubmit = !pending && Boolean(value.trim()) && (!pollOpen || validPollCount >= MIN_POLL_OPTIONS);
 
   useLayoutEffect(() => {
     const input = inputRef.current;
@@ -234,7 +296,7 @@ function PostComposer({
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        if (!pending && value.trim()) onSubmit();
+        if (canSubmit) onSubmit();
       }}
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) return;
@@ -244,7 +306,7 @@ function PostComposer({
         }
         if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
           event.preventDefault();
-          event.currentTarget.requestSubmit();
+          if (canSubmit) event.currentTarget.requestSubmit();
         }
       }}
     >
@@ -252,28 +314,119 @@ function PostComposer({
         ref={inputRef}
         autoFocus={isReply}
         disabled={pending}
-        rows={2}
+        rows={isReply ? 2 : 2}
         maxLength={64_000}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         aria-label={label}
         placeholder={label}
-        className="block max-h-48 w-full resize-none rounded-md bg-transparent text-base leading-relaxed text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)] focus-visible:ring-1 focus-visible:ring-[var(--border-strong)] disabled:opacity-60 sm:text-sm"
+        className="block max-h-56 w-full resize-none bg-transparent text-base leading-relaxed text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)]/85 disabled:opacity-60 sm:text-[15px]"
       />
-      <div className="mt-1.5 flex items-center justify-between gap-2">
-        <span className="text-[11px] text-[var(--ink-muted)]">
-          {isZh ? "发布即锁定 · 修改标红" : "Locks on post · edits show in red"}
-        </span>
+
+      {/* Inline Twitter-style Poll Builder */}
+      {pollOpen && !isReply && onChangePollChoice && (
+        <div className="animate-panel-enter mt-2.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
+              <BarChart3 className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+              {isZh ? "发起投票（2–4 个选项）" : "Add a poll (2–4 choices)"}
+            </span>
+            {onTogglePoll && (
+              <button
+                type="button"
+                onClick={onTogglePoll}
+                className="text-xs font-medium text-rose-600 transition hover:underline dark:text-rose-400"
+              >
+                {isZh ? "移除投票" : "Remove poll"}
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            {pollChoices.map((choice, idx) => (
+              <div key={idx} className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  maxLength={MAX_POLL_OPTION_LEN}
+                  value={choice}
+                  onChange={(e) => onChangePollChoice(idx, e.target.value)}
+                  placeholder={
+                    isZh
+                      ? `选项 ${idx + 1}${idx >= MIN_POLL_OPTIONS ? "（可选）" : ""}`
+                      : `Choice ${idx + 1}${idx >= MIN_POLL_OPTIONS ? " (optional)" : ""}`
+                  }
+                  aria-label={isZh ? `投票选项 ${idx + 1}` : `Poll choice ${idx + 1}`}
+                  className="w-full min-w-0 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3 py-2 text-base text-[var(--ink-primary)] outline-none transition placeholder:text-[var(--ink-muted)]/70 focus:border-[var(--ink-primary)] sm:text-sm"
+                />
+                {pollChoices.length > MIN_POLL_OPTIONS && onRemovePollChoice && (
+                  <button
+                    type="button"
+                    onClick={() => onRemovePollChoice(idx)}
+                    aria-label={isZh ? `删除选项 ${idx + 1}` : `Remove choice ${idx + 1}`}
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-rose-600"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {pollChoices.length < MAX_POLL_OPTIONS && onAddPollChoice && (
+            <button
+              type="button"
+              onClick={onAddPollChoice}
+              className="mt-2 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-sky-600 transition hover:bg-sky-500/10 dark:text-sky-400"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {isZh ? "添加选项" : "Add a choice"}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Composer Action Toolbar */}
+      <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)]/70 pt-2.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {!isReply && onTogglePoll && (
+            <button
+              type="button"
+              onClick={onTogglePoll}
+              aria-pressed={pollOpen}
+              aria-label={isZh ? "添加投票" : "Add poll"}
+              title={isZh ? "添加投票" : "Add poll"}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition active:scale-95 ${
+                pollOpen
+                  ? "bg-sky-500/15 text-sky-600 dark:text-sky-400"
+                  : "text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
+              }`}
+            >
+              <BarChart3 className="h-4 w-4" />
+              <span>{isZh ? "投票" : "Poll"}</span>
+            </button>
+          )}
+          {leftAccessory}
+          <span className="hidden truncate text-[11px] text-[var(--ink-muted)] sm:inline">
+            {pollOpen && validPollCount < MIN_POLL_OPTIONS
+              ? (isZh ? "至少填写 2 个选项" : "Add at least 2 choices")
+              : (isZh ? "修改自动标红留痕" : "Edits show in redline")}
+          </span>
+        </div>
+
         <div className="flex shrink-0 items-center gap-1.5">
           {onCancel && (
-            <button type="button" onClick={onCancel} className="rounded-md px-2 py-1.5 text-xs font-medium text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)]">
+            <button
+              type="button"
+              onClick={onCancel}
+              className="rounded-full px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)]"
+            >
               {isZh ? "取消" : "Cancel"}
             </button>
           )}
           <button
             type="submit"
-            disabled={pending || !value.trim()}
-            className="rounded-lg bg-[var(--accent-ink)] px-3.5 py-1.5 text-xs font-semibold text-[var(--accent-contrast)] shadow-sm transition active:scale-95 disabled:opacity-45"
+            disabled={!canSubmit}
+            className="rounded-full bg-[var(--accent-ink)] px-4 py-1.5 text-xs font-bold text-[var(--accent-contrast)] shadow-sm transition active:scale-95 hover:opacity-90 disabled:opacity-40"
           >
             {isReply ? (isZh ? "回复" : "Reply") : (isZh ? "发布" : "Post")}
           </button>
@@ -367,19 +520,26 @@ function CacheRoomContent({ slug }: { slug: string }) {
   const [claimingEmpty, setClaimingEmpty] = useState(false);
 
   const [composerContent, setComposerContent] = useState("");
+  const [pollOpen, setPollOpen] = useState(false);
+  const [pollChoices, setPollChoices] = useState<string[]>(["", ""]);
   const [replyingTo, setReplyingTo] = useState<ReplyDraft | null>(null);
   const [nameInput, setNameInput] = useState<string | null>(null);
   const [preferredName, setPreferredName] = useState("");
+  const [preferredAvatar, setPreferredAvatar] = useState("");
+  const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
   const [posting, setPosting] = useState(false);
   const postingRef = useRef(false);
   const nextLocalPostId = useRef(0);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const mobileSearchRef = useRef<HTMLInputElement>(null);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const seenPostIdsRef = useRef<Set<string> | null>(null);
   const postKeysRef = useRef(new Map<string, string>());
   const [poppingIds, setPoppingIds] = useState<Set<string>>(() => new Set());
   const popTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
   const [sortMode, setSortMode] = useState<SortMode>("recent");
   const [searchQuery, setSearchQuery] = useState("");
+  const [selectedAuthorId, setSelectedAuthorId] = useState<string | null>(null);
   const [overlay, setOverlay] = useState<RoomOverlay | null>(null);
   const roomRef = useRef<HTMLDivElement>(null);
   const overlayTriggerRef = useRef<HTMLElement | null>(null);
@@ -397,6 +557,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
   const toastIdRef = useRef(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [clockMs, setClockMs] = useState<number>(() => Date.now());
   const lastPinnedKeyRef = useRef<string | null>(null);
 
   const showToast = useCallback((message: Message) => {
@@ -408,8 +569,11 @@ function CacheRoomContent({ slug }: { slug: string }) {
   useEffect(() => {
     setTheme(getActiveTheme());
     setPreferredName(loadPreferredName());
+    setPreferredAvatar(loadPreferredAvatar());
+    const clockInterval = setInterval(() => setClockMs(Date.now()), 60_000);
     const timers = popTimers.current;
     return () => {
+      clearInterval(clockInterval);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
@@ -420,7 +584,9 @@ function CacheRoomContent({ slug }: { slug: string }) {
     const confirmed = confirmedViewRef.current;
     if (!confirmed) return;
     const next = pendingRoomUpdatesRef.current.reduce((current, apply) => apply(current), confirmed);
-    const postIds = next.slots.filter((slot) => slot.isPublished).map((slot) => slot.id);
+    const postIds = next.slots
+      .filter((slot) => slot.isPublished && !isPollOptionContent(slot.content))
+      .map((slot) => slot.id);
     const seen = seenPostIdsRef.current;
     if (!seen) {
       seenPostIdsRef.current = new Set(postIds);
@@ -513,6 +679,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
         // Establish the session identity and its room color before composing.
         if (opts?.autoJoin && !data.me && !data.isFrozen) {
           const preferredName = loadPreferredName();
+          const preferredAvatar = loadPreferredAvatar();
           const joinRes = await fetch(`/api/caches/${slug}/join`, {
             method: "POST",
             headers: {
@@ -521,6 +688,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
             },
             body: JSON.stringify({
               displayName: preferredName || undefined,
+              avatarId: preferredAvatar || undefined,
             }),
           });
           if (joinRes.ok) {
@@ -548,7 +716,6 @@ function CacheRoomContent({ slug }: { slug: string }) {
         if (nextPinnedKey !== prevPinnedKey) {
           lastPinnedKeyRef.current = nextPinnedKey;
           if (nextPinnedKey) {
-            // A newly pinned summary supersedes any older local run and opens for the room
             setLocalAiResult(null);
             setShowAiPanel(true);
           } else if (prevPinnedKey) {
@@ -594,9 +761,18 @@ function CacheRoomContent({ slug }: { slug: string }) {
 
   useEffect(() => {
     if (overlayOpen) {
-      roomRef.current
-        ?.querySelector<HTMLElement>("[data-room-overlay]:not([inert]) [role=dialog]")
-        ?.focus({ preventScroll: true });
+      const target =
+        overlay === "compose"
+          ? roomRef.current?.querySelector<HTMLElement>(
+              "[data-room-overlay]:not([inert]) textarea"
+            )
+          : null;
+      (
+        target ??
+        roomRef.current?.querySelector<HTMLElement>(
+          "[data-room-overlay]:not([inert]) [role=dialog]"
+        )
+      )?.focus({ preventScroll: true });
     } else {
       overlayTriggerRef.current?.focus({ preventScroll: true });
       overlayTriggerRef.current = null;
@@ -618,7 +794,6 @@ function CacheRoomContent({ slug }: { slug: string }) {
     pendingRoomUpdatesRef.current.push(apply);
     publishRoomView();
 
-    // Send writes in order so each response can be rebased under the remaining optimistic changes.
     const completion = roomQueueRef.current.then(async () => {
       const confirmed = confirmedViewRef.current;
       const result = confirmed && await request(confirmed);
@@ -633,7 +808,6 @@ function CacheRoomContent({ slug }: { slug: string }) {
     return completion;
   };
 
-  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -649,13 +823,21 @@ function CacheRoomContent({ slug }: { slug: string }) {
   }, []);
 
   const writePost = async (
-    action: "create" | "edit" | "rename",
-    body: { content?: string; parentId?: string | null; postId?: string; displayName?: string }
+    action: "create" | "edit" | "rename" | "avatar",
+    body: {
+      content?: string;
+      parentId?: string | null;
+      pollOptions?: string[];
+      postId?: string;
+      displayName?: string;
+      avatarId?: string | null;
+    }
   ): Promise<PostWriteResponse | null> => {
     const messages: Record<typeof action, Message> = {
       create: ["Could not publish post.", "未能发布帖子。"],
       edit: ["Could not save edits.", "未能保存修改。"],
       rename: ["Could not update display name.", "未能更新显示名称。"],
+      avatar: ["Could not update avatar.", "未能更换头像。"],
     };
     const fallback = messages[action];
     try {
@@ -680,19 +862,29 @@ function CacheRoomContent({ slug }: { slug: string }) {
     }
   };
 
-  const handleCreatePost = async (content: string, parentId: string | null) => {
+  const handleCreatePost = async (
+    content: string,
+    parentId: string | null,
+    rawPollOptions?: string[]
+  ) => {
     const current = currentViewRef.current;
     if (!current || current.isFrozen || !content.trim() || postingRef.current) return false;
     const parent = current.slots.find((slot) => slot.id === parentId);
     if (parentId && (!parent?.isPublished || parent.isHidden || parent.isMasked)) return false;
 
+    const cleanPollOptions =
+      !parentId && rawPollOptions ? sanitizePollOptions(rawPollOptions) : [];
+    const hasPoll = cleanPollOptions.length >= MIN_POLL_OPTIONS;
+
     postingRef.current = true;
     setPosting(true);
     const tempId = `${LOCAL_POST_PREFIX}${++nextLocalPostId.current}`;
-    const createdAt = new Date().toISOString();
+    const baseMs = Date.now();
+    const createdAt = new Date(baseMs).toISOString();
     const fallbackName = preferredName || (isZh ? "你" : "You");
     const optimisticSlot: PublicSlotView = {
       id: tempId,
+      authorId: current.me?.slotId ?? tempId,
       content,
       originalContent: content,
       parentId,
@@ -701,6 +893,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
       contentLength: content.length,
       displayName: current.me?.displayName ?? fallbackName,
       colorId: current.me?.colorId ?? "slate",
+      avatarId: current.me?.avatarId ?? (preferredAvatar || null),
       isMasked: false,
       isMine: true,
       isHost: current.me?.isHost ?? current.isHost,
@@ -712,28 +905,55 @@ function CacheRoomContent({ slug }: { slug: string }) {
       updatedAt: createdAt,
     };
 
-    const posted = await queueRoomUpdate(
-      (base) => ({
-        ...base,
-        slots: [
-          ...base.slots,
-          base.me ? {
+    const optimisticPollSlots: PublicSlotView[] = hasPoll
+      ? cleanPollOptions.map((label, idx) => {
+          const optContent = encodePollOption(label);
+          const optIso = new Date(baseMs + idx + 1).toISOString();
+          return {
             ...optimisticSlot,
-            displayName: base.me.displayName,
-            colorId: base.me.colorId,
-          } : optimisticSlot,
-        ],
-      }),
+            id: `${tempId}:opt:${idx}`,
+            content: optContent,
+            originalContent: optContent,
+            contentLength: optContent.length,
+            parentId: tempId,
+            createdAt: optIso,
+            updatedAt: optIso,
+          };
+        })
+      : [];
+
+    const posted = await queueRoomUpdate(
+      (base) => {
+        const decorate = (slot: PublicSlotView): PublicSlotView =>
+          base.me
+            ? {
+                ...slot,
+                authorId: base.me.slotId,
+                displayName: base.me.displayName,
+                colorId: base.me.colorId,
+                avatarId: base.me.avatarId ?? null,
+              }
+            : slot;
+        return {
+          ...base,
+          slots: [
+            ...base.slots,
+            decorate(optimisticSlot),
+            ...optimisticPollSlots.map(decorate),
+          ],
+        };
+      },
       async (confirmed) => {
         const result = await writePost("create", {
           content,
           parentId,
+          pollOptions: hasPoll ? cleanPollOptions : undefined,
           displayName: confirmed.me ? undefined : preferredName || undefined,
+          avatarId: confirmed.me ? undefined : preferredAvatar || undefined,
         });
         if (!result) return null;
         if (result.postId) {
           seenPostIdsRef.current?.add(result.postId);
-          // Keep the same card mounted when the temporary ID is replaced by the server ID.
           postKeysRef.current.set(result.postId, tempId);
         }
         return result.view;
@@ -747,12 +967,27 @@ function CacheRoomContent({ slug }: { slug: string }) {
   const submitPost = async (reply?: ReplyDraft) => {
     if (postingRef.current) return;
     const content = reply?.content ?? composerContent;
-    if (reply) setReplyingTo(null);
-    else setComposerContent("");
+    const activePollOptions = !reply && pollOpen ? pollChoices : undefined;
+    if (reply) {
+      setReplyingTo(null);
+    } else {
+      setComposerContent("");
+      if (pollOpen) {
+        setPollOpen(false);
+        setPollChoices(["", ""]);
+      }
+    }
 
-    if (await handleCreatePost(content, reply?.postId ?? null)) return;
-    if (reply) setReplyingTo((current) => current ?? reply);
-    else setComposerContent((current) => current || content);
+    if (await handleCreatePost(content, reply?.postId ?? null, activePollOptions)) return;
+    if (reply) {
+      setReplyingTo((current) => current ?? reply);
+    } else {
+      setComposerContent((current) => current || content);
+      if (activePollOptions) {
+        setPollOpen(true);
+        setPollChoices(activePollOptions);
+      }
+    }
   };
 
   const handleSaveRedline = (postId: string, content: string) => {
@@ -805,6 +1040,41 @@ function CacheRoomContent({ slug }: { slug: string }) {
     );
   };
 
+  const handleSelectAvatar = (avatarId: string, opts?: { close?: boolean }) => {
+    if (opts?.close) setAvatarPickerOpen(false);
+    const current = currentViewRef.current;
+    if (!current || current.isFrozen) return;
+    savePreferredAvatar(avatarId);
+    setPreferredAvatar(avatarId);
+    if (avatarId === current.me?.avatarId) return;
+    void queueRoomUpdate(
+      (base) => ({
+        ...base,
+        me: base.me
+          ? { ...base.me, avatarId }
+          : {
+              slotId: base.mySlotId ?? "",
+              displayName: preferredName || (isZh ? "你" : "You"),
+              colorId: "slate",
+              avatarId,
+              isHost: base.isHost,
+              isAgent: false,
+            },
+        slots: base.slots.map((slot) => (slot.isMine ? { ...slot, avatarId } : slot)),
+      }),
+      async () => {
+        const result = await writePost("avatar", { avatarId });
+        if (!result) return null;
+        const savedAvatar = result.view.me?.avatarId ?? avatarId;
+        if (savedAvatar) {
+          savePreferredAvatar(savedAvatar);
+          setPreferredAvatar(savedAvatar);
+        }
+        return result.view;
+      }
+    );
+  };
+
   const handleToggleVote = (targetSlotId: string) => {
     const current = currentViewRef.current;
     const target = current?.slots.find((slot) => slot.id === targetSlotId);
@@ -815,7 +1085,25 @@ function CacheRoomContent({ slug }: { slug: string }) {
     }
 
     const votedByMe = !target.votedByMe;
-    if (votedByMe && current.maxVotesPerAuthor > 0 && current.myVotesUsed >= current.maxVotesPerAuthor) {
+    const isPollOption = Boolean(target.parentId && isPollOptionContent(target.content));
+    const existingPollSiblingId =
+      votedByMe && isPollOption
+        ? current.slots.find(
+            (slot) =>
+              slot.id !== target.id &&
+              slot.parentId === target.parentId &&
+              !slot.isHidden &&
+              isPollOptionContent(slot.content) &&
+              slot.votedByMe
+          )?.id ?? null
+        : null;
+
+    if (
+      votedByMe &&
+      !existingPollSiblingId &&
+      current.maxVotesPerAuthor > 0 &&
+      current.myVotesUsed >= current.maxVotesPerAuthor
+    ) {
       showToast(["Vote limit reached. Remove another vote first.", ZH_API_ERRORS.VOTE_LIMIT_REACHED]);
       return;
     }
@@ -825,13 +1113,30 @@ function CacheRoomContent({ slug }: { slug: string }) {
         const slot = base.slots.find((item) => item.id === targetSlotId);
         if (!slot || slot.votedByMe === votedByMe) return base;
         const delta = votedByMe ? 1 : -1;
+        const siblingToClear =
+          votedByMe && slot.parentId && isPollOptionContent(slot.content)
+            ? base.slots.find(
+                (item) =>
+                  item.id !== targetSlotId &&
+                  item.parentId === slot.parentId &&
+                  !item.isHidden &&
+                  isPollOptionContent(item.content) &&
+                  item.votedByMe
+              )?.id ?? null
+            : null;
+        const netVotesDelta = siblingToClear ? 0 : delta;
         return {
           ...base,
-          myVotesUsed: base.myVotesUsed + delta,
-          slots: base.slots.map((item) => item.id === targetSlotId
-            ? { ...item, votedByMe, voteCount: item.voteCount + delta }
-            : item
-          ),
+          myVotesUsed: base.myVotesUsed + netVotesDelta,
+          slots: base.slots.map((item) => {
+            if (item.id === targetSlotId) {
+              return { ...item, votedByMe, voteCount: Math.max(0, item.voteCount + delta) };
+            }
+            if (siblingToClear && item.id === siblingToClear) {
+              return { ...item, votedByMe: false, voteCount: Math.max(0, item.voteCount - 1) };
+            }
+            return item;
+          }),
         };
       },
       async (confirmed) => {
@@ -849,13 +1154,13 @@ function CacheRoomContent({ slug }: { slug: string }) {
           });
           const data = await res.json();
           if (!res.ok) {
-            showToast(apiMessage(data, ["Could not update vote.", "未能更新点赞。"]));
+            showToast(apiMessage(data, ["Could not update vote.", "未能更新投票。"]));
             return null;
           }
           broadcastRoomSync();
           return data.view as PublicCacheView;
         } catch {
-          showToast(["Network error while voting.", "网络连接失败，未能更新点赞。"]);
+          showToast(["Network error while voting.", "网络连接失败，未能更新投票。"]);
           return null;
         }
       }
@@ -899,14 +1204,14 @@ function CacheRoomContent({ slug }: { slug: string }) {
               showToast(["Blind Mode enabled.", "盲写模式已开启。"]);
             } else if (patch.isFrozen !== undefined) {
               showToast(patch.isFrozen
-                ? ["Cache frozen (read-only).", "空间已冻结，仅可查看。"]
-                : ["Cache unfrozen.", "空间已解除冻结。"]);
+                ? ["Room frozen (read-only).", "社区已冻结，仅可查看。"]
+                : ["Room unfrozen.", "社区已解除冻结。"]);
             } else if (patch.prompt !== undefined) {
-              showToast(["Prompt updated.", "主题已更新。"]);
+              showToast(["Topic updated.", "主题已更新。"]);
             } else if (patch.pinnedAiSummary !== undefined) {
               showToast(patch.pinnedAiSummary
-                ? ["AI synthesis pinned for everyone.", "AI 整理结果已置顶，所有人可见。"]
-                : ["AI synthesis unpinned.", "已取消置顶 AI 整理结果。"]);
+                ? ["AI recap pinned for everyone.", "AI 摘要已置顶，所有人可见。"]
+                : ["AI recap unpinned.", "已取消置顶 AI 摘要。"]);
             }
           }
 
@@ -961,7 +1266,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
           confirmRoomView({ ...confirmed, pinnedAiSummary });
         }
         broadcastRoomSync();
-        showToast(["AI synthesis pinned for everyone.", "AI 整理结果已置顶，所有人可见。"]);
+        showToast(["AI recap pinned for everyone.", "AI 摘要已置顶，所有人可见。"]);
       } else {
         setLocalAiResult({ summary: data.summary, isBlind: Boolean(data.view?.isBlind) });
       }
@@ -976,16 +1281,19 @@ function CacheRoomContent({ slug }: { slug: string }) {
     setClaimingEmpty(true);
     try {
       const preferredName = loadPreferredName();
+      const preferredAvatar = loadPreferredAvatar();
       const res = await fetch("/api/caches", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           displayName: preferredName || undefined,
+          avatarId: preferredAvatar || undefined,
+          maxVotesPerAuthor: 0,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast(apiMessage(data, ["Could not create a new cache.", "未能创建新空间。"]));
+        showToast(apiMessage(data, ["Could not create a new pop-up.", "未能创建新快闪社区。"]));
         setClaimingEmpty(false);
         return;
       }
@@ -995,7 +1303,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
       });
       router.push(`/${data.slug}`);
     } catch {
-      showToast(["Network error creating cache.", "网络连接失败，未能创建空间。"]);
+      showToast(["Network error creating pop-up.", "网络连接失败，未能创建快闪社区。"]);
       setClaimingEmpty(false);
     }
   };
@@ -1012,15 +1320,15 @@ function CacheRoomContent({ slug }: { slug: string }) {
       const url = `${window.location.origin}/${slug}`;
       await navigator.clipboard.writeText(url);
       setCopiedSlug(true);
+      showToast(["Link copied!", "链接已复制！"]);
       setTimeout(() => setCopiedSlug(false), 1600);
     } catch {
       // ignore
     }
   };
 
-  const focusComposer = () => {
-    composerRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-    composerRef.current?.focus({ preventScroll: true });
+  const openComposeModal = () => {
+    openOverlay("compose");
   };
 
   const handleToggleAiPanel = () => {
@@ -1038,36 +1346,133 @@ function CacheRoomContent({ slug }: { slug: string }) {
     () => view?.slots.filter((slot) => slot.isPublished && (view.isHost || !slot.isHidden)) ?? [],
     [view]
   );
+  const roomMentions = useMemo(
+    () => buildRoomMentions(view?.slots ?? [], view?.me),
+    [view]
+  );
   const postsById = useMemo(() => new Map(publishedPosts.map((slot) => [slot.id, slot])), [publishedPosts]);
   const { threads, rootById } = useMemo(() => groupThreads(publishedPosts, postsById), [publishedPosts, postsById]);
   const replyCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const post of publishedPosts) {
-      if (post.parentId && !post.isHidden) counts.set(post.parentId, (counts.get(post.parentId) ?? 0) + 1);
+      if (post.parentId && !post.isHidden && !isPollOptionContent(post.content)) {
+        counts.set(post.parentId, (counts.get(post.parentId) ?? 0) + 1);
+      }
     }
     return counts;
   }, [publishedPosts]);
+
+  const participants = useMemo(() => {
+    if (!view) return [];
+    const byAuthor = new Map<string, {
+      authorId: string;
+      displayName: string;
+      colorId: PublicSlotView["colorId"];
+      avatarId: string | null;
+      isAgent: boolean;
+      isHost: boolean;
+      isMine: boolean;
+      postCount: number;
+      lastActiveMs: number;
+      justActive: boolean;
+    }>();
+
+    for (const slot of view.slots) {
+      if (!view.isHost && slot.isHidden) continue;
+      const authorId = slot.authorId ?? slot.id;
+      const activeMs = Date.parse(slot.updatedAt || slot.createdAt) || 0;
+      const key = postKeysRef.current.get(slot.id) ?? slot.id;
+      const isPopping = poppingIds.has(key);
+      const isCountablePost =
+        slot.isPublished && !slot.isHidden && !isPollOptionContent(slot.content);
+      const existing = byAuthor.get(authorId);
+
+      if (!existing) {
+        byAuthor.set(authorId, {
+          authorId,
+          displayName: slot.displayName,
+          colorId: slot.colorId,
+          avatarId: slot.avatarId ?? null,
+          isAgent: slot.isAgent,
+          isHost: slot.isHost,
+          isMine: slot.isMine,
+          postCount: isCountablePost ? 1 : 0,
+          lastActiveMs: activeMs,
+          justActive: isPopping,
+        });
+      } else {
+        if (isCountablePost) existing.postCount += 1;
+        existing.lastActiveMs = Math.max(existing.lastActiveMs, activeMs);
+        existing.avatarId = existing.avatarId ?? slot.avatarId ?? null;
+        existing.isHost = existing.isHost || slot.isHost;
+        existing.isAgent = existing.isAgent || slot.isAgent;
+        existing.isMine = existing.isMine || slot.isMine;
+        existing.justActive = existing.justActive || isPopping;
+      }
+    }
+
+    if (view.me && !byAuthor.has(view.me.slotId)) {
+      byAuthor.set(view.me.slotId, {
+        authorId: view.me.slotId,
+        displayName: view.me.displayName,
+        colorId: view.me.colorId,
+        avatarId: view.me.avatarId ?? null,
+        isAgent: view.me.isAgent,
+        isHost: view.me.isHost,
+        isMine: true,
+        postCount: 0,
+        lastActiveMs: Date.now(),
+        justActive: false,
+      });
+    }
+
+    return [...byAuthor.values()].sort((a, b) => {
+      if (a.justActive !== b.justActive) return a.justActive ? -1 : 1;
+      return b.lastActiveMs - a.lastActiveMs;
+    });
+  }, [view, poppingIds]);
+
+  const activeAuthorFilter = useMemo(
+    () => (selectedAuthorId && participants.some((p) => p.authorId === selectedAuthorId) ? selectedAuthorId : null),
+    [participants, selectedAuthorId]
+  );
+
   const activeSort = sortMode === "votes" && !view?.votingEnabled ? "recent" : sortMode;
   const visibleThreads = useMemo(() => {
-    const query = threads.length > 3 ? searchQuery.trim().toLowerCase() : "";
-    const matches = (slot: PublicSlotView) =>
-      slot.displayName.toLowerCase().includes(query) ||
-      (!slot.isMasked && slot.content.toLowerCase().includes(query));
+    const query = searchQuery.trim().toLowerCase();
+    const matches = (slot: PublicSlotView) => {
+      if (slot.displayName.toLowerCase().includes(query)) return true;
+      if (slot.isMasked) return false;
+      const body = isPollOptionContent(slot.content)
+        ? decodePollOption(slot.content)
+        : slot.content;
+      return body.toLowerCase().includes(query);
+    };
+    const matchesAuthor = (slot: PublicSlotView) =>
+      !activeAuthorFilter || (slot.authorId ?? slot.id) === activeAuthorFilter;
 
     return threads.filter((thread) => {
       if (activeSort === "mine" && !thread.isMine) return false;
-      return !query || matches(thread.root) || thread.replies.some(matches);
+      if (activeAuthorFilter && !matchesAuthor(thread.root) && !thread.replies.some(matchesAuthor)) {
+        return false;
+      }
+      return (
+        !query ||
+        matches(thread.root) ||
+        thread.pollOptions.some(matches) ||
+        thread.replies.some(matches)
+      );
     }).sort((a, b) => {
       if (activeSort === "votes" && a.topVotes !== b.topVotes) return b.topVotes - a.topVotes;
       return b.latestActivity - a.latestActivity;
     });
-  }, [activeSort, searchQuery, threads]);
+  }, [activeAuthorFilter, activeSort, searchQuery, threads]);
 
   const floatingToast = toast && (
     <div
       key={toast.id}
       role="status"
-      className="animate-toast-enter pointer-events-none fixed bottom-20 left-1/2 z-50 w-max max-w-[calc(100%_-_2rem)] transform-[translateX(-50%)] rounded-full bg-[var(--accent-ink)] px-4 py-2 text-xs font-medium text-[var(--accent-contrast)] shadow-lg md:bottom-6"
+      className="animate-toast-enter pointer-events-none fixed bottom-20 left-1/2 z-50 w-max max-w-[calc(100%_-_2rem)] transform-[translateX(-50%)] rounded-full bg-[var(--accent-ink)] px-4 py-2 text-xs font-medium text-[var(--accent-contrast)] shadow-lg lg:bottom-6"
     >
       {toast.message[isZh ? 1 : 0]}
     </div>
@@ -1079,7 +1484,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
       <div className="flex min-h-dvh flex-col items-center justify-center gap-3 px-5">
         <BrandMark size={32} />
         <p className="font-mono-code text-sm text-[var(--ink-muted)]">
-          {isZh ? `正在打开 ${slug}…` : `Opening ${slug}…`}
+          {isZh ? `正在打开 /${slug}…` : `Opening /${slug}…`}
         </p>
       </div>
     );
@@ -1104,16 +1509,16 @@ function CacheRoomContent({ slug }: { slug: string }) {
             <BrandMark size={32} />
           </div>
           <p className="font-mono-code inline-block rounded-full bg-[var(--bg-subtle)] px-3 py-1 text-sm font-medium">
-            {slug}
+            /{slug}
           </p>
           <h1 className="mt-3 text-lg font-semibold tracking-tight">
-            {isZh ? "此坐标暂无空间" : "This location is empty"}
+            {isZh ? "此坐标暂无快闪社区" : "This pop-up doesn't exist yet"}
           </h1>
           <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-muted)]">
             {isZh ? (
-              <>坐标 <span className="font-mono-code">{slug}</span> 的空间已过期或尚未创建。</>
+              <>坐标 <span className="font-mono-code">/{slug}</span> 的快闪社区已过期或尚未创建。</>
             ) : (
-              <>No active cache exists at <span className="font-mono-code">{slug}</span> (it may have expired or hasn&apos;t been dropped yet).</>
+              <>No active pop-up exists at <span className="font-mono-code">/{slug}</span> (it may have expired or hasn&apos;t been started yet).</>
             )}
           </p>
           <div className="mt-5 flex flex-col gap-2">
@@ -1121,17 +1526,17 @@ function CacheRoomContent({ slug }: { slug: string }) {
               type="button"
               disabled={claimingEmpty}
               onClick={handleCreateFreshCache}
-              className="active:scale-[0.97] inline-flex h-11 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent-ink)] px-4 text-sm font-semibold text-[var(--accent-contrast)] transition hover:opacity-90 disabled:opacity-50"
+              className="active:scale-[0.97] inline-flex h-11 items-center justify-center gap-1.5 rounded-full bg-[var(--accent-ink)] px-4 text-sm font-semibold text-[var(--accent-contrast)] transition hover:opacity-90 disabled:opacity-50"
             >
               <Plus className="h-4 w-4" />
               {claimingEmpty
                 ? (isZh ? "创建中…" : "Creating…")
-                : (isZh ? "创建新空间" : "Drop a new cache")}
+                : (isZh ? "开个新的快闪社区" : "Start a new pop-up")}
             </button>
             <button
               type="button"
               onClick={() => router.push("/")}
-              className="transition active:scale-[0.97] inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
+              className="transition active:scale-[0.97] inline-flex h-10 items-center justify-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               {isZh ? "返回首页" : "Back to Home"}
@@ -1146,10 +1551,10 @@ function CacheRoomContent({ slug }: { slug: string }) {
   if (status === "error" || !view) {
     return (
       <div className="flex min-h-dvh flex-col items-center justify-center px-5 text-center">
-        <p className="text-sm font-medium text-red-600">{errorMsg?.[isZh ? 1 : 0] ?? (isZh ? "加载空间失败。" : "Error loading cache.")}</p>
+        <p className="text-sm font-medium text-red-600">{errorMsg?.[isZh ? 1 : 0] ?? (isZh ? "加载社区失败。" : "Error loading room.")}</p>
         <Link
           href="/"
-          className="mt-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] px-4 py-2 text-xs font-medium"
+          className="mt-4 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-4 py-2 text-xs font-medium"
         >
           {isZh ? "返回首页" : "Return Home"}
         </Link>
@@ -1170,34 +1575,78 @@ function CacheRoomContent({ slug }: { slug: string }) {
     : Math.max(0, view.maxVotesPerAuthor - view.myVotesUsed);
   const myName = view.me?.displayName ?? (preferredName || (isZh ? "你" : "You"));
   const myColor = getAuthorColor(view.me?.colorId ?? "slate").hex;
+  const myAvatarId = view.me?.avatarId ?? (preferredAvatar || undefined);
+  const resolvedMyAvatarId =
+    myAvatarId ?? getAvatarForAuthor(view.me?.slotId ?? slug, view.me?.isAgent ?? false).id;
+  const canChangeAvatar = !view.isFrozen;
+  const openAvatarPicker = () => {
+    if (!canChangeAvatar) return;
+    setAvatarPickerOpen(true);
+  };
   const replyTarget = replyingTo ? postsById.get(replyingTo.postId) : undefined;
   const activeReply = !view.isFrozen && replyTarget && !replyTarget.isHidden && !replyTarget.isMasked
     ? replyingTo
     : null;
   const activeReplyRootId = activeReply ? rootById.get(activeReply.postId) ?? activeReply.rootId : null;
-  const postCount = publishedPosts.length;
-  const participantCount = view.participantCount;
-  const roomSubtitle = isZh
-    ? `${postCount} 条帖子 · ${participantCount} 人参与`
-    : `${postCount} ${postCount === 1 ? "post" : "posts"} · ${participantCount} ${participantCount === 1 ? "participant" : "participants"}`;
-  const renderPost = (slot: PublicSlotView, rootId: string) => {
+  const postCount = publishedPosts.filter((slot) => !isPollOptionContent(slot.content)).length;
+  const participantCount = Math.max(view.participantCount, participants.length);
+  const selectedParticipant = activeAuthorFilter
+    ? participants.find((p) => p.authorId === activeAuthorFilter) ?? null
+    : null;
+  const latestRoomActivityMs = participants[0]?.lastActiveMs ?? 0;
+  const roomAccent = getSlugAccentColor(view.slug);
+  const createdMs = Date.parse(view.createdAt);
+  const expiresMs = Date.parse(view.expiresAt);
+  const totalLifeMs = Math.max(1, expiresMs - createdMs);
+  const remainingLifeMs = Math.max(0, expiresMs - clockMs);
+  const expiryFusePercent = Math.min(100, Math.max(2, (remainingLifeMs / totalLifeMs) * 100));
+  const expiryUrgent = remainingLifeMs > 0 && remainingLifeMs < 60 * 60 * 1000;
+
+  const sortTabs = [
+    { id: "recent" as const, label: isZh ? "最新" : "Latest", icon: Home },
+    ...(view.votingEnabled
+      ? [{ id: "votes" as const, label: isZh ? "热门" : "Top", icon: Flame }]
+      : []),
+    { id: "mine" as const, label: isZh ? "我的" : "Mine", icon: User },
+  ];
+
+  const handleTogglePollBuilder = () => {
+    setPollOpen((open) => {
+      if (open) {
+        setPollChoices(["", ""]);
+        return false;
+      }
+      return true;
+    });
+  };
+
+  const renderPost = (
+    slot: PublicSlotView,
+    rootId: string,
+    opts?: { pollOptions?: PublicSlotView[]; hasThreadBelow?: boolean }
+  ) => {
     const key = postKeysRef.current.get(slot.id) ?? slot.id;
     const isPending = slot.id.startsWith(LOCAL_POST_PREFIX);
     const canReply = !isPending && !slot.isHidden && !slot.isMasked;
     const parent = slot.parentId ? postsById.get(slot.parentId) : undefined;
+    const isDirectReplyToRoot = slot.parentId === rootId;
     return (
       <AuthorCard
         key={key}
         slot={slot}
+        pollOptions={opts?.pollOptions}
+        mentions={roomMentions}
         isFrozen={view.isFrozen || isPending}
         isHostViewer={view.isHost}
         votingEnabled={view.votingEnabled}
         votesRemaining={votesRemaining}
         isReply={slot.id !== rootId}
-        replyToName={parent?.displayName}
+        hasThreadBelow={opts?.hasThreadBelow}
+        replyToName={isDirectReplyToRoot ? undefined : parent?.displayName}
         replyCount={replyCounts.get(slot.id)}
         isNew={poppingIds.has(key)}
         isReplying={activeReply?.postId === slot.id}
+        onAvatarClick={slot.isMine && canChangeAvatar ? openAvatarPicker : undefined}
         onReplyClick={canReply ? () => {
           setReplyingTo((current) => current?.postId === slot.id ? null : {
             postId: slot.id,
@@ -1216,38 +1665,293 @@ function CacheRoomContent({ slug }: { slug: string }) {
     );
   };
 
-  return (
-    <div ref={roomRef} className="flex min-h-dvh flex-col pb-16 md:pb-10">
-      {/* Sticky Minimal Top Chrome */}
-      <header inert={overlayOpen} className="sticky top-0 z-30 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/90 backdrop-blur-md">
-        <div className="mx-auto flex h-12 max-w-2xl items-center justify-between gap-2 px-2.5 sm:h-14 sm:px-6">
-          {/* Left: Home + 2-Word Coordinate Pill */}
-          <div className="flex min-w-0 items-center gap-1 sm:gap-2">
-            <Link
-              href="/"
-              aria-label={isZh ? "Geocache 首页" : "Geocache home"}
-              className="inline-flex shrink-0 items-center rounded-lg p-1 transition hover:bg-[var(--bg-subtle)]"
-            >
-              <BrandMark size={26} />
-            </Link>
+  const renderNameEditor = (compact = false) =>
+    nameInput === null ? (
+      <button
+        type="button"
+        onClick={() => setNameInput(view.me?.displayName ?? preferredName)}
+        title={isZh ? "点击修改昵称" : "Edit display name"}
+        aria-label={isZh ? `修改显示名称（${myName}）` : `Edit display name (${myName})`}
+        className={`inline-flex min-w-0 items-center gap-1 rounded-full transition hover:bg-[var(--bg-subtle)] ${
+          compact
+            ? "px-2 py-1 text-xs font-medium text-[var(--ink-secondary)]"
+            : "px-2 py-1.5 text-sm font-semibold text-[var(--ink-primary)]"
+        }`}
+      >
+        <span className="truncate">{myName}</span>
+        <PenLine aria-hidden="true" className="size-3 shrink-0 text-[var(--ink-muted)]" />
+      </button>
+    ) : (
+      <form onSubmit={handleNameSave} className="flex w-full min-w-0 items-center gap-1">
+        <input
+          type="text"
+          autoFocus
+          maxLength={40}
+          value={nameInput}
+          onChange={(event) => setNameInput(event.target.value)}
+          onKeyDown={(event) => {
+            if (!event.nativeEvent.isComposing && event.key === "Escape") setNameInput(null);
+          }}
+          aria-label={isZh ? "显示名称" : "Display name"}
+          placeholder={myName}
+          className="min-w-0 flex-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-0.5 text-base outline-none focus:border-[var(--ink-primary)] sm:text-xs"
+        />
+        {compact ? (
+          <button
+            type="submit"
+            disabled={!nameInput.trim()}
+            aria-label={isZh ? "保存" : "Save"}
+            title={isZh ? "保存" : "Save"}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--accent-ink)] text-[var(--accent-contrast)] transition hover:opacity-90 disabled:opacity-40"
+          >
+            <Check className="size-3.5" />
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={!nameInput.trim()}
+            className="shrink-0 whitespace-nowrap rounded-full bg-[var(--accent-ink)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-contrast)] disabled:opacity-40"
+          >
+            {isZh ? "保存" : "Save"}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setNameInput(null)}
+          aria-label={isZh ? "取消" : "Cancel"}
+          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)]"
+        >
+          <X className="size-3.5" />
+        </button>
+      </form>
+    );
 
-            <div className="min-w-0">
-              <div className="flex min-w-0 items-center overflow-hidden rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
+  return (
+    <div
+      ref={roomRef}
+      style={{ "--room-accent": roomAccent.hex } as React.CSSProperties}
+      className="room-field-canvas min-h-dvh pb-16 lg:pb-0"
+    >
+      {/* Subtle 2px slug-tinted hairline along the top edge */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-x-0 top-0 z-40 h-[2px] opacity-80"
+        style={{ backgroundColor: "var(--room-accent)" }}
+      />
+
+      {/* Twitter-style 3-Column Desktop Shell / Full-Bleed Mobile Timeline */}
+      <div inert={overlayOpen} className="relative z-10 mx-auto flex w-full max-w-[1260px] justify-center">
+        {/* ================================================================ */}
+        {/* LEFT NAVIGATION RAIL (Desktop lg+)                               */}
+        {/* ================================================================ */}
+        <aside className="sticky top-0 hidden h-dvh w-[236px] shrink-0 flex-col justify-between px-3 py-4 lg:flex xl:w-[256px]">
+          <div className="space-y-4">
+            {/* Brand + Two-Word Coordinate Pill */}
+            <div className="flex items-center justify-between gap-2 px-2">
+              <Link
+                href="/"
+                aria-label={isZh ? "Popflock 首页" : "Popflock home"}
+                className="inline-flex items-center gap-2 rounded-full p-1 transition hover:bg-[var(--bg-subtle)]"
+              >
+                <BrandMark size={28} />
+                <span className="text-sm font-bold tracking-tight">Popflock</span>
+              </Link>
+              <button
+                type="button"
+                onClick={handleCopySlugLink}
+                title={isZh ? "复制社区链接" : "Copy room link"}
+                aria-label={isZh ? "复制社区链接" : "Copy room link"}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+              >
+                {copiedSlug ? (
+                  <Check className="h-4 w-4 text-emerald-600" />
+                ) : (
+                  <Copy className="h-4 w-4" />
+                )}
+              </button>
+            </div>
+
+            {/* Active Two-Word Coordinate Stamp */}
+            <button
+              type="button"
+              onClick={() => openOverlay("share")}
+              className="group flex w-full items-center justify-between gap-2 rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-card)]/90 px-3.5 py-2.5 text-left shadow-[0_1px_2px_rgba(0,0,0,0.02)] backdrop-blur-xs transition hover:border-[var(--ink-primary)]/40 hover:bg-[var(--bg-card)]"
+            >
+              <div className="min-w-0">
+                <p className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--ink-muted)]">
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: "var(--room-accent)" }}
+                  />
+                  {isZh ? "当前快闪坐标" : "Pop-up coordinate"}
+                </p>
+                <p className="font-mono-code mt-0.5 truncate text-sm font-bold text-[var(--ink-primary)]">
+                  /{view.slug}
+                </p>
+              </div>
+              {view.hasPin ? (
+                <Lock className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
+              ) : (
+                <Share2 className="h-4 w-4 shrink-0 text-[var(--ink-muted)] transition group-hover:text-[var(--ink-primary)]" />
+              )}
+            </button>
+
+            {/* Primary Navigation Links */}
+            <nav aria-label={isZh ? "社区导航" : "Room navigation"} className="space-y-1">
+              {sortTabs.map((tab) => {
+                const Icon = tab.icon;
+                const active = activeSort === tab.id && !selectedAuthorId && !showAiPanel;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setSortMode(tab.id);
+                      setSelectedAuthorId(null);
+                      setShowAiPanel(false);
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                    className={`flex w-full items-center gap-3.5 rounded-full px-3.5 py-2.5 text-[15px] transition active:scale-[0.98] hover:bg-[var(--bg-subtle)] ${
+                      active
+                        ? "font-bold text-[var(--ink-primary)]"
+                        : "font-medium text-[var(--ink-secondary)]"
+                    }`}
+                  >
+                    <Icon className="h-5 w-5 shrink-0" />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={handleToggleAiPanel}
+                aria-expanded={showAiPanel}
+                className={`flex w-full items-center gap-3.5 rounded-full px-3.5 py-2.5 text-[15px] transition active:scale-[0.98] hover:bg-[var(--bg-subtle)] ${
+                  showAiPanel || view.pinnedAiSummary
+                    ? "font-bold text-[var(--ink-primary)]"
+                    : "font-medium text-[var(--ink-secondary)]"
+                }`}
+              >
+                <Sparkles className="h-5 w-5 shrink-0" />
+                <span>{isZh ? "AI 摘要" : "AI Recap"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openOverlay("share")}
+                className="flex w-full items-center gap-3.5 rounded-full px-3.5 py-2.5 text-[15px] font-medium text-[var(--ink-secondary)] transition active:scale-[0.98] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+              >
+                <Share2 className="h-5 w-5 shrink-0" />
+                <span>{isZh ? "分享与 Bot" : "Share & Bots"}</span>
+              </button>
+
+              {view.isHost && (
+                <button
+                  type="button"
+                  onClick={() => openOverlay("host")}
+                  className="flex w-full items-center gap-3.5 rounded-full px-3.5 py-2.5 text-[15px] font-medium text-[var(--ink-secondary)] transition active:scale-[0.98] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                >
+                  <Crown className="h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span>{isZh ? "主持人设置" : "Host Controls"}</span>
+                </button>
+              )}
+            </nav>
+
+            {/* Primary Twitter-style Compose Button */}
+            {!view.isFrozen && (
+              <button
+                type="button"
+                onClick={openComposeModal}
+                className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-[var(--accent-ink)] px-5 text-sm font-bold text-[var(--accent-contrast)] shadow-sm transition active:scale-[0.98] hover:opacity-90"
+              >
+                <Feather className="h-4 w-4" />
+                <span>{isZh ? "发帖" : "Post"}</span>
+              </button>
+            )}
+          </div>
+
+          {/* Bottom Profile + Theme / Locale Controls */}
+          <div className="space-y-2.5 border-t border-[var(--border-hairline)] pt-3">
+            <div className="flex items-center gap-2.5 px-1.5">
+              <button
+                type="button"
+                onClick={openAvatarPicker}
+                disabled={!canChangeAvatar}
+                title={isZh ? "点击更换头像" : "Click to change avatar"}
+                aria-label={isZh ? "更换头像" : "Change your avatar"}
+                className="group/av relative shrink-0 rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95 disabled:pointer-events-none"
+              >
+                <AvatarBadge
+                  seed={view.me?.slotId ?? slug}
+                  avatarId={myAvatarId}
+                  isAgent={view.me?.isAgent ?? false}
+                  colorHex={myColor}
+                  size="sm"
+                  className="rounded-full"
+                />
+              </button>
+              <div className="min-w-0 flex-1">{renderNameEditor(true)}</div>
+            </div>
+            <div className="flex items-center justify-between px-1.5">
+              <LocaleToggle />
+              <button
+                type="button"
+                onClick={() => setTheme(toggleActiveTheme())}
+                aria-label={isZh ? "切换主题" : "Toggle theme"}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)]"
+              >
+                {theme === "dark" ? (
+                  <Sun className="h-3.5 w-3.5" />
+                ) : (
+                  <Moon className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        {/* ================================================================ */}
+        {/* CENTER TIMELINE COLUMN (Full-bleed mobile, 600px Twitter feed)   */}
+        {/* ================================================================ */}
+        <main className="min-h-dvh w-full min-w-0 max-w-[600px] border-[var(--border-hairline)] bg-[var(--bg-card)] sm:border-x">
+          {/* Sticky Translucent Timeline Header + Twitter Underline Tabs + Expiry Fuse */}
+          <header className="sticky top-0 z-30 border-b border-[var(--border-hairline)] bg-[var(--bg-card)]/90 backdrop-blur-md">
+            {/* Cartographic crosshair registration ticks at column border intersections */}
+            <span aria-hidden="true" className="carto-tick -bottom-[5px] -left-[5px] hidden sm:block" />
+            <span aria-hidden="true" className="carto-tick -right-[5px] -bottom-[5px] hidden sm:block" />
+
+            {/* Mobile & Tablet Top Row (< lg) */}
+            <div className="flex h-12 items-center justify-between gap-2 px-3 sm:px-4 lg:hidden">
+              <div className="flex min-w-0 items-center gap-2">
+                <Link
+                  href="/"
+                  aria-label={isZh ? "Popflock 首页" : "Popflock home"}
+                  className="inline-flex shrink-0 items-center rounded-full p-1 transition hover:bg-[var(--bg-subtle)]"
+                >
+                  <BrandMark size={24} />
+                </Link>
                 <button
                   type="button"
                   onClick={() => openOverlay("share")}
-                  title={isZh ? "打开分享、大屏和二维码" : "Open Share, Big-Screen Verbal Mode & QR code"}
-                  className="active:scale-[0.97] font-mono-code flex min-w-0 items-center gap-1.5 px-2 py-1.5 sm:px-3 text-xs font-semibold tracking-tight transition hover:bg-[var(--bg-subtle)] sm:text-sm"
+                  className="flex min-w-0 items-center gap-1.5 rounded-full border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1 text-left transition active:scale-[0.97]"
                 >
-                  <span className="truncate">{view.slug}</span>
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: "var(--room-accent)" }}
+                  />
+                  <span className="font-mono-code truncate text-xs font-bold text-[var(--ink-primary)]">
+                    /{view.slug}
+                  </span>
                   {view.hasPin && <Lock className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />}
                 </button>
                 <button
                   type="button"
                   onClick={handleCopySlugLink}
                   aria-label={isZh ? "复制链接" : "Copy link"}
-                  title={isZh ? "复制空间链接" : "Copy cache link"}
-                  className="active:scale-[0.97] hidden shrink-0 border-l border-[var(--border-hairline)] px-2.5 py-1.5 min-[380px]:block text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
                 >
                   {copiedSlug ? (
                     <Check className="h-3.5 w-3.5 text-emerald-600" />
@@ -1256,97 +1960,255 @@ function CacheRoomContent({ slug }: { slug: string }) {
                   )}
                 </button>
               </div>
-              <p className="mt-px truncate pl-1.5 text-[10px] leading-tight text-[var(--ink-muted)]" title={roomSubtitle}>
-                {roomSubtitle}
-              </p>
-            </div>
-          </div>
 
-          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-            {/* AI Organize Button */}
-            <button
-              type="button"
-              onClick={handleToggleAiPanel}
-              aria-label={isZh ? "AI 整理" : "AI Organize"}
-              aria-expanded={showAiPanel}
-              title={isZh ? "AI 整理（⌘.）" : "AI Organize (⌘.)"}
-              className={`active:scale-[0.97] inline-flex h-8 items-center gap-1.5 rounded-full border px-2 text-xs sm:px-3 font-semibold transition ${
-                showAiPanel || view.pinnedAiSummary
-                  ? "border-[var(--ink-primary)] bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
-                  : "border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]"
-              }`}
-            >
-              <Sparkles className="hidden h-3.5 w-3.5 sm:block" />
-              <span className="hidden sm:inline">{isZh ? "AI 整理" : "AI Organize"}</span>
-              <span className="sm:hidden">AI</span>
-            </button>
-
-            {/* Agent / API Button */}
-            <button
-              type="button"
-              onClick={() => openOverlay("api")}
-              title={isZh ? "智能体与命令行 API" : "Agent & CLI API"}
-              className="active:scale-[0.97] hidden h-8 items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] md:inline-flex"
-            >
-              <Terminal className="h-3.5 w-3.5" />
-              <span>API</span>
-            </button>
-
-            {/* Share Button (Desktop) */}
-            <button
-              type="button"
-              onClick={() => openOverlay("share")}
-              title={isZh ? "分享、大屏和导出" : "Share, Big-Screen & Export"}
-              className="active:scale-[0.97] hidden h-8 items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] md:inline-flex"
-            >
-              <Share2 className="h-3.5 w-3.5" />
-              <span>{isZh ? "分享" : "Share"}</span>
-            </button>
-
-            {/* Host Controls Button */}
-            {view.isHost && (
-              <button
-                type="button"
-                onClick={() => openOverlay("host")}
-                aria-label={isZh ? "主持人设置" : "Host controls"}
-                title={isZh ? "主持人设置（盲写、投票、冻结和 PIN）" : "Host controls (Blind Mode, Voting, Freeze, PIN)"}
-                className="active:scale-[0.97] inline-flex h-8 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
-              >
-                <Crown className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-                <span className="hidden sm:inline">{isZh ? "主持" : "Host"}</span>
-              </button>
-            )}
-
-            <LocaleToggle className="shrink-0" />
-
-            {/* Theme Toggle */}
-            <button
-              type="button"
-              onClick={() => setTheme(toggleActiveTheme())}
-              aria-label={isZh ? "切换主题" : "Toggle theme"}
-              className="active:scale-[0.97] inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)]"
-            >
-              {theme === "dark" ? (
-                <Sun className="h-3.5 w-3.5" />
-              ) : (
-                <Moon className="h-3.5 w-3.5" />
-              )}
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {/* Main Content */}
-      <main inert={overlayOpen} className="mx-auto w-full max-w-2xl flex-1 px-2.5 pt-2.5 sm:px-6 sm:pt-6">
-        {/* Prompt & Active Mode Strip */}
-        {(view.prompt || view.isHost || view.isBlind || view.isFrozen || view.votingEnabled) && (
-          <div className="mb-2.5 flex flex-col gap-1.5 sm:mb-4 sm:flex-row sm:items-center sm:justify-between sm:gap-2.5">
-            <div className="min-w-0 flex-1">
-              {editingPromptInline && view.isHost ? (
-                <form
-                  onSubmit={handleSaveInlinePrompt}
-                  className="flex flex-wrap items-center gap-2"
+              <div className="flex shrink-0 items-center gap-1">
+                {view.isHost && (
+                  <button
+                    type="button"
+                    onClick={() => openOverlay("host")}
+                    aria-label={isZh ? "主持人设置" : "Host controls"}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] text-amber-600 transition active:scale-95 dark:text-amber-400"
+                  >
+                    <Crown className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <LocaleToggle className="shrink-0" />
+                <button
+                  type="button"
+                  onClick={() => setTheme(toggleActiveTheme())}
+                  aria-label={isZh ? "切换主题" : "Toggle theme"}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)] transition active:scale-95"
                 >
+                  {theme === "dark" ? (
+                    <Sun className="h-3.5 w-3.5" />
+                  ) : (
+                    <Moon className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Desktop Header Row (lg+) */}
+            <div className="hidden items-center justify-between gap-3 px-4 pt-3 pb-2 lg:flex">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: "var(--room-accent)" }}
+                  />
+                  <h1 className="font-mono-code truncate text-base font-bold tracking-tight text-[var(--ink-primary)]">
+                    /{view.slug}
+                  </h1>
+                  {view.hasPin && (
+                    <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+                  )}
+                </div>
+                <p className="text-xs text-[var(--ink-muted)]">
+                  {isZh
+                    ? `${postCount} 条帖子 · ${participantCount} 人在线 · ${formatTimeRemaining(view.expiresAt, clockMs, locale)}`
+                    : `${postCount} ${postCount === 1 ? "post" : "posts"} · ${participantCount} live · ${formatTimeRemaining(view.expiresAt, clockMs, locale)}`}
+                </p>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                {view.isBlind && (
+                  <div className="inline-flex items-center gap-1 rounded-full border border-amber-300/70 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+                    <EyeOff className="h-3 w-3" />
+                    <span>{isZh ? "盲写中" : "Blind"}</span>
+                    {view.isHost && (
+                      <button
+                        type="button"
+                        onClick={() => handleHostPatch({ isBlind: false })}
+                        className="ml-1 inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white transition hover:bg-emerald-700"
+                      >
+                        <Eye className="h-3 w-3" />
+                        {isZh ? "揭晓" : "Reveal"}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Twitter-style Underline Tabs */}
+            <div
+              role="tablist"
+              aria-label={isZh ? "时间线筛选" : "Timeline tabs"}
+              className="grid"
+              style={{ gridTemplateColumns: `repeat(${sortTabs.length}, minmax(0, 1fr))` }}
+            >
+              {sortTabs.map((tab) => {
+                const active = activeSort === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setSortMode(tab.id)}
+                    className="relative flex h-11 items-center justify-center text-sm transition hover:bg-[var(--bg-subtle)]/50"
+                  >
+                    <span
+                      className={
+                        active
+                          ? "font-bold text-[var(--ink-primary)]"
+                          : "font-medium text-[var(--ink-muted)]"
+                      }
+                    >
+                      {tab.label}
+                    </span>
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute bottom-0 h-[3px] w-14 rounded-full"
+                        style={{ backgroundColor: "var(--room-accent)" }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* 1.5px Ephemeral Lifespan Fuse */}
+            <div
+              aria-hidden="true"
+              title={formatTimeRemaining(view.expiresAt, clockMs, locale)}
+              className="pointer-events-none absolute right-0 bottom-0 left-0 h-[1.5px] overflow-hidden bg-transparent"
+            >
+              <div
+                className="h-full transition-[width] duration-700 ease-out"
+                style={{
+                  width: `${expiryFusePercent}%`,
+                  backgroundColor: expiryUrgent ? "#D97706" : "var(--room-accent)",
+                  opacity: expiryUrgent ? 0.85 : 0.45,
+                }}
+              />
+            </div>
+          </header>
+
+          {/* Mobile/Tablet Blind Banner (when active) */}
+          {view.isBlind && (
+            <div className="flex items-center justify-between gap-2 border-b border-amber-300/60 bg-amber-50/80 px-3.5 py-2 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200 lg:hidden">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <EyeOff className="h-3.5 w-3.5" />
+                {isZh ? "盲写模式进行中" : "Blind Mode active"}
+              </span>
+              {view.isHost && (
+                <button
+                  type="button"
+                  onClick={() => handleHostPatch({ isBlind: false })}
+                  className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white"
+                >
+                  <Eye className="h-3 w-3" />
+                  {isZh ? "全部揭晓" : "Reveal all"}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Expandable Mobile/Tablet Search Bar (< xl) */}
+          {(mobileSearchOpen || searchQuery) && (
+            <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/25 px-3.5 py-2 xl:hidden">
+              <div className="relative flex items-center">
+                <Search
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-3 size-4 text-[var(--ink-muted)]"
+                />
+                <input
+                  ref={mobileSearchRef}
+                  type="text"
+                  inputMode="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={isZh ? `搜索 /${view.slug} 的帖子与投票…` : `Search /${view.slug} posts & polls…`}
+                  aria-label={isZh ? "搜索帖子" : "Search posts"}
+                  className="h-9 w-full rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] pr-8 pl-9 text-base outline-none focus:border-[var(--ink-primary)] sm:text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setMobileSearchOpen(false);
+                  }}
+                  aria-label={isZh ? "关闭搜索" : "Close search"}
+                  className="absolute right-2 inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)]"
+                >
+                  <X className="size-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Mobile/Tablet Live Participants Strip (< xl, Twitter Spaces style) */}
+          {participants.length > 0 && (
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3.5 py-2 xl:hidden">
+              <div
+                role="group"
+                aria-label={isZh ? `${participantCount} 位参与者` : `${participantCount} live participants`}
+                className="flex min-w-0 items-center gap-2 overflow-x-auto py-0.5"
+              >
+                {participants.map((participant, idx) => {
+                  const color = getAuthorColor(participant.colorId);
+                  const isSelected = activeAuthorFilter === participant.authorId;
+                  const isRecentlyActive =
+                    participant.justActive ||
+                    (latestRoomActivityMs > 0 && latestRoomActivityMs - participant.lastActiveMs < 180_000);
+                  const delayMs = (idx * 340) % 2400;
+                  return (
+                    <button
+                      key={participant.authorId}
+                      type="button"
+                      onClick={() =>
+                        setSelectedAuthorId((current) =>
+                          current === participant.authorId ? null : participant.authorId
+                        )
+                      }
+                      aria-pressed={isSelected}
+                      title={participant.displayName}
+                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border py-0.5 pr-2.5 pl-1 text-xs transition active:scale-95 ${
+                        isSelected
+                          ? "border-[var(--ink-primary)] bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
+                          : "border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)]"
+                      }`}
+                    >
+                      <span className="relative shrink-0">
+                        <AvatarBadge
+                          seed={participant.authorId}
+                          avatarId={participant.avatarId ?? undefined}
+                          isAgent={participant.isAgent}
+                          colorHex={color.hex}
+                          size="xs"
+                          className="rounded-full"
+                        />
+                        <span
+                          aria-hidden="true"
+                          className="animate-live-beacon pointer-events-none absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full ring-1 ring-[var(--bg-card)]"
+                          style={{
+                            backgroundColor: isRecentlyActive ? "#10B981" : color.hex,
+                            animationDelay: `${delayMs}ms`,
+                          }}
+                        />
+                      </span>
+                      <span className="max-w-[96px] truncate font-medium">
+                        {participant.displayName}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="hidden shrink-0 items-center gap-1 text-[11px] text-[var(--ink-muted)] sm:inline-flex">
+                <Clock className="h-3 w-3" />
+                {formatTimeRemaining(view.expiresAt, undefined, locale)}
+              </span>
+            </div>
+          )}
+
+          {/* Pinned Room Topic / Prompt Strip */}
+          {(view.prompt || view.isHost) && (
+            <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/25 px-3.5 py-2.5 sm:px-4">
+              {editingPromptInline && view.isHost ? (
+                <form onSubmit={handleSaveInlinePrompt} className="flex flex-wrap items-center gap-2">
                   <input
                     type="text"
                     autoFocus
@@ -1356,20 +2218,20 @@ function CacheRoomContent({ slug }: { slug: string }) {
                     onKeyDown={(e) => {
                       if (e.key === "Escape") setEditingPromptInline(false);
                     }}
-                    aria-label={isZh ? "空间主题" : "Room prompt"}
-                    placeholder={isZh ? "为此空间设置一个问题或主题…" : "Set a question or topic for this cache…"}
-                    className="min-w-[200px] flex-1 rounded-lg border border-[var(--ink-primary)] bg-[var(--bg-card)] px-3 py-1.5 text-base outline-none sm:text-sm"
+                    aria-label={isZh ? "社区主题" : "Room topic"}
+                    placeholder={isZh ? "为这个快闪社区写个话题或问题…" : "Set a pinned topic or question for this pop-up…"}
+                    className="min-w-[180px] flex-1 rounded-full border border-[var(--ink-primary)] bg-[var(--bg-card)] px-3.5 py-1.5 text-base outline-none sm:text-sm"
                   />
                   <button
                     type="submit"
-                    className="transition active:scale-[0.97] h-8 rounded-lg bg-[var(--accent-ink)] px-3 text-xs font-semibold text-[var(--accent-contrast)]"
+                    className="h-8 rounded-full bg-[var(--accent-ink)] px-3.5 text-xs font-semibold text-[var(--accent-contrast)]"
                   >
                     {isZh ? "保存" : "Save"}
                   </button>
                   <button
                     type="button"
                     onClick={() => setEditingPromptInline(false)}
-                    className="transition active:scale-[0.97] h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 text-xs text-[var(--ink-muted)]"
+                    className="h-8 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3 text-xs text-[var(--ink-muted)]"
                   >
                     {isZh ? "取消" : "Cancel"}
                   </button>
@@ -1382,14 +2244,14 @@ function CacheRoomContent({ slug }: { slug: string }) {
                       setInlinePromptDraft(view.prompt);
                       setEditingPromptInline(true);
                     }}
-                    title={isZh ? "点击编辑空间主题" : "Click to edit room prompt"}
-                    className="active:scale-[0.97] text-left text-base font-medium leading-snug tracking-tight text-[var(--ink-primary)] transition hover:opacity-75 sm:text-lg"
+                    title={isZh ? "点击编辑主题" : "Click to edit pinned topic"}
+                    className="w-full text-left text-[15px] font-semibold leading-snug text-[var(--ink-primary)] transition hover:opacity-75"
                   >
-                    {view.prompt}
+                    <MentionText text={view.prompt} mentions={roomMentions} />
                   </button>
                 ) : (
-                  <p className="text-base font-medium leading-snug tracking-tight text-[var(--ink-primary)] sm:text-lg">
-                    {view.prompt}
+                  <p className="text-[15px] font-semibold leading-snug text-[var(--ink-primary)]">
+                    <MentionText text={view.prompt} mentions={roomMentions} />
                   </p>
                 )
               ) : view.isHost ? (
@@ -1399,279 +2261,604 @@ function CacheRoomContent({ slug }: { slug: string }) {
                     setInlinePromptDraft("");
                     setEditingPromptInline(true);
                   }}
-                  className="transition active:scale-[0.97] text-xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:underline"
+                  className="text-xs font-medium text-[var(--ink-muted)] transition hover:text-[var(--ink-primary)] hover:underline"
                 >
-                  {isZh ? "+ 添加空间主题或问题" : "+ Add a prompt or question for this cache"}
+                  {isZh ? "+ 添加置顶话题或提问" : "+ Add a pinned topic or question"}
                 </button>
               ) : null}
             </div>
+          )}
 
-            {/* Active Mode Pills */}
-            <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
-              {view.isBlind && (
-                <div className="inline-flex items-center gap-1 rounded-full border border-amber-300/70 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200 sm:gap-1.5 sm:px-2.5 sm:py-1 sm:text-xs">
-                  <EyeOff className="h-3 w-3" />
-                  <span>{isZh ? "盲写模式" : "Blind Mode"}</span>
-                  {view.isHost && (
-                    <button
-                      type="button"
-                      onClick={() => handleHostPatch({ isBlind: false })}
-                      className="active:scale-[0.97] ml-0.5 inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white transition hover:bg-emerald-700 sm:ml-1 sm:text-[11px]"
-                    >
-                      <Eye className="h-3 w-3" />
-                      {isZh ? "全部揭晓" : "Reveal all"}
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {view.votingEnabled && votesRemaining !== null && view.me && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] sm:px-2.5 sm:py-1 sm:text-[11px]">
-                  <ThumbsUp className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
-                  {isZh
-                    ? `剩余 ${votesRemaining}/${view.maxVotesPerAuthor} 票`
-                    : votesRemaining === 0
-                      ? "0 votes left"
-                      : `${votesRemaining}/${view.maxVotesPerAuthor} ${votesRemaining === 1 ? "vote" : "votes"} left`}
-                </span>
-              )}
-
-              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2 py-0.5 text-[10px] text-[var(--ink-muted)] sm:px-2.5 sm:py-1 sm:text-[11px]">
-                <Clock className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
-                {formatTimeRemaining(view.expiresAt, undefined, locale)}
-              </span>
-            </div>
-          </div>
-        )}
-
-        {view.isFrozen ? (
-          <div role="status" className="mb-3 flex items-center gap-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--ink-secondary)]">
-            <Snowflake aria-hidden="true" className="size-3.5" />
-            {isZh ? "空间已冻结，仅可查看。" : "This room is frozen and read-only."}
-          </div>
-        ) : (
-          <section
-            aria-label={isZh ? "发布新帖" : "New post"}
-            className="mb-3 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-[var(--shadow-card,0_1px_2px_rgba(0,0,0,0.06))]"
-          >
+          {/* Twitter-style Inline Composer */}
+          {view.isFrozen ? (
             <div
-              className="flex min-h-9 items-center gap-2 border-b border-[var(--border-hairline)] px-2.5 py-1.5 sm:px-3.5 sm:py-2"
-              style={{ backgroundColor: `color-mix(in srgb, ${myColor} 7%, var(--bg-card))` }}
+              role="status"
+              className="flex items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 px-4 py-3 text-xs font-medium text-[var(--ink-secondary)]"
             >
-              <span aria-hidden="true" className="size-5 shrink-0 rounded-[4px]" style={{ backgroundColor: myColor }} />
-              {nameInput === null ? (
-                <button
-                  type="button"
-                  onClick={() => setNameInput(view.me?.displayName ?? preferredName)}
-                  title={isZh ? "编辑显示名称" : "Edit display name"}
-                  aria-label={isZh ? `编辑显示名称（${myName}）` : `Edit display name (${myName})`}
-                  className="inline-flex min-w-0 items-center gap-1.5 rounded-md text-sm font-semibold text-[var(--ink-primary)] transition hover:text-[var(--ink-secondary)]"
-                >
-                  <span className="truncate">{myName}</span>
-                  <PenLine aria-hidden="true" className="size-3 shrink-0 text-[var(--ink-muted)]" />
-                </button>
-              ) : (
-                <form onSubmit={handleNameSave} className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-                  <input
-                    type="text"
-                    autoFocus
-                    maxLength={40}
-                    value={nameInput}
-                    onChange={(event) => setNameInput(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (!event.nativeEvent.isComposing && event.key === "Escape") setNameInput(null);
-                    }}
-                    aria-label={isZh ? "显示名称" : "Display name"}
-                    placeholder={myName}
-                    className="w-40 max-w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2 py-0.5 text-base outline-none focus:border-[var(--border-strong)] sm:text-sm"
-                  />
-                  <button type="submit" disabled={!nameInput.trim()} className="rounded-md px-2 py-1 text-xs font-semibold hover:bg-[var(--bg-subtle)] disabled:opacity-40">
-                    {isZh ? "保存" : "Save"}
-                  </button>
-                  <button type="button" onClick={() => setNameInput(null)} className="rounded-md px-2 py-1 text-xs text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)]">
-                    {isZh ? "取消" : "Cancel"}
-                  </button>
-                </form>
-              )}
+              <Snowflake aria-hidden="true" className="size-4 text-sky-600" />
+              {isZh ? "此快闪社区已冻结，当前为只读模式。" : "This pop-up is frozen and read-only."}
             </div>
-            <div className="px-2.5 py-2 sm:px-3.5 sm:py-2.5">
-              <PostComposer
-                value={composerContent}
-                onChange={setComposerContent}
-                onSubmit={() => { void submitPost(); }}
-                pending={posting}
-                textareaRef={composerRef}
+          ) : (
+            <section
+              aria-label={isZh ? "发布新帖" : "Compose post"}
+              className="border-b border-[var(--border-hairline)] px-3.5 py-3 sm:px-4"
+            >
+              <div className="flex gap-2.5 sm:gap-3">
+                <div className="w-9 shrink-0 pt-0.5 sm:w-10">
+                  <button
+                    type="button"
+                    onClick={openAvatarPicker}
+                    title={isZh ? "点击更换头像" : "Click to change avatar"}
+                    aria-label={isZh ? "更换头像" : "Change your avatar"}
+                    className="rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
+                  >
+                    <AvatarBadge
+                      seed={view.me?.slotId ?? slug}
+                      avatarId={myAvatarId}
+                      isAgent={view.me?.isAgent ?? false}
+                      colorHex={myColor}
+                      size="md"
+                      className="rounded-full"
+                    />
+                  </button>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="mb-1 flex items-center gap-1.5 lg:hidden">
+                    {renderNameEditor(true)}
+                  </div>
+                  <PostComposer
+                    value={composerContent}
+                    onChange={setComposerContent}
+                    onSubmit={() => { void submitPost(); }}
+                    pending={posting}
+                    textareaRef={composerRef}
+                    placeholder={
+                      pollOpen
+                        ? (isZh ? "问大家一个问题…" : "Ask a question…")
+                        : (isZh ? `在 /${view.slug} 说点什么…` : `What's happening in /${view.slug}?`)
+                    }
+                    pollOpen={pollOpen}
+                    pollChoices={pollChoices}
+                    onTogglePoll={handleTogglePollBuilder}
+                    onChangePollChoice={(idx, next) =>
+                      setPollChoices((prev) => prev.map((v, i) => (i === idx ? next : v)))
+                    }
+                    onAddPollChoice={() =>
+                      setPollChoices((prev) =>
+                        prev.length < MAX_POLL_OPTIONS ? [...prev, ""] : prev
+                      )
+                    }
+                    onRemovePollChoice={(idx) =>
+                      setPollChoices((prev) =>
+                        prev.length > MIN_POLL_OPTIONS
+                          ? prev.filter((_, i) => i !== idx)
+                          : prev
+                      )
+                    }
+                  />
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Collapsible AI Recap Panel */}
+          {showAiPanel && (
+            <div className="border-b border-[var(--border-hairline)] p-3 sm:p-4">
+              <AiOrganizePanel
+                activeSummary={activeAiSummary}
+                mentions={roomMentions}
+                isPinned={isAiSummaryPinned}
+                isHost={view.isHost}
+                isBlind={view.isBlind}
+                aiConfigured={view.aiConfigured}
+                loading={aiLoading}
+                error={aiError?.[isZh ? 1 : 0] ?? null}
+                onRun={handleRunAi}
+                onRevealAndRun={view.isHost ? (mode) => handleRunAi(mode, "", false, true) : undefined}
+                onPinCurrent={
+                  view.isHost
+                    ? (summary) => handleHostPatch({ pinnedAiSummary: summary })
+                    : undefined
+                }
+                onUnpin={() => { void handleHostPatch({ pinnedAiSummary: null }); }}
+                onClose={() => setShowAiPanel(false)}
               />
             </div>
-          </section>
-        )}
+          )}
 
-        {/* Collapsible AI Organize Panel */}
-        {showAiPanel && (
-          <AiOrganizePanel
-            activeSummary={activeAiSummary}
-            isPinned={isAiSummaryPinned}
-            isHost={view.isHost}
-            isBlind={view.isBlind}
-            aiConfigured={view.aiConfigured}
-            loading={aiLoading}
-            error={aiError?.[isZh ? 1 : 0] ?? null}
-            onRun={handleRunAi}
-            onRevealAndRun={view.isHost ? (mode) => handleRunAi(mode, "", false, true) : undefined}
-            onPinCurrent={
-              view.isHost
-                ? (summary) => handleHostPatch({ pinnedAiSummary: summary })
-                : undefined
-            }
-            onUnpin={() => { void handleHostPatch({ pinnedAiSummary: null }); }}
-            onClose={() => setShowAiPanel(false)}
-          />
-        )}
-
-        {threads.length > 0 && (
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
-            <div role="group" aria-label={isZh ? "帖子排序和筛选" : "Thread sorting and filters"} className="flex items-center gap-1">
-              {([
-                { id: "recent", label: isZh ? "最新" : "Latest" },
-                ...(view.votingEnabled
-                  ? [{ id: "votes" as const, label: isZh ? "最高点赞" : "Top voted" }]
-                  : []),
-                { id: "mine", label: isZh ? "我的" : "Mine" },
-              ] as const).map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  aria-pressed={activeSort === option.id}
-                  onClick={() => setSortMode(option.id)}
-                  className={`rounded-full px-2.5 py-1 text-xs font-medium transition active:scale-95 ${activeSort === option.id
-                    ? "bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
-                    : "text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"}`}
-                >
-                  {option.label}
-                </button>
-              ))}
+          {/* Active Author Filter Banner */}
+          {selectedParticipant && (
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/35 px-4 py-2 text-xs">
+              <span className="text-[var(--ink-secondary)]">
+                {isZh ? "仅看来自 " : "Showing posts from "}
+                <strong className="text-[var(--ink-primary)]">{selectedParticipant.displayName}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedAuthorId(null)}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]"
+              >
+                <span>{isZh ? "清除" : "Clear"}</span>
+                <X className="size-3" />
+              </button>
             </div>
+          )}
 
-            {threads.length > 3 && (
-              <div className="relative min-w-0 grow sm:grow-0">
-                <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(event) => setSearchQuery(event.target.value)}
-                  aria-label={isZh ? "搜索帖子" : "Search threads"}
-                  placeholder={isZh ? "搜索帖子…" : "Search threads…"}
-                  className="h-8 w-full min-w-24 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] pr-2 pl-8 text-base outline-none focus:border-[var(--border-strong)] sm:w-40 sm:text-sm"
-                />
-              </div>
-            )}
-          </div>
-        )}
+          {/* Single-Column Twitter Timeline */}
+          {visibleThreads.length > 0 ? (
+            <div className="divide-y divide-[var(--border-hairline)]">
+              {visibleThreads.map(({ root, pollOptions, replies }) => {
+                const showReply = Boolean(activeReply && activeReplyRootId === root.id);
+                const hasRepliesBranch = replies.length > 0 || showReply;
+                const rootColorHex = getAuthorColor(root.colorId).hex;
+                return (
+                  <section key={postKeysRef.current.get(root.id) ?? root.id} className="min-w-0">
+                    {renderPost(root, root.id, {
+                      pollOptions,
+                      hasThreadBelow: hasRepliesBranch,
+                    })}
 
-        <div className="space-y-2.5 sm:space-y-3">
-          {visibleThreads.map(({ root, replies }) => {
-            const showReply = activeReply && activeReplyRootId === root.id;
-            return (
-              <section key={postKeysRef.current.get(root.id) ?? root.id}>
-                {renderPost(root, root.id)}
-                {(replies.length > 0 || showReply) && (
-                  <div className={replyRail}>
-                    {replies.map((reply) => renderPost(reply, root.id))}
-                    {showReply && (
-                      <div
-                        key={activeReply.postId}
-                        className="animate-panel-enter rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-2 sm:px-3.5 sm:py-2.5"
-                      >
-                        <p className="mb-1 truncate text-[11px] text-[var(--ink-muted)]">
-                          {isZh
-                            ? `↳ 回复 ${replyTarget?.displayName ?? activeReply.displayName}`
-                            : `↳ Replying to ${replyTarget?.displayName ?? activeReply.displayName}`}
-                        </p>
-                        <PostComposer
-                          value={activeReply.content}
-                          onChange={(content) => setReplyingTo({ ...activeReply, content })}
-                          onSubmit={() => { void submitPost(activeReply); }}
-                          onCancel={() => setReplyingTo(null)}
-                          pending={posting}
-                        />
+                    {hasRepliesBranch && (
+                      <div className="pb-2.5">
+                        <div
+                          className="ml-[31px] border-l-2 pr-2 pl-2.5 sm:ml-[35px] sm:pr-2.5 sm:pl-3"
+                          style={{
+                            borderLeftColor: `color-mix(in srgb, ${rootColorHex} 26%, var(--border-hairline))`,
+                          }}
+                        >
+                          {replies.length > 0 && (
+                            <div className="space-y-0.5">
+                              {replies.map((reply) =>
+                                renderPost(reply, root.id, { hasThreadBelow: false })
+                              )}
+                            </div>
+                          )}
+
+                          {showReply && activeReply && (
+                            <div
+                              key={activeReply.postId}
+                              className="animate-panel-enter px-2 pt-1.5 pb-1 sm:px-2.5"
+                            >
+                              <div className="flex gap-2 sm:gap-2.5">
+                                <div className="w-6 shrink-0 pt-0.5 sm:w-7">
+                                  <button
+                                    type="button"
+                                    onClick={openAvatarPicker}
+                                    title={isZh ? "点击更换头像" : "Click to change avatar"}
+                                    aria-label={isZh ? "更换头像" : "Change your avatar"}
+                                    className="rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
+                                  >
+                                    <AvatarBadge
+                                      seed={view.me?.slotId ?? slug}
+                                      avatarId={myAvatarId}
+                                      isAgent={view.me?.isAgent ?? false}
+                                      colorHex={myColor}
+                                      size="sm"
+                                      className="rounded-full"
+                                    />
+                                  </button>
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <p className="mb-1 truncate text-[11px] text-[var(--ink-muted)]">
+                                    {isZh ? "回复 " : "Replying to "}
+                                    <MentionText
+                                      text={replyTarget?.displayName ?? activeReply.displayName}
+                                      mentions={roomMentions}
+                                    />
+                                  </p>
+                                  <PostComposer
+                                    value={activeReply.content}
+                                    onChange={(content) => setReplyingTo({ ...activeReply, content })}
+                                    onSubmit={() => { void submitPost(activeReply); }}
+                                    onCancel={() => setReplyingTo(null)}
+                                    pending={posting}
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
                       </div>
                     )}
-                  </div>
+                  </section>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="px-6 py-16 text-center">
+              <p className="text-sm font-semibold text-[var(--ink-primary)]">
+                {threads.length === 0
+                  ? (isZh ? "这里还很安静" : "Nothing posted yet")
+                  : (isZh ? "没有匹配的帖子" : "No matching posts")}
+              </p>
+              <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                {threads.length === 0
+                  ? (isZh ? "发第一条帖子，或发起一个快闪投票开启讨论。" : "Drop the first post or start a quick poll above.")
+                  : (isZh ? "试试换个关键词或清除筛选。" : "Try clearing your search or filter.")}
+              </p>
+            </div>
+          )}
+        </main>
+
+        {/* ================================================================ */}
+        {/* RIGHT SIDEBAR (Desktop xl+): Search + Room Info + Who's Live     */}
+        {/* ================================================================ */}
+        <aside className="sticky top-0 hidden h-dvh w-[320px] shrink-0 overflow-y-auto px-4 py-3.5 xl:block">
+          <div className="space-y-4">
+            {/* Twitter-style Search Pill */}
+            <div className="relative">
+              <Search
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-[var(--ink-muted)]"
+              />
+              <input
+                type="text"
+                inputMode="search"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                aria-label={isZh ? "搜索帖子" : "Search posts"}
+                placeholder={isZh ? `搜索 /${view.slug}…` : `Search /${view.slug}…`}
+                className={`h-10 w-full rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 pl-10 text-sm outline-none transition placeholder:text-[var(--ink-muted)] focus:border-[var(--ink-primary)] focus:bg-[var(--bg-card)] ${
+                  searchQuery ? "pr-9" : "pr-4"
+                }`}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  aria-label={isZh ? "清除搜索" : "Clear search"}
+                  className="absolute top-1/2 right-2.5 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-full bg-[var(--ink-primary)] text-[var(--accent-contrast)]"
+                >
+                  <X aria-hidden="true" className="size-3" />
+                </button>
+              )}
+            </div>
+
+            {/* About This Pop-Up Card */}
+            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]/92 p-4 backdrop-blur-xs">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-bold tracking-tight text-[var(--ink-primary)]">
+                  {isZh ? "关于此快闪社区" : "About this pop-up"}
+                </h2>
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-muted)]">
+                  <Clock className="h-3 w-3" />
+                  {formatTimeRemaining(view.expiresAt, clockMs, locale)}
+                </span>
+              </div>
+
+              <div className="mt-3 grid grid-cols-2 gap-2 text-center">
+                <div className="rounded-xl bg-[var(--bg-canvas)]/70 px-3 py-2">
+                  <p className="text-base font-bold tabular-nums text-[var(--ink-primary)]">
+                    {postCount}
+                  </p>
+                  <p className="text-[11px] text-[var(--ink-muted)]">
+                    {isZh ? "帖子" : "Posts"}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-[var(--bg-canvas)]/70 px-3 py-2">
+                  <p className="text-base font-bold tabular-nums text-[var(--ink-primary)]">
+                    {participantCount}
+                  </p>
+                  <p className="text-[11px] text-[var(--ink-muted)]">
+                    {isZh ? "在线成员" : "In room"}
+                  </p>
+                </div>
+              </div>
+
+              {view.votingEnabled && votesRemaining !== null && view.me && (
+                <p className="mt-3 text-xs text-[var(--ink-muted)]">
+                  {isZh
+                    ? `剩余点赞/投票额度：${votesRemaining} / ${view.maxVotesPerAuthor}`
+                    : `Votes remaining: ${votesRemaining} / ${view.maxVotesPerAuthor}`}
+                </p>
+              )}
+
+              <button
+                type="button"
+                onClick={() => openOverlay("share")}
+                className="mt-3 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 text-xs font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--bg-subtle)]"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                {isZh ? "二维码 · 投屏 · Bot API" : "QR Code · Big Screen · Bot API"}
+              </button>
+            </div>
+
+            {/* Who's in the room ("Who to follow" Twitter Card) */}
+            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]/92 p-4 backdrop-blur-xs">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h2 className="text-sm font-bold tracking-tight text-[var(--ink-primary)]">
+                  {isZh ? "在线参与者" : "Who's in the room"}
+                </h2>
+                {selectedParticipant && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAuthorId(null)}
+                    className="text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
+                  >
+                    {isZh ? "显示全部" : "Show all"}
+                  </button>
                 )}
-              </section>
-            );
-          })}
-        </div>
+              </div>
 
-        {!visibleThreads.length && (
-          <p className="py-5 text-center text-xs text-[var(--ink-muted)]">
-            {threads.length === 0
-              ? (isZh ? "还没有帖子。" : "No posts yet.")
-              : (isZh ? "没有符合条件的帖子。" : "No matching threads.")}
-          </p>
-        )}
-      </main>
+              <div className="space-y-1">
+                {participants.map((participant, idx) => {
+                  const color = getAuthorColor(participant.colorId);
+                  const isSelected = activeAuthorFilter === participant.authorId;
+                  const isRecentlyActive =
+                    participant.justActive ||
+                    (latestRoomActivityMs > 0 && latestRoomActivityMs - participant.lastActiveMs < 180_000);
+                  const delayMs = (idx * 340) % 2400;
+                  return (
+                    <button
+                      key={participant.authorId}
+                      type="button"
+                      onClick={() =>
+                        setSelectedAuthorId((current) =>
+                          current === participant.authorId ? null : participant.authorId
+                        )
+                      }
+                      aria-pressed={isSelected}
+                      className={`flex w-full items-center justify-between gap-2.5 rounded-xl px-2 py-2 text-left transition ${
+                        isSelected
+                          ? "bg-[var(--bg-subtle)] ring-1 ring-[var(--border-strong)]"
+                          : "hover:bg-[var(--bg-subtle)]/60"
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="relative shrink-0">
+                          <AvatarBadge
+                            seed={participant.authorId}
+                            avatarId={participant.avatarId ?? undefined}
+                            isAgent={participant.isAgent}
+                            colorHex={color.hex}
+                            size="sm"
+                            className="rounded-full"
+                          />
+                          <span
+                            aria-hidden="true"
+                            className="animate-live-beacon pointer-events-none absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--bg-card)]"
+                            style={{
+                              backgroundColor: isRecentlyActive ? "#10B981" : color.hex,
+                              animationDelay: `${delayMs}ms`,
+                            }}
+                          />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-xs font-semibold text-[var(--ink-primary)]">
+                              {participant.displayName}
+                            </span>
+                            {participant.isAgent && (
+                              <span className="shrink-0 rounded-full bg-blue-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold text-blue-700 dark:text-blue-300">
+                                BOT
+                              </span>
+                            )}
+                            {participant.isHost && (
+                              <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold text-amber-800 dark:text-amber-300">
+                                {isZh ? "主持" : "HOST"}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-[var(--ink-muted)]">
+                            {isZh
+                              ? `${participant.postCount} 条帖子`
+                              : `${participant.postCount} ${participant.postCount === 1 ? "post" : "posts"}`}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="shrink-0 text-[11px] font-medium text-[var(--ink-muted)]">
+                        {isSelected ? (isZh ? "筛选中" : "Filtered") : ""}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
 
-      {/* Mobile Thumb-Friendly Bottom Dock */}
+      {/* Mobile Floating Compose Button (Twitter FAB) */}
+      {!view.isFrozen && (
+        <button
+          type="button"
+          inert={overlayOpen}
+          onClick={openComposeModal}
+          aria-label={isZh ? "发布新帖" : "New post"}
+          className="fixed right-4 bottom-[68px] z-30 inline-flex h-13 w-13 items-center justify-center rounded-full bg-[var(--accent-ink)] text-[var(--accent-contrast)] shadow-[0_8px_24px_rgba(0,0,0,0.22)] transition active:scale-95 lg:hidden"
+        >
+          <Feather className="h-5 w-5" />
+        </button>
+      )}
+
+      {/* Mobile Twitter-style Bottom Tab Bar */}
       <nav
         inert={overlayOpen}
-        aria-label={isZh ? "移动端快捷操作" : "Mobile quick actions"}
-        className="safe-pb fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/95 px-2 pt-1 backdrop-blur-md md:hidden"
+        aria-label={isZh ? "移动端导航" : "Mobile navigation"}
+        className="safe-pb fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/95 backdrop-blur-md lg:hidden"
       >
-        <div className="mx-auto grid max-w-md grid-cols-4 gap-1">
+        <div className="mx-auto grid h-13 max-w-[600px] grid-cols-4">
           <button
             type="button"
-            onClick={focusComposer}
-            disabled={view.isFrozen}
-            className="transition active:scale-[0.97] flex flex-col items-center gap-0.5 rounded-lg py-1 text-[10px] font-medium text-[var(--ink-primary)] active:bg-[var(--bg-subtle)] disabled:opacity-40"
+            onClick={() => {
+              setSortMode("recent");
+              setSelectedAuthorId(null);
+              setMobileSearchOpen(false);
+              setShowAiPanel(false);
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+            aria-label={isZh ? "时间线" : "Feed"}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition active:scale-95 ${
+              !mobileSearchOpen && !showAiPanel
+                ? "text-[var(--ink-primary)]"
+                : "text-[var(--ink-muted)]"
+            }`}
           >
-            <Plus className="h-4 w-4" />
-            <span>{isZh ? "发新帖" : "New Post"}</span>
+            <Home className="h-5 w-5" />
+            <span>{isZh ? "动态" : "Feed"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileSearchOpen((v) => !v);
+              window.setTimeout(() => mobileSearchRef.current?.focus(), 60);
+            }}
+            aria-label={isZh ? "搜索" : "Search"}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition active:scale-95 ${
+              mobileSearchOpen || searchQuery
+                ? "text-[var(--ink-primary)]"
+                : "text-[var(--ink-muted)]"
+            }`}
+          >
+            <Search className="h-5 w-5" />
+            <span>{isZh ? "搜索" : "Search"}</span>
           </button>
 
           <button
             type="button"
             onClick={handleToggleAiPanel}
-            className="transition active:scale-[0.97] flex flex-col items-center gap-0.5 rounded-lg py-1 text-[10px] font-medium text-[var(--ink-primary)] active:bg-[var(--bg-subtle)]"
+            aria-label={isZh ? "AI 摘要" : "AI Recap"}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition active:scale-95 ${
+              showAiPanel || view.pinnedAiSummary
+                ? "text-[var(--ink-primary)]"
+                : "text-[var(--ink-muted)]"
+            }`}
           >
-            <Sparkles className="h-4 w-4" />
-            <span>{isZh ? "整理" : "Organize"}</span>
+            <Sparkles className="h-5 w-5" />
+            <span>{isZh ? "AI 摘要" : "Recap"}</span>
           </button>
 
           <button
             type="button"
             onClick={() => openOverlay("share")}
-            className="transition active:scale-[0.97] flex flex-col items-center gap-0.5 rounded-lg py-1 text-[10px] font-medium text-[var(--ink-primary)] active:bg-[var(--bg-subtle)]"
+            aria-label={isZh ? "分享与 Bot" : "Share & Bots"}
+            className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-[var(--ink-muted)] transition active:scale-95 hover:text-[var(--ink-primary)]"
           >
-            <Share2 className="h-4 w-4" />
+            <Share2 className="h-5 w-5" />
             <span>{isZh ? "分享" : "Share"}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => (view.isHost ? openOverlay("host") : openOverlay("api"))}
-            className="transition active:scale-[0.97] flex flex-col items-center gap-0.5 rounded-lg py-1 text-[10px] font-medium text-[var(--ink-primary)] active:bg-[var(--bg-subtle)]"
-          >
-            {view.isHost ? (
-              <>
-                <Crown className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-                <span>{isZh ? "主持" : "Host"}</span>
-              </>
-            ) : (
-              <>
-                <Terminal className="h-4 w-4" />
-                <span>API</span>
-              </>
-            )}
           </button>
         </div>
       </nav>
 
       {/* Modals & Drawers */}
+      {!view.isFrozen && (
+        <div
+          data-room-overlay
+          inert={overlay !== "compose"}
+          aria-hidden={overlay !== "compose"}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !avatarPickerOpen) setOverlay(null);
+          }}
+          className={`fixed inset-0 z-50 flex items-start justify-center overflow-y-auto px-3 pt-12 pb-8 transition-[visibility] duration-0 sm:px-4 sm:pt-20 ${
+            overlay === "compose"
+              ? "visible"
+              : "pointer-events-none invisible delay-150"
+          }`}
+        >
+          <div
+            aria-hidden="true"
+            onClick={() => setOverlay(null)}
+            className={`fixed inset-0 bg-black/45 backdrop-blur-[2px] transition-opacity duration-150 motion-reduce:transition-none ${
+              overlay === "compose" ? "opacity-100" : "opacity-0"
+            }`}
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={isZh ? "发布新帖" : "Compose new post"}
+            tabIndex={-1}
+            className={`relative z-10 w-full max-w-[580px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-[0_24px_64px_-24px_rgba(0,0,0,0.45)] transition-[opacity,transform] duration-150 ease-spring motion-reduce:transition-none ${
+              overlay === "compose"
+                ? "translate-y-0 scale-100 opacity-100"
+                : "translate-y-2 scale-[0.98] opacity-0"
+            }`}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-3">
+              <button
+                type="button"
+                onClick={() => setOverlay(null)}
+                aria-label={isZh ? "关闭发帖弹窗" : "Close compose dialog"}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+              <span className="font-mono-code rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 px-2.5 py-0.5 text-xs font-semibold text-[var(--ink-secondary)]">
+                /{view.slug}
+              </span>
+            </div>
+            <div className="flex gap-3 px-4 py-4">
+              <div className="w-10 shrink-0 pt-0.5">
+                <button
+                  type="button"
+                  onClick={openAvatarPicker}
+                  title={isZh ? "点击更换头像" : "Click to change avatar"}
+                  aria-label={isZh ? "更换头像" : "Change your avatar"}
+                  className="rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
+                >
+                  <AvatarBadge
+                    seed={view.me?.slotId ?? slug}
+                    avatarId={myAvatarId}
+                    isAgent={view.me?.isAgent ?? false}
+                    colorHex={myColor}
+                    size="md"
+                    className="rounded-full"
+                  />
+                </button>
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="mb-1.5 text-xs font-semibold text-[var(--ink-secondary)]">
+                  {myName}
+                </p>
+                <PostComposer
+                  value={composerContent}
+                  onChange={setComposerContent}
+                  onSubmit={() => {
+                    setOverlay(null);
+                    void submitPost();
+                  }}
+                  pending={posting}
+                  placeholder={
+                    pollOpen
+                      ? (isZh ? "问大家一个问题…" : "Ask a question…")
+                      : (isZh ? `在 /${view.slug} 说点什么…` : `What's happening in /${view.slug}?`)
+                  }
+                  pollOpen={pollOpen}
+                  pollChoices={pollChoices}
+                  onTogglePoll={handleTogglePollBuilder}
+                  onChangePollChoice={(idx, next) =>
+                    setPollChoices((prev) => prev.map((v, i) => (i === idx ? next : v)))
+                  }
+                  onAddPollChoice={() =>
+                    setPollChoices((prev) =>
+                      prev.length < MAX_POLL_OPTIONS ? [...prev, ""] : prev
+                    )
+                  }
+                  onRemovePollChoice={(idx) =>
+                    setPollChoices((prev) =>
+                      prev.length > MIN_POLL_OPTIONS
+                        ? prev.filter((_, i) => i !== idx)
+                        : prev
+                    )
+                  }
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {avatarPickerOpen && (
+        <AvatarPickerModal
+          currentAvatarId={resolvedMyAvatarId}
+          colorHex={myColor}
+          displayName={myName}
+          onSelect={handleSelectAvatar}
+          onClose={() => setAvatarPickerOpen(false)}
+        />
+      )}
       <ShareModal
         open={overlay === "share"}
         view={view}
-        onOpenAgentApi={() => openOverlay("api")}
         onClose={() => setOverlay(null)}
       />
       {view.isHost && (
@@ -1682,12 +2869,6 @@ function CacheRoomContent({ slug }: { slug: string }) {
           onClose={() => setOverlay(null)}
         />
       )}
-      <AgentApiModal
-        open={overlay === "api"}
-        slug={view.slug}
-        hasPin={view.hasPin}
-        onClose={() => setOverlay(null)}
-      />
 
       {floatingToast}
     </div>

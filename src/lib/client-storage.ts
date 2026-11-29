@@ -7,6 +7,7 @@ export interface StoredCacheCredentials {
 const CRED_PREFIX = "geocache:cred:";
 const LEGACY_RECENT_KEY = "geocache:recent:v1";
 const PREF_NAME_KEY = "geocache:preferred-name";
+const PREF_AVATAR_KEY = "geocache:preferred-avatar";
 const THEME_KEY = "geocache:theme";
 
 function hasStorage(): boolean {
@@ -76,6 +77,27 @@ export function savePreferredName(name: string): void {
     const trimmed = name.trim();
     if (trimmed) {
       window.localStorage.setItem(PREF_NAME_KEY, trimmed.slice(0, 40));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function loadPreferredAvatar(): string {
+  if (!hasStorage()) return "";
+  try {
+    return window.localStorage.getItem(PREF_AVATAR_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function savePreferredAvatar(avatarId: string): void {
+  if (!hasStorage()) return;
+  try {
+    const trimmed = avatarId.trim();
+    if (trimmed) {
+      window.localStorage.setItem(PREF_AVATAR_KEY, trimmed.slice(0, 40));
     }
   } catch {
     // ignore

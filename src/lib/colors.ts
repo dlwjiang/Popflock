@@ -143,6 +143,73 @@ export function getAuthorColor(colorId: AuthorColorId): AuthorColor {
   return COLOR_MAP.get(colorId) ?? AUTHOR_COLORS[0];
 }
 
+const SLUG_HINT_COLOR_MAP: Readonly<Record<string, AuthorColorId>> = {
+  amber: "amber",
+  apricot: "terracotta",
+  autumn: "terracotta",
+  cedar: "emerald",
+  cobalt: "cobalt",
+  copper: "terracotta",
+  coral: "crimson",
+  crimson: "crimson",
+  emerald: "emerald",
+  fern: "emerald",
+  forest: "emerald",
+  gold: "amber",
+  golden: "amber",
+  harbor: "teal",
+  indigo: "indigo",
+  jade: "emerald",
+  lagoon: "teal",
+  lavender: "plum",
+  meadow: "olive",
+  moss: "olive",
+  ochre: "ochre",
+  olive: "olive",
+  orchid: "magenta",
+  pine: "emerald",
+  plum: "plum",
+  river: "teal",
+  rose: "magenta",
+  ruby: "crimson",
+  rust: "terracotta",
+  sage: "olive",
+  sapphire: "cobalt",
+  scarlet: "crimson",
+  silver: "cobalt",
+  solar: "amber",
+  sunset: "terracotta",
+  teal: "teal",
+  velvet: "plum",
+  violet: "indigo",
+};
+
+const VIBRANT_ROOM_COLORS = AUTHOR_COLORS.filter((c) => c.id !== "slate");
+
+/**
+ * Returns a deterministic, curated stamp accent color for a two-word slug.
+ * Prefers natural word-to-hue hints (e.g. "amber-otter" -> amber) and falls
+ * back to a stable FNV-1a hash across the vibrant ink palette.
+ */
+export function getSlugAccentColor(slug: string): AuthorColor {
+  const normalized = slug.trim().toLowerCase();
+  const words = normalized.split(/[^a-z0-9]+/).filter(Boolean);
+  for (const word of words) {
+    const hinted = SLUG_HINT_COLOR_MAP[word];
+    if (hinted) {
+      return getAuthorColor(hinted);
+    }
+  }
+
+  let hash = 2166136261;
+  for (let i = 0; i < normalized.length; i++) {
+    hash ^= normalized.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const index = (hash >>> 0) % VIBRANT_ROOM_COLORS.length;
+  return VIBRANT_ROOM_COLORS[index] ?? AUTHOR_COLORS[0];
+}
+
 /**
  * Picks an unused immutable color for a new participant in a cache.
  * Falls back to least-used color when more than 12 participants join.

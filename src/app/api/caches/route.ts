@@ -9,9 +9,13 @@ export async function POST(req: Request) {
     const body = await parseJsonBody<CreateCacheInput>(req);
     const result = await createCache({
       prompt: body.prompt,
+      pollOptions: Array.isArray(body.pollOptions)
+        ? body.pollOptions.filter((v): v is string => typeof v === "string")
+        : undefined,
       pin: body.pin,
       ttlHours: body.ttlHours,
       displayName: body.displayName,
+      avatarId: typeof body.avatarId === "string" ? body.avatarId : undefined,
       isAgent: body.isAgent,
       isBlind: body.isBlind,
       votingEnabled: body.votingEnabled,

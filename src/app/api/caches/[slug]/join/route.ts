@@ -22,6 +22,7 @@ export async function POST(req: Request, { params }: RouteParams) {
 
     const result = await joinCache(slug, auth, {
       displayName: body.displayName ?? body.name,
+      avatarId: typeof body.avatarId === "string" ? body.avatarId : undefined,
       isAgent: body.isAgent,
     });
 

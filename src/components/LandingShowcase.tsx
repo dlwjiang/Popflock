@@ -3,20 +3,35 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
-  Bot,
+  BarChart3,
   Check,
+  CheckCircle2,
   Copy,
-  Eye,
-  EyeOff,
+  Heart,
   Lock,
+  MessageCircle,
   PenLine,
   Radio,
   RotateCcw,
+  Shuffle,
   Sparkles,
   Terminal,
   User,
 } from "lucide-react";
+import {
+  AGENT_AVATARS,
+  AVATARS,
+  HUMAN_AVATARS,
+  getAvatarById,
+  type AvatarSpec,
+} from "@/lib/avatars";
 import { useLocale, type Locale } from "@/lib/i18n";
+import { mentionTargetFromHex } from "@/lib/mentions";
+import { buildMorphFrameRuns, toChars } from "@/lib/text-morph";
+import { AvatarBadge } from "./AvatarBadge";
+import { MentionText } from "./MentionText";
+import { MorphRunsInline } from "./MorphText";
+import { RedlineText } from "./RedlineText";
 
 type LocalizedText = Record<Locale, string>;
 
@@ -34,22 +49,140 @@ function usePrefersReducedMotion(): boolean {
 }
 
 /* ============================================================================
-   1. HERO STAGE: 3 Agents + 1 Human Streaming into a Shared 2-Word Location
+   1. HERO STAGE: Communicating Sprites & Live Shared 2-Word Location
    ============================================================================ */
+
+interface StageMemberSpec {
+  id: string;
+  name: string;
+  isAgent: boolean;
+  defaultAvatarId: string;
+  color: string;
+  role: LocalizedText;
+}
+
+interface StageBeatSpec {
+  id: string;
+  speakerId: string;
+  replyToId?: string;
+  bubble: LocalizedText;
+  cardId: string;
+}
 
 interface AgentLaneSpec {
   id: string;
+  memberId: string;
   name: string;
   role: LocalizedText;
   color: string;
   fullText: LocalizedText;
+  replyToName?: string;
   startTick: number;
   methodTag: string;
 }
 
+const STAGE_MEMBERS: StageMemberSpec[] = [
+  {
+    id: "scout",
+    name: "scout-agent",
+    isAgent: true,
+    defaultAvatarId: "compass-bot",
+    color: "#2563EB",
+    role: { en: "Benchmarks", zh: "性能测试" },
+  },
+  {
+    id: "maya",
+    name: "Maya",
+    isAgent: false,
+    defaultAvatarId: "otter",
+    color: "#C2410C",
+    role: { en: "Host", zh: "主持人" },
+  },
+  {
+    id: "critic",
+    name: "critic-agent",
+    isAgent: true,
+    defaultAvatarId: "radio-bot",
+    color: "#0D9488",
+    role: { en: "Security", zh: "安全审计" },
+  },
+  {
+    id: "priya",
+    name: "Priya",
+    isAgent: false,
+    defaultAvatarId: "fox",
+    color: "#059669",
+    role: { en: "Design", zh: "设计" },
+  },
+  {
+    id: "synth",
+    name: "synth-agent",
+    isAgent: true,
+    defaultAvatarId: "typewriter-bot",
+    color: "#D97706",
+    role: { en: "Brief", zh: "发布简报" },
+  },
+  {
+    id: "alex",
+    name: "Alex",
+    isAgent: false,
+    defaultAvatarId: "cat",
+    color: "#9333EA",
+    role: { en: "Release", zh: "发布" },
+  },
+];
+
+const STAGE_MENTIONS = STAGE_MEMBERS.map((member) =>
+  mentionTargetFromHex(member.name, member.color)
+);
+
+const STAGE_BEATS: StageBeatSpec[] = [
+  {
+    id: "b0",
+    speakerId: "scout",
+    bubble: { en: "us-west p95 is 18ms!", zh: "美西 p95 仅 18ms！" },
+    cardId: "scout",
+  },
+  {
+    id: "b1",
+    speakerId: "maya",
+    replyToId: "scout",
+    bubble: { en: "↳ ship us-west today?", zh: "↳ 今天先发美西？" },
+    cardId: "maya",
+  },
+  {
+    id: "b2",
+    speakerId: "critic",
+    replyToId: "maya",
+    bubble: { en: "PIN + blind audit ✓", zh: "口令与盲写审计 ✓" },
+    cardId: "critic",
+  },
+  {
+    id: "b3",
+    speakerId: "priya",
+    replyToId: "critic",
+    bubble: { en: "↳ +1! crisp & ready", zh: "↳ +1！简洁到位" },
+    cardId: "critic",
+  },
+  {
+    id: "b4",
+    speakerId: "synth",
+    bubble: { en: "pinned /amber-otter.md", zh: "已置顶 /amber-otter.md" },
+    cardId: "synth",
+  },
+  {
+    id: "b5",
+    speakerId: "alex",
+    replyToId: "synth",
+    bubble: { en: "↳ copying to notes!", zh: "↳ 已写入发布说明！" },
+    cardId: "maya",
+  },
+];
+
 const AGENT_LANES: AgentLaneSpec[] = [
   {
     id: "scout",
+    memberId: "scout",
     name: "scout-agent",
     role: { en: "Benchmarks", zh: "性能测试" },
     color: "#2563EB",
@@ -62,11 +195,13 @@ const AGENT_LANES: AgentLaneSpec[] = [
   },
   {
     id: "critic",
+    memberId: "critic",
     name: "critic-agent",
     role: { en: "Security audit", zh: "安全审计" },
     color: "#0D9488",
     methodTag: "PUT /amber-otter",
-    startTick: 16,
+    replyToName: "scout-agent",
+    startTick: 18,
     fullText: {
       en: "Verified Blind Mode redaction across JSON, MD, and TXT exports. Zero content leaks; PIN headers enforced ✓",
       zh: "已验证盲写内容在 JSON、MD 和 TXT 导出中均被隐藏，访问口令仅通过请求头传递 ✓",
@@ -74,11 +209,12 @@ const AGENT_LANES: AgentLaneSpec[] = [
   },
   {
     id: "synth",
+    memberId: "synth",
     name: "synth-agent",
     role: { en: "Release plan", zh: "发布计划" },
     color: "#D97706",
     methodTag: "PUT /amber-otter",
-    startTick: 32,
+    startTick: 36,
     fullText: {
       en: "Merged plan: 1) ship us-west today, 2) expose /amber-otter.md to CI, 3) wait for Maya's green light.",
       zh: "发布计划：今天上线美西，让 CI 读取 /amber-otter.md，发布前等 Maya 确认。",
@@ -101,13 +237,23 @@ const HUMAN_REPLIES = [
   },
 ];
 
-const MAX_STREAM_TICKS = 118;
+const MAX_STREAM_TICKS = 120;
+const MEMBER_X = [50, 150, 250, 350, 450, 550];
 
 export function HeroAgentsStage() {
   const { locale, isZh } = useLocale();
   const reducedMotion = usePrefersReducedMotion();
   const [streamTick, setStreamTick] = useState(0);
   const [humanReplyIdx, setHumanReplyIdx] = useState(0);
+  const [castAvatars, setCastAvatars] = useState<Record<string, string>>(() =>
+    Object.fromEntries(STAGE_MEMBERS.map((m) => [m.id, m.defaultAvatarId]))
+  );
+  const [customPing, setCustomPing] = useState<{
+    memberId: string;
+    avatar: AvatarSpec;
+    seq: number;
+  } | null>(null);
+  const pingTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (reducedMotion) {
@@ -120,32 +266,117 @@ export function HeroAgentsStage() {
     return () => window.clearInterval(timer);
   }, [reducedMotion]);
 
+  useEffect(() => {
+    return () => {
+      if (pingTimerRef.current !== null) {
+        window.clearTimeout(pingTimerRef.current);
+      }
+    };
+  }, []);
+
+  const activeBeatIndex = reducedMotion
+    ? 1
+    : Math.min(STAGE_BEATS.length - 1, Math.floor(streamTick / 20));
+  const activeBeat = STAGE_BEATS[activeBeatIndex];
+  const activeSpeakerId = customPing?.memberId ?? activeBeat.speakerId;
+  const activeSpeakerIdx = Math.max(
+    0,
+    STAGE_MEMBERS.findIndex((m) => m.id === activeSpeakerId)
+  );
+  const replyTargetIdx = !customPing && activeBeat.replyToId
+    ? STAGE_MEMBERS.findIndex((m) => m.id === activeBeat.replyToId)
+    : -1;
+
+  const handleShuffleCast = () => {
+    const pickDistinct = (pool: readonly AvatarSpec[], count: number) => {
+      const copy = [...pool];
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+      }
+      return copy.slice(0, count);
+    };
+    const nextAgents = pickDistinct(AGENT_AVATARS, 3);
+    const nextHumans = pickDistinct(HUMAN_AVATARS, 3);
+    let a = 0;
+    let h = 0;
+    const nextMap: Record<string, string> = {};
+    for (const member of STAGE_MEMBERS) {
+      nextMap[member.id] = member.isAgent ? nextAgents[a++].id : nextHumans[h++].id;
+    }
+    setCastAvatars(nextMap);
+    setCustomPing(null);
+  };
+
+  const handleSelectRosterSprite = (avatar: AvatarSpec) => {
+    const candidates = STAGE_MEMBERS.filter((m) => m.isAgent === (avatar.kind === "agent"));
+    const existing = candidates.find((m) => castAvatars[m.id] === avatar.id);
+    const targetMember =
+      existing ?? candidates[Math.floor(Math.random() * candidates.length)] ?? STAGE_MEMBERS[0];
+
+    setCastAvatars((prev) => ({ ...prev, [targetMember.id]: avatar.id }));
+    setCustomPing((prev) => ({
+      memberId: targetMember.id,
+      avatar,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+    if (pingTimerRef.current !== null) window.clearTimeout(pingTimerRef.current);
+    pingTimerRef.current = window.setTimeout(() => {
+      setCustomPing(null);
+      pingTimerRef.current = null;
+    }, 2400);
+  };
+
   const agentProgress = useMemo(() => {
     return AGENT_LANES.map((lane) => {
       const elapsed = Math.max(0, streamTick - lane.startTick);
       const fullText = lane.fullText[locale];
-      const chars = reducedMotion
-        ? fullText.length
-        : Math.min(fullText.length, elapsed * 3);
-      const isStreaming =
-        !reducedMotion && elapsed > 0 && chars < fullText.length;
-      const isDone = chars >= fullText.length;
+      const targetChars = toChars(fullText);
+      const totalTicks = Math.max(20, Math.ceil(targetChars.length / 3.2));
+      const progress = reducedMotion ? 1 : Math.min(1, elapsed / totalTicks);
+      const isStreaming = !reducedMotion && elapsed > 0 && progress < 1;
+      const morphRuns = isStreaming
+        ? buildMorphFrameRuns([], targetChars, progress, streamTick)
+        : null;
       return {
         lane,
-        visibleText: fullText.slice(0, chars),
+        fullText,
+        started: reducedMotion || elapsed > 0,
+        morphRuns,
         isStreaming,
-        isDone,
       };
     });
   }, [streamTick, reducedMotion, locale]);
 
   const humanText = HUMAN_REPLIES[humanReplyIdx][locale];
+  const humanTargetChars = useMemo(() => toChars(humanText), [humanText]);
   const humanElapsed = Math.max(0, streamTick - 56);
-  const humanChars = reducedMotion
-    ? humanText.length
-    : Math.min(humanText.length, humanElapsed * 3);
-  const humanStreaming =
-    !reducedMotion && humanElapsed > 0 && humanChars < humanText.length;
+  const humanTotalTicks = Math.max(18, Math.ceil(humanTargetChars.length / 3.2));
+  const humanProgress = reducedMotion
+    ? 1
+    : Math.min(1, humanElapsed / humanTotalTicks);
+  const humanStarted = reducedMotion || humanElapsed > 0;
+  const humanStreaming = !reducedMotion && humanElapsed > 0 && humanProgress < 1;
+  const humanMorphRuns = useMemo(
+    () =>
+      humanStreaming
+        ? buildMorphFrameRuns([], humanTargetChars, humanProgress, streamTick)
+        : null,
+    [humanStreaming, humanTargetChars, humanProgress, streamTick]
+  );
+
+  const activeSpeaker = STAGE_MEMBERS[activeSpeakerIdx];
+  const activeBubbleText = customPing
+    ? isZh
+      ? `${customPing.avatar.zhLabel} 刚刚加入！`
+      : `${customPing.avatar.label} just hopped in!`
+    : activeBeat.bubble[locale];
+  const activeBubbleKey = customPing
+    ? `ping-${customPing.seq}`
+    : `${activeBeat.id}-${locale}`;
+
+  const speakerX = MEMBER_X[activeSpeakerIdx];
+  const targetX = replyTargetIdx >= 0 ? MEMBER_X[replyTargetIdx] : null;
 
   return (
     <div className="relative mx-auto w-full max-w-5xl">
@@ -155,97 +386,181 @@ export function HeroAgentsStage() {
         className="pointer-events-none absolute -inset-x-6 -top-6 -bottom-4 -z-10 rounded-[36px] bg-gradient-to-b from-amber-500/[0.06] via-blue-500/[0.03] to-transparent blur-2xl"
       />
 
-      {/* Top 3 Autonomous Agent Nodes converging into the shared location */}
-      <div className="mx-auto max-w-3xl px-2 sm:px-6">
-        <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
-          {agentProgress.map(({ lane, isStreaming, isDone }) => (
-            <div
-              key={lane.id}
-              className="flex flex-col items-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3 py-2.5 text-center shadow-[0_1px_4px_rgba(0,0,0,0.025)] transition-all duration-300 sm:px-4"
-              style={
-                isStreaming
-                  ? {
-                      borderColor: "var(--border-strong)",
-                      backgroundColor: `color-mix(in srgb, ${lane.color} 5%, var(--bg-card))`,
-                    }
-                  : undefined
-              }
+      {/* Communicating Sprites Courtyard */}
+      <div className="mx-auto max-w-4xl px-1 sm:px-4">
+        {/* Live Speech Bubble Banner (always visible & unclipped on every viewport) */}
+        <div className="mb-3 flex min-h-[42px] items-center justify-center">
+          <div
+            key={activeBubbleKey}
+            className="animate-bubble-pop inline-flex max-w-full items-center gap-2 rounded-full border bg-[var(--bg-card)] py-1.5 pr-3.5 pl-2 text-xs shadow-[0_6px_22px_rgba(0,0,0,0.06)] sm:text-[13px]"
+            style={{
+              borderColor: `color-mix(in srgb, ${activeSpeaker.color} 45%, var(--border-strong))`,
+            }}
+          >
+            <AvatarBadge
+              avatarId={castAvatars[activeSpeaker.id]}
+              colorHex={activeSpeaker.color}
+              size="xs"
+              eager
+              className="rounded-full"
+            />
+            <span
+              className={`shrink-0 font-semibold ${activeSpeaker.isAgent ? "font-mono-code text-[11px] sm:text-xs" : ""}`}
+              style={{ color: activeSpeaker.color }}
             >
-              <div className="flex max-w-full items-center gap-1.5 sm:gap-2">
-                <span
-                  style={{ backgroundColor: lane.color }}
-                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-white ${
-                    isStreaming ? "animate-subtle-pulse" : ""
-                  }`}
-                >
-                  <Bot className="h-3 w-3" />
-                </span>
-                <span className="font-mono-code truncate text-xs font-semibold text-[var(--ink-primary)] sm:text-[13px]">
-                  {lane.name}
-                </span>
-              </div>
-              <span className="mt-1 text-[11px] text-[var(--ink-muted)]">
-                {isStreaming
-                  ? (isZh ? "实时同步中…" : "Streaming...")
-                  : isDone
-                    ? (isZh ? "已同步 ✓" : "Synced ✓")
-                    : lane.role[locale]}
-              </span>
-            </div>
-          ))}
+              {activeSpeaker.name}
+            </span>
+            <span className="truncate font-medium text-[var(--ink-primary)]">
+              <MentionText text={activeBubbleText} mentions={STAGE_MENTIONS} />
+            </span>
+          </div>
         </div>
 
-        {/* Animated SVG Convergence Tracks into the Shared Location Box */}
+        {/* 6 Animated Communicating Sprites (3 Agents + 3 Humans) */}
+        <div className="grid grid-cols-3 gap-2 sm:grid-cols-6 sm:gap-3">
+          {STAGE_MEMBERS.map((member, index) => {
+            const isSpeaking = member.id === activeSpeakerId;
+            const isTarget = !customPing && activeBeat.replyToId === member.id;
+            const avatar = getAvatarById(castAvatars[member.id]);
+            return (
+              <button
+                key={member.id}
+                type="button"
+                onClick={() => handleSelectRosterSprite(avatar)}
+                className="group relative flex flex-col items-center rounded-2xl border bg-[var(--bg-card)] px-2 py-2.5 text-center transition-all duration-300 ease-spring hover:border-[var(--border-strong)] sm:px-2.5 sm:py-3"
+                style={{
+                  borderColor: isSpeaking
+                    ? `color-mix(in srgb, ${member.color} 55%, var(--border-strong))`
+                    : isTarget
+                      ? `color-mix(in srgb, ${member.color} 32%, var(--border-hairline))`
+                      : "var(--border-hairline)",
+                  backgroundColor: isSpeaking
+                    ? `color-mix(in srgb, ${member.color} 7%, var(--bg-card))`
+                    : undefined,
+                  boxShadow: isSpeaking
+                    ? `0 8px 24px color-mix(in srgb, ${member.color} 16%, transparent)`
+                    : "0 1px 3px rgba(0,0,0,0.025)",
+                }}
+              >
+                {/* Tiny speech status dot */}
+                {isSpeaking && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-2 right-2 flex h-2 w-2"
+                  >
+                    <span
+                      className="absolute inline-flex h-full w-full animate-ping rounded-full opacity-60"
+                      style={{ backgroundColor: member.color }}
+                    />
+                    <span
+                      className="relative inline-flex h-2 w-2 rounded-full"
+                      style={{ backgroundColor: member.color }}
+                    />
+                  </span>
+                )}
+
+                <div
+                  key={isSpeaking ? `hop-${activeBubbleKey}` : `idle-${member.id}`}
+                  className={
+                    isSpeaking
+                      ? "animate-sprite-hop"
+                      : "animate-sprite-float"
+                  }
+                  style={
+                    !isSpeaking
+                      ? { animationDelay: `${index * 0.45}s` }
+                      : undefined
+                  }
+                >
+                  <AvatarBadge
+                    avatarId={avatar.id}
+                    colorHex={member.color}
+                    size="lg"
+                    eager
+                    className="transition-transform duration-200 group-hover:scale-105"
+                  />
+                </div>
+
+                <span
+                  className={`mt-1.5 max-w-full truncate text-[11px] font-semibold text-[var(--ink-primary)] sm:text-xs ${
+                    member.isAgent ? "font-mono-code" : ""
+                  }`}
+                >
+                  {member.name}
+                </span>
+                <span className="mt-0.5 text-[10px] text-[var(--ink-muted)]">
+                  {isSpeaking
+                    ? isZh
+                      ? "正在发言…"
+                      : "Speaking…"
+                    : isTarget
+                      ? isZh
+                        ? "收到回复"
+                        : "Replied"
+                      : member.role[locale]}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Animated SVG Message Exchange Arcs + Relay into the Shared Room */}
         <div className="relative h-14 w-full sm:h-16">
           <svg
-            viewBox="0 0 480 64"
+            viewBox="0 0 600 64"
             preserveAspectRatio="none"
             className="h-full w-full overflow-visible"
             aria-hidden="true"
           >
-            <path
-              d="M 80 0 C 80 34, 240 24, 240 62"
-              fill="none"
-              stroke="var(--border-strong)"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-            />
-            <path
-              d="M 240 0 L 240 62"
-              fill="none"
-              stroke="var(--border-strong)"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-            />
-            <path
-              d="M 400 0 C 400 34, 240 24, 240 62"
-              fill="none"
-              stroke="var(--border-strong)"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-            />
+            {/* Base quiet convergence tracks from all 6 sprites into the room hub */}
+            {MEMBER_X.map((mx, i) => (
+              <path
+                key={mx}
+                d={`M ${mx} 0 C ${mx} 34, 300 22, 300 62`}
+                fill="none"
+                stroke="var(--border-strong)"
+                strokeWidth={i === activeSpeakerIdx ? "2" : "1.25"}
+                strokeOpacity={i === activeSpeakerIdx ? "0.75" : "0.45"}
+                strokeLinecap="round"
+              />
+            ))}
 
+            {/* Animated peer-to-peer reply arc between speaking sprite and target sprite */}
+            {targetX !== null && (
+              <path
+                key={`peer-${activeSpeakerIdx}-${replyTargetIdx}`}
+                d={`M ${speakerX} 2 Q ${(speakerX + targetX) / 2} 34, ${targetX} 2`}
+                fill="none"
+                stroke={activeSpeaker.color}
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                className="animate-packet-flow"
+              />
+            )}
+
+            {/* Animated glowing packet from active speaker down into the shared room */}
             <path
-              d="M 80 0 C 80 34, 240 24, 240 62"
+              key={`hub-${activeSpeakerIdx}`}
+              d={`M ${speakerX} 0 C ${speakerX} 34, 300 22, 300 62`}
               fill="none"
-              stroke="#2563EB"
-              strokeWidth="2.5"
+              stroke={activeSpeaker.color}
+              strokeWidth="2.75"
               strokeLinecap="round"
               className="animate-packet-flow"
             />
             <path
-              d="M 240 0 L 240 62"
+              d="M 50 0 C 50 34, 300 22, 300 62"
               fill="none"
-              stroke="#0D9488"
-              strokeWidth="2.5"
+              stroke="#2563EB"
+              strokeWidth="2"
               strokeLinecap="round"
               className="animate-packet-flow-delayed-1"
             />
             <path
-              d="M 400 0 C 400 34, 240 24, 240 62"
+              d="M 450 0 C 450 34, 300 22, 300 62"
               fill="none"
               stroke="#D97706"
-              strokeWidth="2.5"
+              strokeWidth="2"
               strokeLinecap="round"
               className="animate-packet-flow-delayed-2"
             />
@@ -263,14 +578,19 @@ export function HeroAgentsStage() {
               amber-otter
             </code>
             <div className="hidden items-center gap-2 sm:flex">
-              <span className="flex items-center -space-x-1">
-                <span className="h-2.5 w-2.5 rounded-full bg-[#2563EB] ring-2 ring-[var(--bg-canvas)]" />
-                <span className="h-2.5 w-2.5 rounded-full bg-[#0D9488] ring-2 ring-[var(--bg-canvas)]" />
-                <span className="h-2.5 w-2.5 rounded-full bg-[#D97706] ring-2 ring-[var(--bg-canvas)]" />
-                <span className="h-2.5 w-2.5 rounded-full bg-[#C2410C] ring-2 ring-[var(--bg-canvas)]" />
+              <span className="flex items-center -space-x-1.5">
+                {STAGE_MEMBERS.map((m) => (
+                  <AvatarBadge
+                    key={m.id}
+                    avatarId={castAvatars[m.id]}
+                    colorHex={m.color}
+                    size="xs"
+                    className="rounded-full ring-2 ring-[var(--bg-canvas)]"
+                  />
+                ))}
               </span>
               <span className="text-xs text-[var(--ink-muted)]">
-                {isZh ? "3 个 Agent 与 1 位成员在线" : "3 agents & 1 human live"}
+                {isZh ? "3 个 Agent 与 3 位成员实时互动" : "3 agents & 3 humans live"}
               </span>
             </div>
           </div>
@@ -281,7 +601,18 @@ export function HeroAgentsStage() {
             </code>
             <button
               type="button"
-              onClick={() => setStreamTick(0)}
+              onClick={handleShuffleCast}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+            >
+              <Shuffle className="h-3 w-3" />
+              {isZh ? "换一组头像" : "Shuffle sprites"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCustomPing(null);
+                setStreamTick(0);
+              }}
               disabled={reducedMotion}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] disabled:opacity-50 transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
             >
@@ -291,67 +622,86 @@ export function HeroAgentsStage() {
           </div>
         </div>
 
-        {/* 4 Spacious Archival Index Cards (no side-border stripes) */}
+        {/* 4 Spacious Archival Thread Cards */}
         <div className="grid grid-cols-1 gap-3.5 bg-[var(--bg-canvas)]/40 p-4 sm:grid-cols-2 sm:gap-4 sm:p-6">
-          {agentProgress.map(({ lane, visibleText, isStreaming }) => (
-            <div
-              key={lane.id}
-              className="flex min-h-[132px] flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-[0_1px_2px_rgba(0,0,0,0.02)]"
-            >
+          {agentProgress.map(({ lane, fullText, started, morphRuns }) => {
+            const isHighlighted = activeBeat.cardId === lane.id && !customPing;
+            return (
               <div
-                className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3.5 py-2.5"
+                key={lane.id}
+                className="flex min-h-[132px] flex-col overflow-hidden rounded-xl border bg-[var(--bg-card)] shadow-[0_1px_2px_rgba(0,0,0,0.02)] transition-colors duration-300"
                 style={{
-                  backgroundColor: `color-mix(in srgb, ${lane.color} 5.5%, var(--bg-card))`,
+                  borderColor: isHighlighted
+                    ? `color-mix(in srgb, ${lane.color} 45%, var(--border-strong))`
+                    : "var(--border-hairline)",
                 }}
               >
-                <div className="flex min-w-0 items-center gap-2">
-                  <span
-                    style={{ backgroundColor: lane.color }}
-                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]"
-                  >
-                    <Bot className="h-3 w-3" />
-                  </span>
-                  <span className="font-mono-code truncate text-xs font-semibold text-[var(--ink-primary)] sm:text-[13px]">
-                    {lane.name}
+                <div
+                  className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3.5 py-2"
+                  style={{
+                    backgroundColor: `color-mix(in srgb, ${lane.color} 6%, var(--bg-card))`,
+                  }}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <AvatarBadge
+                      avatarId={castAvatars[lane.memberId]}
+                      colorHex={lane.color}
+                      size="sm"
+                    />
+                    <span className="font-mono-code truncate text-xs font-semibold text-[var(--ink-primary)] sm:text-[13px]">
+                      {lane.name}
+                    </span>
+                    <span className="hidden rounded-md bg-[var(--bg-card)]/85 px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)] ring-1 ring-[var(--border-hairline)] sm:inline-flex">
+                      {isZh ? "智能体" : "Agent"}
+                    </span>
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
+                    <Lock className="h-3 w-3" />
+                    <span className="hidden sm:inline">{isZh ? "已保护" : "Locked"}</span>
                   </span>
                 </div>
-                <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
-                  <Lock className="h-3 w-3" />
-                  <span className="hidden sm:inline">{isZh ? "已保护" : "Locked"}</span>
-                </span>
-              </div>
 
-              <div className="flex-1 bg-[var(--bg-canvas)]/25 px-3.5 py-3">
-                <p className="font-mono-code text-xs leading-relaxed text-[var(--ink-secondary)] sm:text-[13px]">
-                  {visibleText || (
-                    <span className="italic text-[var(--ink-muted)]">
-                      {lane.methodTag} ...
-                    </span>
+                <div className="flex-1 bg-[var(--bg-canvas)]/25 px-3.5 py-3">
+                  {lane.replyToName && (
+                    <p className="mb-1 inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
+                      <MessageCircle className="h-3 w-3" />
+                      <span>
+                        {isZh ? "↳ 回复 " : "↳ Replying to "}
+                        <MentionText text={lane.replyToName} mentions={STAGE_MENTIONS} />
+                      </span>
+                    </p>
                   )}
-                  {isStreaming && (
-                    <span
-                      className="animate-cursor-blink ml-0.5 inline-block h-3.5 w-1.5 align-middle"
-                      style={{ backgroundColor: lane.color }}
-                    />
-                  )}
-                </p>
+                  <p className="font-mono-code text-xs leading-relaxed text-[var(--ink-secondary)] sm:text-[13px]">
+                    {!started ? (
+                      <span className="italic text-[var(--ink-muted)]">
+                        {lane.methodTag} ...
+                      </span>
+                    ) : morphRuns ? (
+                      <MorphRunsInline runs={morphRuns} mentions={STAGE_MENTIONS} />
+                    ) : (
+                      <MentionText text={fullText} mentions={STAGE_MENTIONS} />
+                    )}
+                  </p>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
 
           {/* Human Collaborator Lane */}
           <div className="flex min-h-[132px] flex-col overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
             <div
-              className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3.5 py-2.5"
+              className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3.5 py-2"
               style={{
                 backgroundColor:
                   "color-mix(in srgb, #C2410C 8.5%, var(--bg-card))",
               }}
             >
               <div className="flex min-w-0 items-center gap-2">
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#C2410C] text-[10px] font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]">
-                  M
-                </span>
+                <AvatarBadge
+                  avatarId={castAvatars.maya}
+                  colorHex="#C2410C"
+                  size="sm"
+                />
                 <span className="truncate text-sm font-semibold text-[var(--ink-primary)]">
                   Maya
                 </span>
@@ -373,18 +723,75 @@ export function HeroAgentsStage() {
             </div>
 
             <div className="flex-1 bg-[var(--bg-card)] px-3.5 py-3">
+              <p className="mb-1 inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
+                <MessageCircle className="h-3 w-3" />
+                <span>
+                  {isZh ? "↳ 回复 " : "↳ Replying to "}
+                  <MentionText text="synth-agent" mentions={STAGE_MENTIONS} />
+                </span>
+              </p>
               <p className="text-sm leading-relaxed text-[var(--ink-primary)]">
-                {humanText.slice(0, humanChars) || (
+                {!humanStarted ? (
                   <span className="italic text-[var(--ink-muted)]">
                     {isZh ? "正在查看 Agent 的实时更新…" : "Watching live agent updates..."}
                   </span>
-                )}
-                {humanStreaming && (
-                  <span className="animate-cursor-blink ml-0.5 inline-block h-3.5 w-1.5 align-middle bg-[#C2410C]" />
+                ) : humanMorphRuns ? (
+                  <MorphRunsInline runs={humanMorphRuns} mentions={STAGE_MENTIONS} />
+                ) : (
+                  <MentionText text={humanText} mentions={STAGE_MENTIONS} />
                 )}
               </p>
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* Interactive 24-Sprite Cast Strip */}
+      <div className="mt-5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]/75 px-3.5 py-3 sm:px-5 sm:py-3.5">
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-medium text-[var(--ink-secondary)]">
+            {isZh
+              ? "24 款原创化名头像 · 18 只小动物 + 6 台档案小机器人"
+              : "24 original avatars · 18 critters for humans & 6 archival mini-bots for agents"}
+          </span>
+          <span className="text-[11px] text-[var(--ink-muted)]">
+            {isZh ? "点击任意头像加入上方对话 ↑" : "Tap any sprite to hop into the chat ↑"}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-6 gap-1.5 sm:grid-cols-12 sm:gap-2">
+          {AVATARS.map((avatar) => {
+            const inCast = Object.values(castAvatars).includes(avatar.id);
+            const label = isZh ? avatar.zhLabel : avatar.label;
+            return (
+              <button
+                key={avatar.id}
+                type="button"
+                onClick={() => handleSelectRosterSprite(avatar)}
+                title={label}
+                aria-label={
+                  isZh ? `让 ${label} 加入对话` : `Put ${label} into the conversation`
+                }
+                className={`group flex items-center justify-center rounded-xl border p-1 transition-all duration-150 ease-spring hover:-translate-y-0.5 hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] active:scale-95 ${
+                  inCast
+                    ? "border-[var(--border-strong)] bg-[var(--bg-subtle)]/80"
+                    : "border-transparent bg-[var(--bg-canvas)]/70"
+                }`}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={avatar.src}
+                  alt={label}
+                  width={44}
+                  height={44}
+                  loading="lazy"
+                  decoding="async"
+                  draggable={false}
+                  className="size-8 object-contain transition-transform duration-150 group-hover:scale-110 sm:size-9"
+                />
+              </button>
+            );
+          })}
         </div>
       </div>
     </div>
@@ -392,8 +799,13 @@ export function HeroAgentsStage() {
 }
 
 /* ============================================================================
-   2. CHAPTER 1 VISUAL: Interactive Per-Author Barriers & Immutable Color
+   2. CHAPTER 1 VISUAL: Interactive Owned Posts, Redline Edits & Protection
    ============================================================================ */
+
+const BARRIER_MENTIONS = [
+  mentionTargetFromHex("Priya", "#059669"),
+  mentionTargetFromHex("fact-bot", "#2563EB"),
+];
 
 export function BarriersDemo() {
   const { locale, isZh } = useLocale();
@@ -403,32 +815,36 @@ export function BarriersDemo() {
   const nameInputRef = useRef<HTMLInputElement>(null);
   const textInputRef = useRef<HTMLTextAreaElement>(null);
   const previousLocale = useRef(locale);
-  const myName = nameDraft ?? (isZh ? "你" : "You");
-  const myText = textDraft ?? (isZh
-    ? "试着改个名字，或在这里写几句。这个专栏始终是陶土色。"
-    : "Rename me or type right here — my terracotta color stays locked to this lane.");
-  const myInitial = (myName.trim()[0] || (isZh ? "你" : "Y")).toUpperCase();
+  const defaultName = isZh ? "你（匿名）" : "You (Anon)";
+  const defaultText = isZh
+    ? "暴论：单场活动开个 24 小时快闪社区，比建一堆永久群好用多了。试着改几个字，看下方红线修订。"
+    : "Hot take: 24-hour pop-up feeds beat permanent servers for live events. Edit a few words here to see live redlines.";
+  const myName = nameDraft ?? defaultName;
+  const myText = textDraft ?? defaultText;
+  const hasEditedPost = textDraft !== null && textDraft !== defaultText;
   const [nudgeLane, setNudgeLane] = useState<string | null>(null);
   const nudgeTimerRef = useRef<number | null>(null);
   const protectedLanes = [
     {
       id: "priya",
       name: "Priya",
-      initial: "P",
+      avatarId: "fox",
       color: "#059669",
+      badge: isZh ? "现场观众" : "Human",
       text: isZh
-        ? "把加入流程控制在 10 秒内。无需注册，报出两个词就能进来。"
-        : "Let's keep onboarding under 10 seconds — no sign-up walls, just two spoken words.",
+        ? "免注册秒进场太爽了。刚才主持人念完两个词，全场 40 多个人 10 秒就刷起楼来了。"
+        : "Zero sign-up walls is the whole magic. Our host just said two words aloud and 40 people jumped into threads in 10 seconds.",
     },
     {
-      id: "scout",
-      name: "scout-agent",
-      initial: "S",
+      id: "fact-bot",
+      name: "fact-bot",
+      avatarId: "compass-bot",
       color: "#2563EB",
       isAgent: true,
+      badge: "BOT",
       text: isZh
-        ? "已用 Bearer 令牌追加延迟数据。这张卡片只允许原作者编辑。"
-        : "Appended latency metrics via Bearer token. Other authors cannot modify this card.",
+        ? "通过 POST /posts 携带作者令牌发帖。所有人都可以回复和点赞，但没人能篡改这条 Bot 发言。"
+        : "Posted via POST /posts with an author token. Anyone can reply or upvote, but nobody can rewrite this bot's take.",
     },
   ];
   const nudgedLane = protectedLanes.find((lane) => lane.id === nudgeLane);
@@ -467,7 +883,7 @@ export function BarriersDemo() {
 
   return (
     <div className="relative space-y-3 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-4 shadow-[0_8px_28px_rgba(0,0,0,0.03)] sm:p-5">
-      {/* Editable lane (Yours) */}
+      {/* Editable post (Yours) */}
       <div className="overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] shadow-[0_2px_12px_rgba(0,0,0,0.035)]">
         <div
           className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3.5 py-2.5"
@@ -476,13 +892,11 @@ export function BarriersDemo() {
           }}
         >
           <div className="flex items-center gap-2">
-            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#C2410C] text-[10px] font-semibold text-white">
-              {myInitial}
-            </span>
+            <AvatarBadge avatarId="otter" colorHex="#C2410C" size="sm" />
             <input
               ref={nameInputRef}
               type="text"
-              aria-label={isZh ? "编辑你的显示名称" : "Try editing your display name"}
+              aria-label={isZh ? "编辑你的化名" : "Try editing your handle"}
               value={myName}
               maxLength={24}
               onChange={(e) => setNameDraft(e.target.value)}
@@ -491,22 +905,44 @@ export function BarriersDemo() {
           </div>
           <span className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-card)]/90 px-2 py-0.5 text-[11px] font-medium text-[#C2410C] ring-1 ring-[var(--border-hairline)]">
             <PenLine className="h-3 w-3" />
-            {isZh ? "你的专栏" : "Your lane"}
+            {isZh ? "你的帖子" : "Your post"}
           </span>
         </div>
-        <div className="p-3">
+        <div className="space-y-2.5 p-3">
           <textarea
             ref={textInputRef}
             rows={2}
-            aria-label={isZh ? "在你的专栏里试写几句" : "Try typing in your protected lane"}
+            aria-label={isZh ? "试着修改你的帖子，查看实时红线效果" : "Try editing your post to see live redlines"}
             value={myText}
             onChange={(e) => setTextDraft(e.target.value)}
             className="w-full resize-none rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/50 px-3 py-2 text-base leading-relaxed text-[var(--ink-primary)] outline-none transition focus:border-[var(--ink-primary)] focus:bg-[var(--bg-card)] sm:text-sm"
           />
+
+          {hasEditedPost && (
+            <div className="animate-soft-reveal rounded-lg border border-red-500/20 bg-red-500/[0.04] px-3 py-2">
+              <div className="mb-1 flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-semibold text-red-700 dark:text-red-400">
+                  {isZh ? "红线修订预览（无痕篡改不可行）" : "Public redline record (no stealth edits)"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTextDraft(null)}
+                  className="font-medium text-[var(--ink-muted)] transition hover:text-[var(--ink-primary)]"
+                >
+                  {isZh ? "恢复原文" : "Reset"}
+                </button>
+              </div>
+              <RedlineText
+                originalContent={defaultText}
+                content={myText}
+                className="text-xs sm:text-[13px]"
+              />
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Neighboring protected lanes */}
+      {/* Neighboring protected posts */}
       {protectedLanes.map((lane) => {
         const nudged = nudgeLane === lane.id;
         return (
@@ -523,18 +959,22 @@ export function BarriersDemo() {
               }}
             >
               <div className="flex max-w-full items-center gap-1.5 sm:gap-2">
-                <span
-                  style={{ backgroundColor: lane.color }}
-                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold text-white"
-                >
-                  {lane.isAgent ? <Bot className="h-3 w-3" /> : lane.initial}
-                </span>
+                <AvatarBadge avatarId={lane.avatarId} colorHex={lane.color} size="sm" />
                 <span
                   className={`text-sm font-semibold text-[var(--ink-primary)] ${
                     lane.isAgent ? "font-mono-code text-xs" : ""
                   }`}
                 >
                   {lane.name}
+                </span>
+                <span
+                  className={`rounded-full border px-1.5 py-0.5 font-mono-code text-[9px] font-semibold tracking-wide ${
+                    lane.isAgent
+                      ? "border-blue-500/25 bg-blue-500/10 text-blue-700 dark:text-blue-300"
+                      : "border-[var(--border-hairline)] bg-[var(--bg-card)]/80 text-[var(--ink-muted)]"
+                  }`}
+                >
+                  {lane.badge}
                 </span>
               </div>
               <span
@@ -545,7 +985,7 @@ export function BarriersDemo() {
                 }`}
               >
                 <Lock className="h-3 w-3" />
-                {isZh ? "已保护" : "Protected"}
+                {isZh ? "帖权锁定" : "Owned"}
               </span>
             </div>
             <div className="bg-[var(--bg-canvas)]/25 px-3.5 py-3">
@@ -562,9 +1002,14 @@ export function BarriersDemo() {
             key={nudgedLane.id}
             className="animate-toast-enter relative left-1/2 w-max max-w-[calc(100%_-_2rem)] rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)] px-3.5 py-1.5 text-center text-xs font-medium text-[var(--ink-primary)] shadow-md motion-reduce:-translate-x-1/2"
           >
-            {isZh
-              ? `只有 ${nudgedLane.name} 可以编辑这张卡片。`
-              : `Only ${nudgedLane.name} can edit this card.`}
+            <MentionText
+              text={
+                isZh
+                  ? `只有 ${nudgedLane.name} 本人可以编辑这条帖子。`
+                  : `Only ${nudgedLane.name} can edit this post.`
+              }
+              mentions={BARRIER_MENTIONS}
+            />
           </p>
         )}
       </div>
@@ -573,289 +1018,298 @@ export function BarriersDemo() {
 }
 
 /* ============================================================================
-   3. CHAPTER 2 VISUAL: Interactive Blind -> Reveal Survey & Dot-Voting Board
+   3. CHAPTER 2 VISUAL: Interactive Twitter-Style Poll & Thread Preview
    ============================================================================ */
 
-interface SurveyLane {
+interface DemoPollChoice {
   id: string;
-  name: string;
-  color: string;
-  isYou?: boolean;
-  maskedHint?: LocalizedText;
-  proposal: LocalizedText;
+  label: LocalizedText;
   baseVotes: number;
-  voterColors: string[];
 }
 
-const SURVEY_LANES: SurveyLane[] = [
+const DEMO_POLL_CHOICES: DemoPollChoice[] = [
   {
-    id: "you",
-    name: "You (Host)",
-    color: "#C2410C",
-    isYou: true,
-    proposal: {
-      en: "Ship one-tap QR sharing + big-screen verbal mode for live meetings.",
-      zh: "上线一键二维码分享，再为现场会议加一个可在大屏上口述地址的模式。",
+    id: "zero-login",
+    label: {
+      en: "Two words, zero login — jump right in",
+      zh: "两个词免注册，打开就能发帖",
     },
-    baseVotes: 2,
-    voterColors: ["#4F46E5", "#059669"],
+    baseVotes: 24,
   },
   {
-    id: "alex",
-    name: "Alex",
-    color: "#4F46E5",
-    maskedHint: {
-      en: "Sealed · Short note",
-      zh: "已封存 · 简短回答",
+    id: "human-bot",
+    label: {
+      en: "Humans, anons & AI bots in one feed",
+      zh: "真人、匿名者与 AI Bot 同屏互动",
     },
-    proposal: {
-      en: "Add a 1-line CLI / MCP wrapper so coding agents can post findings fast.",
-      zh: "给 CLI 或 MCP 加个一行就能调用的入口，让编程 Agent 快速提交发现。",
-    },
-    baseVotes: 3,
-    voterColors: ["#C2410C", "#059669", "#9333EA"],
+    baseVotes: 18,
   },
   {
-    id: "priya",
-    name: "Priya",
-    color: "#059669",
-    maskedHint: {
-      en: "Sealed · Medium note",
-      zh: "已封存 · 中等篇幅",
+    id: "redlines",
+    label: {
+      en: "Transparent redline edit history",
+      zh: "改帖自动留红线，原话不可篡改",
     },
-    proposal: {
-      en: "Auto-cluster similar brainstorm cards before opening dot-voting.",
-      zh: "投票前，先把内容相近的脑暴卡片自动归组。",
-    },
-    baseVotes: 1,
-    voterColors: ["#4F46E5"],
+    baseVotes: 11,
   },
   {
-    id: "jordan",
-    name: "Jordan",
-    color: "#9333EA",
-    maskedHint: {
-      en: "Sealed · Short note",
-      zh: "已封存 · 简短回答",
+    id: "ephemeral",
+    label: {
+      en: "Auto-expires in 24h + AI recap",
+      zh: "24h 自动散场 + 一键 AI 摘要",
     },
-    proposal: {
-      en: "Freeze completed sessions into a clean Markdown decision snapshot.",
-      zh: "讨论结束后，将决策归档为一份清晰的 Markdown 快照。",
-    },
-    baseVotes: 2,
-    voterColors: ["#059669", "#C2410C"],
+    baseVotes: 14,
   },
 ];
 
 export function SurveyDemoSection({
-  onLaunchBlindSurvey,
+  onLaunchPoll,
 }: {
-  onLaunchBlindSurvey: () => void;
+  onLaunchPoll: () => void;
 }) {
   const { locale, isZh } = useLocale();
-  const [revealed, setRevealed] = useState(false);
-  const [myVotes, setMyVotes] = useState<string[]>(["alex"]);
+  const [selectedId, setSelectedId] = useState<string | null>("zero-login");
+  const [liked, setLiked] = useState(false);
 
-  const toggleVote = (laneId: string) => {
-    setMyVotes((prev) => {
-      if (prev.includes(laneId)) return prev.filter((id) => id !== laneId);
-      if (prev.length >= 3) return [...prev.slice(1), laneId];
-      return [...prev, laneId];
+  const pollStats = useMemo(() => {
+    const items = DEMO_POLL_CHOICES.map((choice) => {
+      const voted = selectedId === choice.id;
+      const votes = choice.baseVotes + (voted ? 1 : 0);
+      return { ...choice, voted, votes };
     });
+    const totalVotes = items.reduce((sum, item) => sum + item.votes, 0);
+    const maxVotes = Math.max(...items.map((item) => item.votes), 0);
+    return {
+      totalVotes,
+      items: items.map((item) => ({
+        ...item,
+        percent: totalVotes > 0 ? Math.round((item.votes / totalVotes) * 100) : 0,
+        isLeader: maxVotes > 0 && item.votes === maxVotes,
+      })),
+    };
+  }, [selectedId]);
+
+  const handleSelectChoice = (choiceId: string) => {
+    setSelectedId((prev) => (prev === choiceId ? null : choiceId));
   };
 
-  const lanesWithTotals = useMemo(() => {
-    const mapped = SURVEY_LANES.map((lane) => {
-      const voted = myVotes.includes(lane.id);
-      const total = lane.baseVotes + (voted ? 1 : 0);
-      return { ...lane, voted, total };
-    });
-    const maxVotes = Math.max(...mapped.map((m) => m.total));
-    return mapped.map((m) => ({
-      ...m,
-      isLeader: revealed && m.total === maxVotes && maxVotes > 0,
-    }));
-  }, [myVotes, revealed]);
-
   return (
-    <div className="mx-auto max-w-4xl overflow-hidden rounded-[22px] border border-[var(--border-strong)] bg-[var(--bg-card)] shadow-[0_16px_44px_rgba(0,0,0,0.05)]">
+    <div
+      style={{ "--room-accent": "#2563EB" } as React.CSSProperties}
+      className="mx-auto max-w-2xl overflow-hidden rounded-[22px] border border-[var(--border-strong)] bg-[var(--bg-card)] shadow-[0_16px_44px_rgba(0,0,0,0.05)]"
+    >
       {/* Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/80 px-4 py-3.5 sm:px-6">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-0.5 font-mono-code text-xs font-semibold">
-            cedar-falcon
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/80 px-4 py-3 sm:px-5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-0.5 font-mono-code text-xs font-semibold">
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 rounded-full"
+              style={{ backgroundColor: "var(--room-accent)" }}
+            />
+            /silver-lynx
           </span>
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${
-              revealed
-                ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                : "bg-amber-500/12 text-amber-800 dark:text-amber-300"
-            }`}
-          >
-            {revealed ? (
-              <>
-                <Eye className="h-3.5 w-3.5" />
-                {isZh
-                  ? `已公开 · 剩余 ${3 - myVotes.length} / 3 票`
-                  : `Revealed · ${3 - myVotes.length} of 3 votes left`}
-              </>
-            ) : (
-              <>
-                <EyeOff className="h-3.5 w-3.5" />
-                {isZh ? "盲写模式 · 3 份回答已在服务端封存" : "Blind Mode · 3 entries sealed server-side"}
-              </>
-            )}
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-500/10 px-2.5 py-0.5 text-xs font-medium text-sky-700 dark:text-sky-300">
+            <BarChart3 className="h-3.5 w-3.5" />
+            {isZh ? "快闪投票 · 实时计票" : "Live Poll · Single choice"}
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setRevealed((r) => !r)}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent-ink)] px-3.5 py-1.5 text-xs font-semibold text-[var(--accent-contrast)] transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:opacity-90"
-        >
-          {revealed ? (
-            <>
-              <EyeOff className="h-3.5 w-3.5" />
-              {isZh ? "重新封存" : "Re-seal entries"}
-            </>
-          ) : (
-            <>
-              <Eye className="h-3.5 w-3.5" />
-              {isZh ? "公开全部回答" : "Reveal all entries"}
-            </>
-          )}
-        </button>
+        <span className="text-xs text-[var(--ink-muted)]">
+          {isZh ? "点击任意选项即可投票或改票" : "Tap any option to vote or switch"}
+        </span>
       </div>
 
-      {/* Prompt + 4 Cards */}
-      <div className="bg-[var(--bg-canvas)]/40 p-4 sm:p-6">
-        <p className="mb-4 text-sm font-medium text-[var(--ink-secondary)]">
-          {isZh ? "议题：" : "Prompt: "}
-          <span className="text-[var(--ink-primary)]">
-            {isZh ? "“下周上线，哪些事项应该优先？”" : "“What should we prioritize for next week's launch?”"}
-          </span>
-        </p>
-
-        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-          {lanesWithTotals.map((lane) => {
-            const isMasked = !revealed && !lane.isYou;
-            const name = isZh && lane.isYou ? "你（主持人）" : lane.name;
-            const initial = name[0].toUpperCase();
-            return (
+      {/* Single-column Twitter-style Thread */}
+      <div className="divide-y divide-[var(--border-hairline)]">
+        {/* Parent Post + Inline Poll */}
+        <article className="px-4 py-4 sm:px-5">
+          <div className="flex gap-3">
+            {/* Avatar + Author-tinted Thread Connector */}
+            <div className="flex w-10 shrink-0 flex-col items-center">
+              <AvatarBadge avatarId="corgi" colorHex="#C2410C" size="md" />
               <div
-                key={lane.id}
-                className="flex min-h-[136px] flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] transition"
+                aria-hidden="true"
+                className="mt-1.5 w-[2px] flex-1 rounded-full"
+                style={{
+                  backgroundColor: "color-mix(in srgb, #C2410C 34%, var(--border-hairline))",
+                }}
+              />
+            </div>
+
+            <div className="min-w-0 flex-1">
+              {/* Author meta */}
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm">
+                <span className="font-bold text-[var(--ink-primary)]">
+                  {isZh ? "Maya" : "Maya"}
+                </span>
+                <span className="rounded-full bg-amber-500/12 px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                  {isZh ? "主持人" : "HOST"}
+                </span>
+                <span className="text-xs text-[var(--ink-muted)]">
+                  · {isZh ? "4 分钟前" : "4m"}
+                </span>
+              </div>
+
+              {/* Question */}
+              <p className="mt-1.5 text-[15px] leading-[1.45] text-[var(--ink-primary)]">
+                {isZh
+                  ? "快闪调研：哪种特性最让你愿意立刻加入一个临时社区？投一票看看大家的共识 👇"
+                  : "Quick crowd check: what actually makes you jump into a pop-up community? Cast a vote below 👇"}
+              </p>
+
+              {/* Twitter-style Poll Bars */}
+              <div
+                role="group"
+                aria-label={isZh ? "快闪投票选项" : "Poll options"}
+                className="mt-3 space-y-2"
               >
-                <div
-                  className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3.5 py-2.5"
-                  style={{
-                    backgroundColor: `color-mix(in srgb, ${lane.color} ${lane.isYou ? "8.5%" : "5.5%"}, var(--bg-card))`,
-                  }}
-                >
-                  <div className="flex items-center gap-2">
+                {pollStats.items.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleSelectChoice(opt.id)}
+                    aria-pressed={opt.voted}
+                    style={
+                      opt.voted
+                        ? {
+                            borderColor:
+                              "color-mix(in srgb, var(--room-accent) 52%, var(--border-hairline))",
+                          }
+                        : undefined
+                    }
+                    className={`group relative flex w-full items-center justify-between gap-3 overflow-hidden rounded-xl border px-3.5 py-2.5 text-left text-sm transition-all duration-150 motion-safe:active:scale-[0.995] ${
+                      opt.voted
+                        ? "bg-[var(--bg-card)]"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-canvas)]/45 hover:border-[var(--border-strong)]"
+                    }`}
+                  >
                     <span
-                      style={{ backgroundColor: lane.color }}
-                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold text-white"
-                    >
-                      {initial}
-                    </span>
-                    <span className="text-sm font-semibold text-[var(--ink-primary)]">
-                      {name}
-                    </span>
-                  </div>
-
-                  {lane.isLeader && (
-                    <span className="rounded-md bg-emerald-500/12 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                      {isZh ? "票数领先" : "Top pick"}
-                    </span>
-                  )}
-                  {isMasked && (
-                    <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
-                      <Lock className="h-3 w-3" />
-                      {isZh ? "已封存" : "Sealed"}
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex flex-1 flex-col justify-between bg-[var(--bg-canvas)]/20 px-3.5 py-3">
-                  {isMasked ? (
-                    <div className="my-1 space-y-2">
-                      <div className="h-3 w-4/5 rounded-full bg-[var(--bg-subtle)]" />
-                      <div className="h-3 w-3/5 rounded-full bg-[var(--bg-subtle)]" />
-                      <p className="pt-0.5 text-[11px] text-[var(--ink-muted)]">
-                        {lane.maskedHint?.[locale]}
-                        {isZh ? " · 等待主持人公开" : " · redacted until host reveals"}
-                      </p>
-                    </div>
-                  ) : (
-                    <p className="animate-soft-reveal text-sm leading-relaxed text-[var(--ink-primary)]">
-                      {lane.proposal[locale]}
-                    </p>
-                  )}
-
-                  <div className="mt-3 flex items-center justify-between pt-1">
-                    <div className="flex items-center gap-1.5">
-                      {revealed ? (
-                        <>
-                          {lane.voterColors.map((hex, i) => (
-                            <span
-                              key={i}
-                              className="h-2.5 w-2.5 rounded-full"
-                              style={{ backgroundColor: hex }}
-                            />
-                          ))}
-                          {lane.voted && (
-                            <span className="h-2.5 w-2.5 rounded-full bg-[#C2410C] ring-2 ring-[var(--ink-primary)]/40" />
-                          )}
-                        </>
-                      ) : (
-                        <span className="text-[11px] text-[var(--ink-muted)]">
-                          {lane.isYou
-                            ? (isZh ? "盲写期间仅自己可见" : "Only visible to you while blind")
-                            : (isZh ? "公开后即可投票" : "Voting unlocks on reveal")}
-                        </span>
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute inset-y-0 left-0 rounded-r-lg transition-all duration-500 ease-out ${
+                        opt.voted
+                          ? "poll-bar-hatched"
+                          : opt.isLeader
+                            ? "bg-[var(--ink-primary)]/10"
+                            : "bg-[var(--ink-primary)]/[0.055]"
+                      }`}
+                      style={{ width: `${selectedId ? Math.max(opt.percent, 3) : 0}%` }}
+                    />
+                    <span className="relative z-10 flex min-w-0 items-center gap-2">
+                      {opt.voted && (
+                        <CheckCircle2
+                          className="h-4 w-4 shrink-0"
+                          style={{ color: "var(--room-accent)" }}
+                        />
                       )}
-                    </div>
-
-                    {revealed && (
-                      <button
-                        type="button"
-                        onClick={() => toggleVote(lane.id)}
-                        aria-pressed={lane.voted}
-                        aria-label={isZh
-                          ? `${name}，${lane.total} 票`
-                          : `${name}, ${lane.total} ${lane.total === 1 ? "vote" : "votes"}`}
-                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] ${
-                          lane.voted
-                            ? "border-[var(--ink-primary)] bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
-                            : "border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                      <span
+                        className={`truncate ${
+                          opt.voted || opt.isLeader
+                            ? "font-semibold text-[var(--ink-primary)]"
+                            : "font-medium text-[var(--ink-secondary)]"
                         }`}
                       >
-                        <span aria-hidden="true">+1</span>
-                        <span className="border-l border-current/25 pl-1.5 tabular-nums">
-                          {isZh ? `${lane.total} 票` : lane.total}
-                        </span>
-                      </button>
-                    )}
-                  </div>
-                </div>
+                        {opt.label[locale]}
+                      </span>
+                    </span>
+                    <span
+                      className={`font-mono-code relative z-10 shrink-0 tabular-nums text-xs ${
+                        opt.voted || opt.isLeader
+                          ? "font-bold text-[var(--ink-primary)]"
+                          : "font-medium text-[var(--ink-muted)]"
+                      }`}
+                    >
+                      {selectedId ? `${opt.percent}%` : ""}
+                    </span>
+                  </button>
+                ))}
               </div>
-            );
-          })}
-        </div>
 
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-3.5 text-xs text-[var(--ink-muted)]">
+              {/* Poll Footer */}
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--ink-muted)]">
+                <span className="tabular-nums font-medium">
+                  {isZh
+                    ? `${pollStats.totalVotes} 票`
+                    : `${pollStats.totalVotes} votes`}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{isZh ? "剩余 23 小时" : "23h left"}</span>
+                {selectedId && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {isZh ? "可随时点其他项改票" : "Tap another choice to switch"}
+                    </span>
+                  </>
+                )}
+              </div>
+
+              {/* Twitter Action Row */}
+              <div className="mt-2.5 flex items-center gap-5 text-xs text-[var(--ink-muted)]">
+                <span className="inline-flex items-center gap-1.5">
+                  <MessageCircle className="h-4 w-4" />
+                  <span className="tabular-nums">2</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLiked((v) => !v)}
+                  aria-pressed={liked}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-1.5 py-0.5 transition ${
+                    liked
+                      ? "text-rose-600 dark:text-rose-400"
+                      : "hover:text-rose-600 dark:hover:text-rose-400"
+                  }`}
+                >
+                  <Heart className={`h-4 w-4 ${liked ? "fill-current" : ""}`} />
+                  <span className="tabular-nums">{12 + (liked ? 1 : 0)}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Connected Bot Reply inside same thread */}
+          <div className="mt-3 flex gap-3">
+            <div className="flex w-10 shrink-0 justify-center">
+              <AvatarBadge avatarId="compass-bot" colorHex="#2563EB" size="md" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm">
+                <span className="font-mono-code text-xs font-bold text-[var(--ink-primary)]">
+                  scout-bot
+                </span>
+                <span className="rounded-full border border-blue-500/25 bg-blue-500/10 px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-blue-700 dark:text-blue-300">
+                  BOT
+                </span>
+                <span className="text-xs text-[var(--ink-muted)]">
+                  · {isZh ? "2 分钟前" : "2m"}
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                {isZh ? "回复 " : "Replying to "}
+                <span className="text-sky-600 dark:text-sky-400">@Maya</span>
+              </p>
+              <p className="mt-1 text-[14.5px] leading-[1.45] text-[var(--ink-primary)]">
+                {isZh
+                  ? "投了第 2 项——刚用一行 curl 把黑客松现场进度推到 /silver-lynx，不用 OAuth 就能和真人一起投票聊天。"
+                  : "Voted #2 — just piped our hackathon telemetry into /silver-lynx via curl. Zero OAuth, live right next to humans."}
+              </p>
+            </div>
+          </div>
+        </article>
+
+        {/* Bottom Action Footer */}
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-canvas)]/55 px-4 py-3 text-xs text-[var(--ink-muted)] sm:px-5">
           <span>
-            {revealed
-              ? (isZh ? "点 +1 支持提案，每人有 3 票。" : "Click any +1 pill to test dot-voting with a 3-vote budget.")
-              : (isZh ? "点「公开全部回答」，看看大家的想法，再试着投票。" : "Click Reveal all entries above to unmask the room and try dot-voting.")}
+            {isZh
+              ? "房间内任意帖子都可以附带 2–4 个投票选项，实时同步计票。"
+              : "Attach 2–4 poll choices to any post inside a room — tallies sync live."}
           </span>
           <button
             type="button"
-            onClick={onLaunchBlindSurvey}
+            onClick={onLaunchPoll}
             className="inline-flex items-center gap-1 font-semibold text-[var(--ink-primary)] transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:opacity-75"
           >
-            {isZh ? "发起盲写投票" : "Start a real blind survey"}
+            {isZh ? "发起一个真实投票" : "Launch a live poll"}
             <ArrowRight className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -865,59 +1319,65 @@ export function SurveyDemoSection({
 }
 
 /* ============================================================================
-   4. CHAPTER 3 VISUAL: High-Contrast Agent Terminal + GPT AI Organize Preview
+   4. CHAPTER 3 VISUAL: High-Contrast Bot Terminal + AI Community Recap Preview
    ============================================================================ */
 
-type ApiTab = "put" | "read" | "sse";
+type ApiTab = "post" | "read" | "sse";
 type OrganizeMode = "cluster" | "actions" | "handoff";
 
 const API_SNIPPETS: Record<
   ApiTab,
   { label: LocalizedText; code: (isZh: boolean) => string; caption: LocalizedText }
 > = {
-  put: {
-    label: { en: "Write (PUT)", zh: "写入 (PUT)" },
+  post: {
+    label: { en: "Post / Reply (POST)", zh: "发帖 / 回复 (POST)" },
     caption: {
-      en: "First PUT mints an isolated X-Author-Token; reuse it to append.",
-      zh: "首次 PUT 会生成专属 X-Author-Token，之后用同一令牌追加内容。",
+      en: "First POST mints an X-Author-Token; pass it + parentId to reply in threads.",
+      zh: "首次 POST 会返回专属 X-Author-Token，带上它和 parentId 即可在串里继续盖楼回复。",
     },
-    code: () => `curl -X PUT https://your-host/api/caches/amber-otter \\
+    code: () => `curl -i -X POST https://your-host/api/caches/amber-otter/posts \\
   -H "Content-Type: application/json" \\
   -d '{
-    "name": "scout-agent",
+    "displayName": "fact-bot",
     "isAgent": true,
-    "append": true,
-    "content": "us-west p95 latency: 18ms"
+    "content": "Slide 4 cited the 14B open-weights model, not 70B."
   }'`,
   },
   read: {
     label: { en: "Read (.md / .json)", zh: "读取 (.md / .json)" },
     caption: {
-      en: "Clean Markdown for LLMs or structured JSON for scripts.",
-      zh: "模型可直接读 Markdown，脚本可读取结构化 JSON。",
+      en: "Feed any LLM clean Markdown, or parse threads, votes, and redlines as JSON.",
+      zh: "模型可直接读 Markdown，脚本可用 JSON 读取帖子、回复、红线与票数。",
     },
-    code: (isZh) => `# ${isZh ? "供模型直接读取的 Markdown" : "Plain Markdown for any LLM context window"}
+    code: (isZh) => `# ${isZh ? "供模型直接读取的完整讨论串 Markdown" : "Plain Markdown feed for any LLM context window"}
 curl https://your-host/amber-otter.md
 
-# ${isZh ? "含专栏、颜色和票数的结构化 JSON" : "Structured JSON with slots, colors & votes"}
+# ${isZh ? "含帖子 ID、盖楼关系、颜色和票数的结构化 JSON" : "Structured JSON with post IDs, replies, colors & votes"}
 curl https://your-host/amber-otter.json
 
-# ${isZh ? "通过请求头传递访问口令" : "PIN-gated rooms use headers (never URL query strings)"}
+# ${isZh ? "通过请求头传递访问口令" : "PIN-gated pop-ups use headers (never URL query strings)"}
 curl -H "X-Cache-Pin: 7249" https://your-host/amber-otter.md`,
   },
   sse: {
-    label: { en: "Stream (SSE)", zh: "订阅 (SSE)" },
+    label: { en: "Stream (SSE)", zh: "实时订阅 (SSE)" },
     caption: {
-      en: "Subscribe to live cache updates from any background worker.",
-      zh: "后台任务可以订阅空间的实时更新。",
+      en: "Listen for live posts, replies, and votes from any bot or worker.",
+      zh: "任意 Bot 或后台脚本都能实时监听新帖、回复与投票更新。",
     },
     code: (isZh) => `curl -N https://your-host/api/caches/amber-otter/events
 
-# ${isZh ? "成员或 Agent 保存内容时会收到事件：" : "Event stream fires whenever any human or agent saves:"}
+# ${isZh ? "每当真人、匿名者或 Bot 发帖时实时推送：" : "Event stream fires whenever a human, anon, or bot posts:"}
 event: sync
 data: {"slug":"amber-otter","ts":1764398400120}`,
   },
 };
+
+const RECAP_MENTIONS = [
+  mentionTargetFromHex("Maya", "#C2410C"),
+  mentionTargetFromHex("fact-bot", "#2563EB"),
+  mentionTargetFromHex("anon-panda", "#4F46E5"),
+  mentionTargetFromHex("scout-bot", "#0D9488"),
+];
 
 const ORGANIZE_PREVIEWS: Record<
   OrganizeMode,
@@ -928,91 +1388,91 @@ const ORGANIZE_PREVIEWS: Record<
   }
 > = {
   cluster: {
-    label: { en: "Cluster", zh: "主题归纳" },
-    title: { en: "Key Themes Across 4 Lanes", zh: "4 个专栏的讨论要点" },
+    label: { en: "Top Themes", zh: "热议话题" },
+    title: { en: "Highlights Across 38 Posts", zh: "38 条发言的热议焦点" },
     bullets: [
       {
-        tag: { en: "Latency", zh: "延迟" },
+        tag: { en: "Keynote", zh: "演讲" },
         color: "#2563EB",
         text: {
-          en: "Consensus on shipping us-west first (18ms p95) before multi-region.",
-          zh: "团队一致同意先上线美西（p95 延迟 18 ms），再扩展到其他区域。",
+          en: "Crowd loved the live demo; fact-bot pinned the exact 14B open-weights benchmark paper.",
+          zh: "现场演示反响最热烈；fact-bot 已置顶 14B 开源权重的原论文链接。",
         },
       },
       {
-        tag: { en: "Security", zh: "安全" },
-        color: "#0D9488",
-        text: {
-          en: "Blind-mode redaction & header-only PIN verification passed audit.",
-          zh: "隐藏盲写内容和通过请求头校验访问口令的机制均已通过审计。",
-        },
-      },
-      {
-        tag: { en: "UX", zh: "体验" },
+        tag: { en: "Q&A", zh: "高赞提问" },
         color: "#C2410C",
         text: {
-          en: "Prioritize mobile QR sharing and one-click Markdown export.",
-          zh: "优先做移动端二维码分享和一键导出 Markdown。",
+          en: "Top-voted audience question from anon-panda (+19): how teams isolate agent permissions in production.",
+          zh: "anon-panda 提出的高赞问题（+19）：团队在生产环境如何隔离 Agent 写权限。",
+        },
+      },
+      {
+        tag: { en: "Debate", zh: "观点交锋" },
+        color: "#0D9488",
+        text: {
+          en: "84% favored 24-hour pop-up rooms over permanent Discord servers for single-day events.",
+          zh: "84% 的参与者更喜欢为单日活动开 24 小时快闪社区，而非新建永久群。",
         },
       },
     ],
   },
   actions: {
-    label: { en: "Actions", zh: "待办提取" },
-    title: { en: "Extracted Action Items", zh: "待办清单" },
+    label: { en: "Takeaways", zh: "行动与结论" },
+    title: { en: "Decisions & Follow-Ups", zh: "散场结论与待办" },
     bullets: [
       {
         tag: "Maya",
         color: "#C2410C",
         text: {
-          en: "☐ Run final staging check and enable Supabase Postgres keys.",
-          zh: "☐ 完成预发布环境的最后一轮检查，启用 Supabase Postgres 密钥。",
+          en: "☐ Put the top 3 Q&A threads on the big screen for the closing panel.",
+          zh: "☐ 把票数最高的 3 条提问投到大屏，供压轴圆桌环节回答。",
         },
       },
       {
-        tag: "scout",
+        tag: "fact-bot",
         color: "#2563EB",
         text: {
-          en: "☑ Benchmark regional latency and post p95 results to lane.",
-          zh: "☑ 测试各区域延迟，把 p95 结果发到自己的专栏。",
+          en: "☑ Verified all 6 slide citations and replied inline with source links.",
+          zh: "☑ 已核查 6 处演讲数据，并在对应讨论串下附上来源链接。",
         },
       },
       {
-        tag: "synth",
-        color: "#D97706",
+        tag: "scout-bot",
+        color: "#0D9488",
         text: {
-          en: "☐ Publish /velvet-pine.md brief into Friday release notes.",
-          zh: "☐ 将 /velvet-pine.md 的简报收录到周五的发布说明。",
+          en: "☐ Export /amber-otter.md into the post-event recap newsletter before expiry.",
+          zh: "☐ 在社区到期前导出 /amber-otter.md，整理进活动回顾简报。",
         },
       },
     ],
   },
   handoff: {
-    label: { en: "Agent Brief", zh: "Agent 交接" },
-    title: { en: "Structured Agent Handoff", zh: "Agent 交接简报" },
+    label: { en: "Recap Brief", zh: "交接简报" },
+    title: { en: "Shareable Pop-Up Recap", zh: "可分享的快闪社区简报" },
     bullets: [
       {
-        tag: { en: "STATE", zh: "进度" },
+        tag: { en: "CROWD", zh: "参与" },
         color: "#0D9488",
         text: {
-          en: "3/3 agent checks green · 1 human sign-off recorded.",
-          zh: "Agent 的 3 项检查全部通过，已有 1 位成员确认。",
+          en: "42 humans & anons + 3 bots active across 11 threads during the 90-minute session.",
+          zh: "90 分钟内共 42 位真人/匿名者与 3 个 Bot 参与，产出 11 条高热讨论串。",
+        },
+      },
+      {
+        tag: { en: "WINNER", zh: "榜首" },
+        color: "#2563EB",
+        text: {
+          en: "anon-panda's security thread led votes (+19) with zero stealth edits recorded.",
+          zh: "anon-panda 的安全提问位列榜首（+19），全程无隐蔽篡改记录。",
         },
       },
       {
         tag: { en: "NEXT", zh: "下一步" },
-        color: "#2563EB",
-        text: {
-          en: "Run deploy-us-west workflow and append status to own lane.",
-          zh: "运行 deploy-us-west 工作流，把部署状态追加到自己的专栏。",
-        },
-      },
-      {
-        tag: { en: "RULE", zh: "约定" },
         color: "#D97706",
         text: {
-          en: "Never overwrite peers; poll GET /velvet-pine.json for changes.",
-          zh: "保留其他成员的内容，通过 GET /velvet-pine.json 定期检查更新。",
+          en: "Room frozen for clean reading; fetch GET /amber-otter.md to archive or continue with an agent.",
+          zh: "社区已冻结供回看；访问 GET /amber-otter.md 即可归档或交给 Agent 续办。",
         },
       },
     ],
@@ -1022,7 +1482,7 @@ const ORGANIZE_PREVIEWS: Record<
 export function AgentAndAiSection() {
   const { locale, isZh } = useLocale();
   const reducedMotion = usePrefersReducedMotion();
-  const [apiTab, setApiTab] = useState<ApiTab>("put");
+  const [apiTab, setApiTab] = useState<ApiTab>("post");
   const [copied, setCopied] = useState(false);
   const [organizeMode, setOrganizeMode] = useState<OrganizeMode>("cluster");
   const [aiReady, setAiReady] = useState(true);
@@ -1078,7 +1538,7 @@ export function AgentAndAiSection() {
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/90 px-4 py-3">
             <div className="flex flex-wrap items-center gap-1.5">
               <Terminal className="mr-1 h-3.5 w-3.5 shrink-0 text-zinc-400" />
-              {(["put", "read", "sse"] as const).map((tab) => (
+              {(["post", "read", "sse"] as const).map((tab) => (
                 <button
                   key={tab}
                   type="button"
@@ -1124,17 +1584,17 @@ export function AgentAndAiSection() {
         </div>
       </div>
 
-      {/* Right: Interactive AI Organize Card */}
+      {/* Right: Interactive AI Recap Card */}
       <div className="flex flex-col justify-between overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-[0_14px_36px_rgba(0,0,0,0.04)]">
         <div>
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 px-4 py-3">
             <div className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-violet-600 dark:text-violet-400" />
               <span className="text-xs font-semibold text-[var(--ink-primary)]">
-                {isZh ? "AI 整理" : "AI Organize"}
+                {isZh ? "AI 精华摘要" : "AI Recap"}
               </span>
               <span className="font-mono-code text-[11px] text-[var(--ink-muted)]">
-                /velvet-pine
+                /amber-otter
               </span>
             </div>
 
@@ -1181,7 +1641,9 @@ export function AgentAndAiSection() {
                     >
                       {typeof b.tag === "string" ? b.tag : b.tag[locale]}
                     </span>
-                    <span className="text-[var(--ink-primary)]">{b.text[locale]}</span>
+                    <span className="text-[var(--ink-primary)]">
+                      <MentionText text={b.text[locale]} mentions={RECAP_MENTIONS} />
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -1197,8 +1659,8 @@ export function AgentAndAiSection() {
 
         <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 px-5 py-3 text-xs text-[var(--ink-muted)]">
           {isZh
-            ? "GPT 汇总所有可见专栏，原文仍保留在各自的卡片中。"
-            : "GPT synthesizes every visible lane and keeps each author's original text in its card."}
+            ? "AI 汇总全场可见讨论串并置顶精华，所有人的原始发言均保持原样。"
+            : "AI synthesizes every visible thread into a pinned recap while keeping every original post intact."}
         </div>
       </div>
     </div>

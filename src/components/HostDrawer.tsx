@@ -67,8 +67,8 @@ export function HostDrawer({
   const [ttlPending, setTtlPending] = useState<number | null>(null);
   const promptInput = promptDraft ?? view.prompt;
   const blindLabel = isZh ? "盲写模式" : "Blind Mode";
-  const votingLabel = isZh ? "点赞投票" : "Dot-Voting";
-  const freezeLabel = isZh ? "冻结空间" : "Freeze cache";
+  const votingLabel = isZh ? "点赞与投票" : "Likes & Polls";
+  const freezeLabel = isZh ? "冻结社区" : "Freeze room";
 
   useEffect(() => {
     if (!open) {
@@ -196,8 +196,8 @@ export function HostDrawer({
                 </div>
                 <p className="mt-1 text-[11px] leading-relaxed text-[var(--ink-muted)]">
                   {isZh
-                    ? "揭晓之前，每个人只能看到自己的泳道内容。"
-                    : "Everyone writes privately in their own lane until you reveal all lanes."}
+                    ? "揭晓之前，每个人只能看到自己发的帖子。"
+                    : "Everyone posts privately until you reveal all posts together."}
                 </p>
               </div>
               <HostSwitch
@@ -213,7 +213,7 @@ export function HostDrawer({
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-xs font-semibold">
                 <ThumbsUp className="h-3.5 w-3.5" />
-                {votingLabel} (+1)
+                {votingLabel}
               </span>
               <HostSwitch
                 label={votingLabel}
@@ -225,14 +225,14 @@ export function HostDrawer({
             {view.votingEnabled && (
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] text-[var(--ink-muted)]">
-                  {isZh ? "每人票数" : "Votes per person"}
+                  {isZh ? "点赞/投票上限" : "Vote cap"}
                 </span>
                 <div className="flex items-center gap-1">
                   {[
+                    { value: 0, label: "∞" },
                     { value: 1, label: "1" },
                     { value: 3, label: "3" },
                     { value: 5, label: "5" },
-                    { value: 0, label: "∞" },
                   ].map((opt) => (
                     <button
                       key={opt.value}
@@ -262,7 +262,7 @@ export function HostDrawer({
                 {freezeLabel}
               </div>
               <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                {isZh ? "将所有泳道设为只读。" : "Lock all lanes read-only."}
+                {isZh ? "将整个时间线设为只读。" : "Lock the timeline read-only."}
               </p>
             </div>
             <HostSwitch

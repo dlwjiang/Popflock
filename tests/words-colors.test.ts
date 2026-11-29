@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { AUTHOR_COLORS, pickNextColorId } from "@/lib/colors";
+import { AUTHOR_COLORS, getSlugAccentColor, pickNextColorId } from "@/lib/colors";
 import type { AuthorColorId } from "@/lib/types";
-import { ADJECTIVES, NOUNS, generateTwoWordSlug, isValidSlug, normalizeSlug } from "@/lib/words";
+import { ADJECTIVES, NOUNS, generateDefaultAuthorName, generateTwoWordSlug, isValidSlug, normalizeSlug } from "@/lib/words";
 
 describe("two-word slugs", () => {
   it.each([
@@ -38,6 +38,17 @@ describe("two-word slugs", () => {
       expect(NOUNS).toContain(noun);
     }
   });
+
+  it("generates hyphenated one-block default author names", () => {
+    for (let i = 0; i < 32; i++) {
+      const name = generateDefaultAuthorName();
+      expect(name).not.toContain(" ");
+      expect(isValidSlug(name)).toBe(true);
+      const [adjective, noun] = name.split("-");
+      expect(ADJECTIVES).toContain(adjective);
+      expect(NOUNS).toContain(noun);
+    }
+  });
 });
 
 describe("participant colors", () => {
@@ -63,5 +74,17 @@ describe("participant colors", () => {
       reused.push(next);
     }
     expect(new Set(reused)).toEqual(new Set(palette));
+  });
+
+  it("picks deterministic curated accent colors from two-word slugs", () => {
+    expect(getSlugAccentColor("amber-otter").id).toBe("amber");
+    expect(getSlugAccentColor("silver-lynx").id).toBe("cobalt");
+    expect(getSlugAccentColor("velvet-pine").id).toBe("plum");
+    const a = getSlugAccentColor("quiet-harbor");
+    const b = getSlugAccentColor("quiet-harbor");
+    expect(a.id).toBe(b.id);
+    const hashed = getSlugAccentColor("crisp-kite");
+    expect(hashed.id).not.toBe("slate");
+    expect(getSlugAccentColor("crisp-kite").id).toBe(hashed.id);
   });
 });

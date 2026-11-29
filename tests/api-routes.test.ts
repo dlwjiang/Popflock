@@ -116,6 +116,33 @@ describe("post and reply routes", () => {
     }
   });
 
+  it("persists explicit avatar choices and updates all posts by that author", async () => {
+    const { cache } = await createRoom({ displayName: "Host", avatarId: "corgi" });
+    const hostHeaders = { "X-Author-Token": cache.authorToken };
+    expect(cache.view.me?.avatarId).toBe("corgi");
+
+    const first = await publish({ content: "Hello flock" }, hostHeaders);
+    expect(first.status).toBe(201);
+    const second = await publish({ content: "Second thought" }, hostHeaders);
+    expect(second.status).toBe(201);
+
+    const switchRes = await putSlot(
+      jsonRequest(`${location}/slot`, "PUT", { avatarId: "capybara" }, hostHeaders),
+      context
+    );
+    expect(switchRes.status).toBe(200);
+    const updated: UpdateSlotResult = await switchRes.json();
+    expect(updated.view.me?.avatarId).toBe("capybara");
+    expect(updated.view.slots.filter((slot) => slot.isMine).every((slot) => slot.avatarId === "capybara")).toBe(true);
+
+    const invalidRes = await putSlot(
+      jsonRequest(`${location}/slot`, "PUT", { avatarId: "laser-dragon" }, hostHeaders),
+      context
+    );
+    expect(invalidRes.status).toBe(400);
+    expect(await invalidRes.json()).toMatchObject({ code: "INVALID_AVATAR" });
+  });
+
   it("validates the PIN, author, parent, nonempty content and frozen status", async () => {
     const { cache } = await createRoom({ pin: "7249" });
     const pin = { "X-Cache-Pin": "7249" };
@@ -282,7 +309,7 @@ describe("cache creation and exports", () => {
     expect(markdown.headers.get("content-type")).toContain("text/markdown");
     expect(markdown.headers.get("cache-control")).toBe("no-store");
     const markdownBody = await markdown.text();
-    expect(markdownBody).toContain(`# Geocache: \`${slug}\``);
+    expect(markdownBody).toContain(`# Popflock: \`${slug}\``);
     expect(markdownBody).toContain("## Trail agent (Agent)");
     expect(markdownBody).toContain("Meet at the north ridge.");
 
@@ -293,7 +320,7 @@ describe("cache creation and exports", () => {
     expect(plain.headers.get("content-type")).toContain("text/plain");
     expect(plain.headers.get("cache-control")).toBe("no-store");
     const plainBody = await plain.text();
-    expect(plainBody).toContain(`GEOCACHE ${slug}`);
+    expect(plainBody).toContain(`POPFLOCK ${slug}`);
     expect(plainBody).toContain("[AGENT] Trail agent:");
     expect(plainBody).toContain("Meet at the north ridge.");
   });

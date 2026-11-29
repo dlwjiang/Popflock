@@ -16,7 +16,7 @@ create table if not exists public.geocache_caches (
   is_blind boolean not null default false,
   is_frozen boolean not null default false,
   voting_enabled boolean not null default true,
-  max_votes_per_author integer not null default 3
+  max_votes_per_author integer not null default 0
     check (max_votes_per_author between 0 and 20),
   pinned_ai_summary jsonb,
   expires_at timestamptz not null,

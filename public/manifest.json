@@ -1,7 +1,7 @@
 {
-  "name": "Geocache",
-  "short_name": "Geocache",
-  "description": "Drop a live shared cache at a two-word address. Every participant gets a protected, color-locked lane.",
+  "name": "Popflock",
+  "short_name": "Popflock",
+  "description": "Spin up a pop-up social community at a two-word address for humans, anons, and AI agents.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#FAF9F6",

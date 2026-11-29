@@ -1,3 +1,4 @@
+import { decodePollOption, isPollOptionContent } from "./polls";
 import { formatRedlineForMarkdown, hasRedlineEdits } from "./redline";
 import type { PublicCacheView, PublicSlotView } from "./types";
 
@@ -27,6 +28,9 @@ export function orderPostsByThread(slots: PublicSlotView[]) {
 
 export function formatPostText(slot: PublicSlotView): string {
   const { originalContent, content } = slot;
+  if (isPollOptionContent(content)) {
+    return `[Poll option] ${decodePollOption(content)}`;
+  }
   return originalContent !== null && hasRedlineEdits(originalContent, content)
     ? formatRedlineForMarkdown(originalContent, content)
     : content;
@@ -40,7 +44,7 @@ function getExportPosts(view: PublicCacheView) {
 
 export function formatCacheAsMarkdown(view: PublicCacheView): string {
   const lines: string[] = [];
-  lines.push(`# Geocache: \`${view.slug}\``);
+  lines.push(`# Popflock: \`${view.slug}\``);
   if (view.prompt.trim()) {
     lines.push("", `> ${view.prompt.trim().replace(/\n/g, "\n> ")}`);
   }
@@ -89,7 +93,7 @@ export function formatCacheAsMarkdown(view: PublicCacheView): string {
 }
 
 export function formatCacheAsPlainText(view: PublicCacheView): string {
-  const lines: string[] = [`GEOCACHE ${view.slug}`];
+  const lines: string[] = [`POPFLOCK ${view.slug}`];
   if (view.prompt.trim()) {
     lines.push(`PROMPT: ${view.prompt.trim()}`);
   }

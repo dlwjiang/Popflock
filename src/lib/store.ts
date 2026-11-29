@@ -3,8 +3,15 @@ import { promises as fs } from "fs";
 import path from "path";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { isAiConfigured } from "./ai";
+import { sanitizeAvatarId } from "./avatars";
 import { pickNextColorId } from "./colors";
 import { generateToken, hashPin, hashSecret, safeHashEqual } from "./crypto";
+import {
+  encodePollOption,
+  isPollOptionContent,
+  MIN_POLL_OPTIONS,
+  sanitizePollOptions,
+} from "./polls";
 import type {
   AuthorColorId,
   CacheRecord,
@@ -42,9 +49,11 @@ export interface AuthContext {
 export interface CreateCacheInput {
   slug?: string;
   prompt?: string;
+  pollOptions?: string[];
   pin?: string;
   ttlHours?: number;
   displayName?: string;
+  avatarId?: string;
   isAgent?: boolean;
   isBlind?: boolean;
   votingEnabled?: boolean;
@@ -60,6 +69,7 @@ export interface CreateCacheResult {
 
 export interface JoinCacheInput {
   displayName?: string;
+  avatarId?: string | null;
   isAgent?: boolean;
 }
 
@@ -71,6 +81,7 @@ export interface JoinCacheResult {
 
 export interface UpdateSlotInput {
   displayName?: string;
+  avatarId?: string | null;
   content?: string;
   isAgent?: boolean;
   append?: boolean;
@@ -87,6 +98,7 @@ export interface UpdateSlotResult {
 export interface CreatePostInput extends JoinCacheInput {
   content: string;
   parentId?: string | null;
+  pollOptions?: string[];
 }
 
 export interface CreatePostResult extends UpdateSlotResult {
@@ -144,6 +156,13 @@ interface CacheBackend {
     displayName: string,
     updatedAt: string
   ): Promise<void>;
+  updateAuthorAvatar(
+    slug: string,
+    authorTokenHash: string,
+    colorId: AuthorColorId,
+    avatarId: string | null,
+    updatedAt: string
+  ): Promise<void>;
   updateCacheRow(
     slug: string,
     patch: Partial<
@@ -188,7 +207,7 @@ function clampTtlHours(hours: number | undefined): number {
 }
 
 function clampMaxVotes(votes: number | undefined): number {
-  if (typeof votes !== "number" || !Number.isFinite(votes)) return 3;
+  if (typeof votes !== "number" || !Number.isFinite(votes)) return 0;
   return Math.max(0, Math.min(20, Math.round(votes)));
 }
 
@@ -272,6 +291,7 @@ class LocalFileCacheBackend implements CacheBackend {
       cache,
       slots: (data.slots[slug] ?? []).map((slot) => ({
         ...slot,
+        avatarId: sanitizeAvatarId(slot.avatarId),
         originalContent: slot.originalContent ?? null,
         parentId: slot.parentId ?? null,
         editedAt: slot.editedAt ?? null,
@@ -306,7 +326,15 @@ class LocalFileCacheBackend implements CacheBackend {
     await mutateLocalStore((data) => {
       const list = data.slots[slot.cacheSlug] ?? [];
       const author = list.find((entry) => entry.authorTokenHash === slot.authorTokenHash);
-      list.push(author ? { ...slot, displayName: author.displayName } : slot);
+      list.push(
+        author
+          ? {
+              ...slot,
+              displayName: author.displayName,
+              avatarId: author.avatarId ?? slot.avatarId ?? null,
+            }
+          : slot
+      );
       data.slots[slot.cacheSlug] = list;
       if (data.caches[slot.cacheSlug]) {
         data.caches[slot.cacheSlug].updatedAt = slot.updatedAt;
@@ -352,6 +380,22 @@ class LocalFileCacheBackend implements CacheBackend {
       for (const slot of data.slots[slug] ?? []) {
         if (slot.authorTokenHash === authorTokenHash) {
           Object.assign(slot, { displayName, updatedAt });
+        }
+      }
+    });
+  }
+
+  async updateAuthorAvatar(
+    slug: string,
+    authorTokenHash: string,
+    _colorId: AuthorColorId,
+    avatarId: string | null,
+    updatedAt: string
+  ): Promise<void> {
+    await mutateLocalStore((data) => {
+      for (const slot of data.slots[slug] ?? []) {
+        if (slot.authorTokenHash === authorTokenHash) {
+          Object.assign(slot, { avatarId, updatedAt });
         }
       }
     });
@@ -428,7 +472,7 @@ interface DbSlotRow {
   cache_slug: string;
   author_token_hash: string;
   display_name: string;
-  color_id: AuthorColorId;
+  color_id: string;
   content: string;
   original_content: string | null;
   parent_id: string | null;
@@ -438,6 +482,24 @@ interface DbSlotRow {
   is_hidden: boolean;
   created_at: string;
   updated_at: string;
+}
+
+function encodeDbColorAvatar(colorId: AuthorColorId, avatarId?: string | null): string {
+  const cleanAvatar = sanitizeAvatarId(avatarId);
+  return cleanAvatar ? `${colorId}|${cleanAvatar}` : colorId;
+}
+
+function decodeDbColorAvatar(raw: string): { colorId: AuthorColorId; avatarId: string | null } {
+  const sep = raw.indexOf("|");
+  if (sep === -1) {
+    return { colorId: raw as AuthorColorId, avatarId: null };
+  }
+  const rawColor = raw.slice(0, sep);
+  const rawAvatar = raw.slice(sep + 1);
+  return {
+    colorId: (rawColor || "terracotta") as AuthorColorId,
+    avatarId: sanitizeAvatarId(rawAvatar),
+  };
 }
 
 interface DbVoteRow {
@@ -465,12 +527,14 @@ function mapDbCache(row: DbCacheRow): CacheRecord {
 }
 
 function mapDbSlot(row: DbSlotRow): SlotRecord {
+  const { colorId, avatarId } = decodeDbColorAvatar(row.color_id);
   return {
     id: row.id,
     cacheSlug: row.cache_slug,
     authorTokenHash: row.author_token_hash,
     displayName: row.display_name,
-    colorId: row.color_id,
+    colorId,
+    avatarId,
     content: row.content,
     originalContent: row.original_content ?? null,
     parentId: row.parent_id ?? null,
@@ -489,7 +553,7 @@ function toDbSlot(slot: SlotRecord): DbSlotRow {
     cache_slug: slot.cacheSlug,
     author_token_hash: slot.authorTokenHash,
     display_name: slot.displayName,
-    color_id: slot.colorId,
+    color_id: encodeDbColorAvatar(slot.colorId, slot.avatarId),
     content: slot.content,
     original_content: slot.originalContent,
     parent_id: slot.parentId,
@@ -703,6 +767,27 @@ class SupabaseCacheBackend implements CacheBackend {
     }
   }
 
+  async updateAuthorAvatar(
+    slug: string,
+    authorTokenHash: string,
+    colorId: AuthorColorId,
+    avatarId: string | null,
+    updatedAt: string
+  ): Promise<void> {
+    const { error } = await this.db
+      .from("geocache_slots")
+      .update({
+        color_id: encodeDbColorAvatar(colorId, avatarId),
+        updated_at: updatedAt,
+      })
+      .eq("cache_slug", slug)
+      .eq("author_token_hash", authorTokenHash);
+
+    if (error) {
+      throw new ApiError(500, "DB_ERROR", `Failed to update avatar: ${error.message}`);
+    }
+  }
+
   async updateCacheRow(
     slug: string,
     patch: Partial<
@@ -883,10 +968,13 @@ function buildPublicView(
     const isMine = Boolean(authorHash && safeHashEqual(authorHash, slot.authorTokenHash));
     const shouldMask = bundle.cache.isBlind && !isMine;
 
+    const anchor = authorAnchors.get(slot.authorTokenHash);
     slots.push({
       id: slot.id,
-      displayName: authorAnchors.get(slot.authorTokenHash)?.displayName ?? slot.displayName,
+      authorId: anchor?.id ?? slot.id,
+      displayName: anchor?.displayName ?? slot.displayName,
       colorId: slot.colorId,
+      avatarId: anchor?.avatarId ?? slot.avatarId ?? null,
       content: shouldMask ? "" : slot.content,
       originalContent: shouldMask ? null : slot.originalContent,
       parentId: slot.parentId,
@@ -921,6 +1009,7 @@ function buildPublicView(
       slotId: mySlot.id,
       displayName: mySlot.displayName,
       colorId: mySlot.colorId,
+      avatarId: mySlot.avatarId ?? null,
       isHost: mySlot.isHost,
       isAgent: mySlot.isAgent,
     },
@@ -998,14 +1087,21 @@ export async function createCache(input: CreateCacheInput): Promise<CreateCacheR
     updatedAt: nowIso,
   };
 
+  const pollOptions = Array.isArray(input.pollOptions)
+    ? sanitizePollOptions(input.pollOptions)
+    : [];
+  const hasInitialPoll = pollOptions.length >= MIN_POLL_OPTIONS;
+  const pollQuestion = cache.prompt || "Quick poll — pick one:";
+
   const initialSlot: SlotRecord = {
     id: randomUUID(),
     cacheSlug: chosenSlug,
     authorTokenHash: hashSecret(authorToken),
     displayName: sanitizeName(input.displayName, generateDefaultAuthorName()),
     colorId: pickNextColorId([]),
-    content: "",
-    originalContent: null,
+    avatarId: sanitizeAvatarId(input.avatarId),
+    content: hasInitialPoll ? pollQuestion : "",
+    originalContent: hasInitialPoll ? pollQuestion : null,
     parentId: null,
     editedAt: null,
     isHost: true,
@@ -1017,8 +1113,30 @@ export async function createCache(input: CreateCacheInput): Promise<CreateCacheR
 
   await backend.insertCache(cache, initialSlot);
 
+  const initialSlots: SlotRecord[] = [initialSlot];
+  if (hasInitialPoll) {
+    let cursorIso = nowIso;
+    for (const label of pollOptions) {
+      cursorIso = nextSlotTimestamp(cursorIso);
+      const optionContent = encodePollOption(label);
+      const optionSlot: SlotRecord = {
+        ...initialSlot,
+        id: randomUUID(),
+        content: optionContent,
+        originalContent: optionContent,
+        parentId: initialSlot.id,
+        editedAt: null,
+        createdAt: cursorIso,
+        updatedAt: cursorIso,
+      };
+      await backend.insertSlot(optionSlot);
+      initialSlots.push(optionSlot);
+    }
+    cache.updatedAt = cursorIso;
+  }
+
   const view = buildPublicView(
-    { cache, slots: [initialSlot], votes: [] },
+    { cache, slots: initialSlots, votes: [] },
     backend.mode,
     true,
     initialSlot
@@ -1129,6 +1247,25 @@ async function renameAuthor(
   }
 }
 
+async function changeAuthorAvatar(
+  backend: CacheBackend,
+  slug: string,
+  mySlots: SlotRecord[],
+  avatarId: string | null,
+  updatedAt: string
+): Promise<void> {
+  await backend.updateAuthorAvatar(
+    slug,
+    mySlots[0].authorTokenHash,
+    mySlots[0].colorId,
+    avatarId,
+    updatedAt
+  );
+  for (const slot of mySlots) {
+    Object.assign(slot, { avatarId, updatedAt });
+  }
+}
+
 function makeSlot(
   bundle: RawCacheBundle,
   authorToken: string,
@@ -1143,6 +1280,7 @@ function makeSlot(
     authorTokenHash: hashSecret(authorToken),
     displayName: sanitizeName(input.displayName, generateDefaultAuthorName()),
     colorId: pickNextColorId(bundle.slots.map((slot) => slot.colorId)),
+    avatarId: sanitizeAvatarId(input.avatarId),
     content,
     originalContent: content.trim() ? content : null,
     parentId: null,
@@ -1186,6 +1324,40 @@ export async function createPost(
       }
     }
 
+    const pollOptions =
+      !parentId && Array.isArray(input.pollOptions)
+        ? sanitizePollOptions(input.pollOptions)
+        : [];
+    const hasPoll = pollOptions.length >= MIN_POLL_OPTIONS;
+
+    const appendPollOptions = async (
+      ownerTemplate: SlotRecord,
+      rootPostId: string,
+      startIso: string
+    ) => {
+      if (!hasPoll) return startIso;
+      let cursorIso = startIso;
+      for (const label of pollOptions) {
+        cursorIso = nextSlotTimestamp(cursorIso);
+        const optionContent = encodePollOption(label);
+        const optionSlot: SlotRecord = {
+          ...ownerTemplate,
+          id: randomUUID(),
+          content: optionContent,
+          originalContent: optionContent,
+          parentId: rootPostId,
+          editedAt: null,
+          isHidden: false,
+          createdAt: cursorIso,
+          updatedAt: cursorIso,
+        };
+        await backend.insertSlot(optionSlot);
+        bundle.slots.push(optionSlot);
+        mySlots.push(optionSlot);
+      }
+      return cursorIso;
+    };
+
     const created = !mySlot || !isEmptyAnchor(mySlot);
     // The identity and vote anchor must come first even when posts share a clock tick.
     const nowIso = mySlot && created
@@ -1196,6 +1368,7 @@ export async function createPost(
     if (mySlot && authorToken) {
       const displayName = sanitizeName(input.displayName, "");
       let postId: string;
+      let ownerSlot: SlotRecord = mySlot;
       if (created) {
         const post: SlotRecord = {
           ...mySlot,
@@ -1210,6 +1383,7 @@ export async function createPost(
         bundle.slots.push(post);
         mySlots.push(post);
         postId = post.id;
+        ownerSlot = post;
       } else {
         const patch = { ...published, createdAt: nowIso, updatedAt: nowIso };
         // A concurrent publish can claim the anchor. Retry as a new post in that case.
@@ -1218,13 +1392,15 @@ export async function createPost(
         postId = mySlot.id;
       }
 
+      const finalIso = await appendPollOptions(ownerSlot, postId, nowIso);
+
       if (displayName) {
-        await renameAuthor(backend, bundle.cache.slug, mySlots, displayName, nowIso);
+        await renameAuthor(backend, bundle.cache.slug, mySlots, displayName, finalIso);
       }
-      if (!created || displayName) {
-        await backend.updateCacheRow(bundle.cache.slug, { updatedAt: nowIso });
+      if (!created || displayName || hasPoll) {
+        await backend.updateCacheRow(bundle.cache.slug, { updatedAt: finalIso });
       }
-      bundle.cache.updatedAt = nowIso;
+      bundle.cache.updatedAt = finalIso;
 
       return {
         authorToken,
@@ -1240,7 +1416,8 @@ export async function createPost(
     post.parentId = parentId;
     await backend.insertSlot(post);
     bundle.slots.push(post);
-    bundle.cache.updatedAt = nowIso;
+    const finalIso = await appendPollOptions(post, post.id, nowIso);
+    bundle.cache.updatedAt = finalIso;
 
     return {
       authorToken: newToken,
@@ -1301,6 +1478,16 @@ export async function updateSlot(
       if (input.displayName !== undefined) {
         const displayName = sanitizeName(input.displayName, mySlot.displayName);
         await renameAuthor(backend, bundle.cache.slug, mySlots, displayName, nowIso);
+      }
+      if (input.avatarId !== undefined) {
+        const nextAvatarId =
+          input.avatarId === null || input.avatarId === ""
+            ? null
+            : sanitizeAvatarId(input.avatarId);
+        if (input.avatarId !== null && input.avatarId !== "" && !nextAvatarId) {
+          throw new ApiError(400, "INVALID_AVATAR", "Unknown avatar selection.");
+        }
+        await changeAuthorAvatar(backend, bundle.cache.slug, mySlots, nextAvatarId, nowIso);
       }
       await backend.updateCacheRow(bundle.cache.slug, { updatedAt: nowIso });
       bundle.cache.updatedAt = nowIso;
@@ -1376,6 +1563,36 @@ export async function toggleVote(
     await backend.removeVote(bundle.cache.slug, mySlot.id, targetSlotId);
     bundle.votes.splice(existingIdx, 1);
   } else {
+    // Single-choice Twitter poll behavior: voting for a poll option automatically
+    // replaces any previous vote on another option in the same poll.
+    if (target.parentId && isPollOptionContent(target.content)) {
+      const siblingOptionIds = new Set(
+        bundle.slots
+          .filter(
+            (slot) =>
+              slot.id !== target.id &&
+              slot.parentId === target.parentId &&
+              !slot.isHidden &&
+              isPollOptionContent(slot.content)
+          )
+          .map((slot) => slot.id)
+      );
+      for (let i = bundle.votes.length - 1; i >= 0; i--) {
+        const existingVote = bundle.votes[i];
+        if (
+          existingVote.voterSlotId === mySlot.id &&
+          siblingOptionIds.has(existingVote.targetSlotId)
+        ) {
+          await backend.removeVote(
+            bundle.cache.slug,
+            mySlot.id,
+            existingVote.targetSlotId
+          );
+          bundle.votes.splice(i, 1);
+        }
+      }
+    }
+
     const activeVotableSlotIds = new Set(
       bundle.slots.filter((slot) => !slot.isHidden && isPublished(slot)).map((slot) => slot.id)
     );

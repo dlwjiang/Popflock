@@ -49,6 +49,35 @@ body {
     Consolas, monospace;
 }
 
+.mention-chip {
+  color: var(--mention-fg);
+  background-color: var(--mention-bg);
+  border-radius: 0.35rem;
+  padding: 0.04em 0.3em;
+  font-weight: 600;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+[data-theme="dark"] .mention-chip {
+  color: var(--mention-dark-fg);
+  background-color: var(--mention-dark-bg);
+}
+
+/* Linotype baseline-rise text morph spans (active only while text is streaming in) */
+.tm-clip {
+  display: inline-block;
+  overflow: hidden;
+  vertical-align: bottom;
+  line-height: 1.32;
+}
+
+.tm-rise {
+  display: inline-block;
+  color: inherit;
+  will-change: transform, opacity;
+}
+
 .safe-pb {
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
@@ -65,6 +94,86 @@ body {
 .landing-dot-grid {
   background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
   background-size: 24px 24px;
+}
+
+/* Tactile field-notebook surface for the two-word room outer margins */
+.room-field-canvas {
+  position: relative;
+  background-color: var(--bg-canvas);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--border-strong) 72%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 22px 22px;
+}
+
+.room-field-canvas::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.032;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+  background-repeat: repeat;
+}
+
+[data-theme="dark"] .room-field-canvas::before {
+  opacity: 0.04;
+}
+
+/* Subtle diagonal draft-paper hatch for selected Twitter poll bars */
+.poll-bar-hatched {
+  background-color: color-mix(in srgb, var(--room-accent, #0284c7) 14%, transparent);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent 0px,
+    transparent 5px,
+    color-mix(in srgb, var(--room-accent, #0284c7) 16%, transparent) 5px,
+    color-mix(in srgb, var(--room-accent, #0284c7) 16%, transparent) 6.5px
+  );
+}
+
+[data-theme="dark"] .poll-bar-hatched {
+  background-color: color-mix(in srgb, var(--room-accent, #38bdf8) 20%, transparent);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent 0px,
+    transparent 5px,
+    color-mix(in srgb, var(--room-accent, #38bdf8) 22%, transparent) 5px,
+    color-mix(in srgb, var(--room-accent, #38bdf8) 22%, transparent) 6.5px
+  );
+}
+
+/* Cartographic crosshair registration mark (+) for column border intersections */
+.carto-tick {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  pointer-events: none;
+  z-index: 25;
+}
+
+.carto-tick::before,
+.carto-tick::after {
+  content: "";
+  position: absolute;
+  background-color: var(--border-strong);
+  border-radius: 1px;
+}
+
+.carto-tick::before {
+  top: 4px;
+  left: 0;
+  width: 9px;
+  height: 1px;
+}
+
+.carto-tick::after {
+  left: 4px;
+  top: 0;
+  width: 1px;
+  height: 9px;
 }
 
 @keyframes subtlePulse {
@@ -250,6 +359,96 @@ body {
   animation: shimmerSlide 1.4s ease-in-out infinite;
 }
 
+@keyframes spriteHop {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  35% {
+    transform: translateY(-7px) scale(1.06);
+  }
+  65% {
+    transform: translateY(-2px) scale(1.02);
+  }
+}
+
+@keyframes spriteFloat {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes bubblePop {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.92);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(-1px) scale(1.015);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-sprite-hop {
+  animation: spriteHop 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-sprite-float {
+  animation: spriteFloat 3.4s ease-in-out infinite;
+}
+
+.animate-bubble-pop {
+  animation: bubblePop 0.34s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes participantLiveRing {
+  0%,
+  100% {
+    transform: scale(0.96);
+    opacity: 0.25;
+  }
+  45% {
+    transform: scale(1.22);
+    opacity: 0.72;
+  }
+  75% {
+    transform: scale(1.3);
+    opacity: 0;
+  }
+}
+
+@keyframes liveBeaconFlash {
+  0%,
+  100% {
+    opacity: 0.4;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+}
+
+.animate-participant-live {
+  animation: participantLiveRing 2.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.animate-participant-live-fast {
+  animation: participantLiveRing 1.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.animate-live-beacon {
+  animation: liveBeaconFlash 2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-subtle-pulse,
   .animate-packet-flow,
@@ -261,7 +460,13 @@ body {
   .animate-panel-enter,
   .animate-toast-enter,
   .animate-post-pop,
-  .animate-shimmer {
+  .animate-shimmer,
+  .animate-sprite-hop,
+  .animate-sprite-float,
+  .animate-bubble-pop,
+  .animate-participant-live,
+  .animate-participant-live-fast,
+  .animate-live-beacon {
     animation: none !important;
   }
 }

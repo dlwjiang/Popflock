@@ -1,8 +1,13 @@
 "use client";
 
 import React from "react";
+import { renderTextWithMentions } from "@/components/MentionText";
+import type { MentionTarget } from "@/lib/mentions";
 
-function renderInline(text: string): React.ReactNode[] {
+function renderInline(
+  text: string,
+  mentions?: readonly MentionTarget[]
+): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
   // Matches: `code`, **bold**, *italic*, [label](https://...), or raw https:// URL
   const tokenRegex =
@@ -14,29 +19,34 @@ function renderInline(text: string): React.ReactNode[] {
 
   while ((match = tokenRegex.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
+      nodes.push(
+        <React.Fragment key={key++}>
+          {renderTextWithMentions(text.slice(lastIndex, match.index), mentions, `t${key}`)}
+        </React.Fragment>
+      );
     }
 
     const token = match[0];
     if (token.startsWith("`") && token.endsWith("`")) {
+      const inner = token.slice(1, -1);
       nodes.push(
         <code
           key={key++}
           className="font-mono-code rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[0.85em] text-[var(--ink-primary)]"
         >
-          {token.slice(1, -1)}
+          {renderTextWithMentions(inner, mentions, `c${key}`)}
         </code>
       );
     } else if (token.startsWith("**") && token.endsWith("**")) {
       nodes.push(
         <strong key={key++} className="font-semibold text-[var(--ink-primary)]">
-          {token.slice(2, -2)}
+          {renderTextWithMentions(token.slice(2, -2), mentions, `b${key}`)}
         </strong>
       );
     } else if (token.startsWith("*") && token.endsWith("*")) {
       nodes.push(
         <em key={key++} className="italic">
-          {token.slice(1, -1)}
+          {renderTextWithMentions(token.slice(1, -1), mentions, `i${key}`)}
         </em>
       );
     } else if (token.startsWith("[")) {
@@ -50,7 +60,7 @@ function renderInline(text: string): React.ReactNode[] {
             rel="noopener noreferrer"
             className="underline decoration-[var(--border-strong)] underline-offset-2 hover:decoration-[var(--ink-primary)]"
           >
-            {linkMatch[1]}
+            {renderTextWithMentions(linkMatch[1], mentions, `l${key}`)}
           </a>
         );
       } else {
@@ -76,7 +86,11 @@ function renderInline(text: string): React.ReactNode[] {
   }
 
   if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
+    nodes.push(
+      <React.Fragment key={key++}>
+        {renderTextWithMentions(text.slice(lastIndex), mentions, `e${key}`)}
+      </React.Fragment>
+    );
   }
 
   return nodes;
@@ -104,9 +118,11 @@ function isBlockStart(line: string): boolean {
 export function SimpleMarkdown({
   content,
   className = "",
+  mentions,
 }: {
   content: string;
   className?: string;
+  mentions?: readonly MentionTarget[];
 }) {
   const lines = content.replace(/\r\n/g, "\n").split("\n");
   const blocks: React.ReactNode[] = [];
@@ -156,7 +172,7 @@ export function SimpleMarkdown({
             : "mt-2.5 mb-1 text-xs font-semibold uppercase tracking-wide text-[var(--ink-secondary)]";
       blocks.push(
         <div key={key++} className={cls}>
-          {renderInline(text)}
+          {renderInline(text, mentions)}
         </div>
       );
       i++;
@@ -177,7 +193,7 @@ export function SimpleMarkdown({
         >
           {quoteLines.map((ql, idx) => (
             <p key={idx} className="leading-relaxed">
-              {renderInline(ql)}
+              {renderInline(ql, mentions)}
             </p>
           ))}
         </blockquote>
@@ -215,14 +231,14 @@ export function SimpleMarkdown({
                 {checked ? "✓" : ""}
               </span>
               <span className={checked ? "line-through opacity-70" : ""}>
-                {renderInline(checkMatch[2])}
+                {renderInline(checkMatch[2], mentions)}
               </span>
             </li>
           );
         } else {
           items.push(
             <li key={i} className="ml-4 list-disc leading-relaxed">
-              {renderInline(rawItem)}
+              {renderInline(rawItem, mentions)}
             </li>
           );
         }
@@ -269,7 +285,7 @@ export function SimpleMarkdown({
         {paraLines.map((pl, idx) => (
           <React.Fragment key={idx}>
             {idx > 0 && <br />}
-            {renderInline(pl)}
+            {renderInline(pl, mentions)}
           </React.Fragment>
         ))}
       </p>

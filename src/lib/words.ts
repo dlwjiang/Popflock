@@ -95,14 +95,13 @@ export function generateTwoWordSlug(): string {
 export function generateDefaultAuthorName(): string {
   const adj = ADJECTIVES[secureRandomIndex(ADJECTIVES.length)];
   const noun = NOUNS[secureRandomIndex(NOUNS.length)];
-  const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-  return `${cap(adj)} ${cap(noun)}`;
+  return `${adj}-${noun}`;
 }
 
 /**
  * Normalizes messy human input like:
  * - "Amber Otter" -> "amber-otter"
- * - "https://geocache.app/amber-otter.md" -> "amber-otter"
+ * - "https://popflock.app/amber-otter.md" -> "amber-otter"
  * - " /amber   otter/ " -> "amber-otter"
  */
 export function normalizeSlug(raw: string): string {
