@@ -70,7 +70,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 
 /**
  * Convenience alias for PUT /api/caches/[slug]/slot so CLI/agents can directly
- * PUT /api/caches/amber-otter with { name, content, isAgent, append }.
+ * PUT /api/caches/amber-otter with { name, content, isAgent, append, postId }.
  */
 export async function PUT(req: Request, { params }: RouteParams) {
   try {
@@ -83,6 +83,7 @@ export async function PUT(req: Request, { params }: RouteParams) {
       content: body.content,
       isAgent: body.isAgent,
       append: body.append,
+      postId: body.postId,
     });
 
     await emitCacheSync(result.view.slug);

@@ -1,9 +1,10 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createCache,
+  createPost,
   getCacheView,
   joinCache,
   toggleVote,
@@ -130,6 +131,164 @@ describe("cache creation and author barriers", () => {
   });
 });
 
+describe("publishing posts and replies", () => {
+  it("publishes the first post in place and keeps the author's identity across posts and replies", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const host = await createCache({ slug, displayName: "Host", isAgent: true });
+    const { mySlotId, me } = host.view;
+    const auth = { authorToken: host.authorToken };
+    vi.setSystemTime(new Date("2026-01-01T00:01:00Z"));
+
+    const first = await createPost(slug, auth, { content: "First\r\npost" });
+    expect(first).toMatchObject({ slotId: mySlotId, postId: mySlotId, created: false });
+    expect(first.view.slots[0]).toMatchObject({
+      content: "First\npost", originalContent: "First\npost", editedAt: null, parentId: null,
+      isPublished: true, createdAt: new Date().toISOString(),
+    });
+
+    const second = await createPost(slug, auth, { content: "Second post", displayName: " New  name " });
+    expect(second).toMatchObject({ slotId: mySlotId, created: true });
+    expect(second.postId).not.toBe(mySlotId);
+    const reply = await createPost(slug, auth, { content: "Reply", parentId: second.postId });
+    const view = await readView(auth);
+    expect(view).toMatchObject({
+      participantCount: 1,
+      mySlotId,
+      me: { ...me, displayName: "New name" },
+    });
+    expect(view.slots).toHaveLength(3);
+    for (const slot of view.slots) {
+      expect(slot).toMatchObject({
+        displayName: "New name", colorId: me?.colorId, isMine: true, isHost: true, isAgent: true,
+      });
+    }
+    expect(view.slots.find(({ id }) => id === reply.postId)?.parentId).toBe(second.postId);
+
+    const renamed = await updateSlot(slug, auth, { postId: reply.postId, displayName: "Scout" });
+    expect(renamed.view.me?.displayName).toBe("Scout");
+    expect(renamed.view.slots.map(({ displayName, colorId }) => ({ displayName, colorId })))
+      .toEqual(Array(3).fill({ displayName: "Scout", colorId: me?.colorId }));
+  });
+
+  it("keeps a post's baseline through edits, clearing and restoring the original", async () => {
+    const host = await createCache({ slug });
+    const auth = { authorToken: host.authorToken };
+    const root = await createPost(slug, auth, { content: "Root" });
+    const post = await createPost(slug, auth, { content: "Original" });
+
+    for (const content of ["Changed", "", "Original"]) {
+      const updated = await updateSlot(slug, auth, { postId: post.postId, content });
+      expect(updated.view.slots.find(({ id }) => id === post.postId)).toMatchObject({
+        content,
+        originalContent: "Original",
+        isPublished: true,
+        editedAt: content === "Original" ? null : expect.any(String),
+      });
+      expect(updated.view.slots.find(({ id }) => id === root.postId)?.content).toBe("Root");
+    }
+
+    const outsider = await createPost(slug, {}, { content: "Another author" });
+    await expect(updateSlot(slug, { authorToken: outsider.authorToken }, {
+      postId: post.postId, displayName: "Impostor", content: "Overwrite",
+    })).rejects.toMatchObject({ status: 403, code: "FORBIDDEN_POST" });
+    await expect(updateSlot(slug, {}, { postId: post.postId, content: "Overwrite" }))
+      .rejects.toMatchObject({ status: 403, code: "FORBIDDEN_POST" });
+  });
+
+  it("loads legacy posts and captures their original text on the first edit", async () => {
+    const host = await createCache({ slug });
+    const file = join(directory, "store.json");
+    const data = JSON.parse(await readFile(file, "utf8"));
+    const row = data.slots[slug][0];
+    row.content = "Legacy text";
+    delete row.originalContent;
+    delete row.parentId;
+    delete row.editedAt;
+    await writeFile(file, JSON.stringify(data));
+
+    expect((await readView()).slots[0]).toMatchObject({
+      originalContent: null, parentId: null, editedAt: null, isPublished: true,
+    });
+    const edited = await updateSlot(slug, { authorToken: host.authorToken }, { content: "New text" });
+    expect(edited.view.slots[0]).toMatchObject({
+      originalContent: "Legacy text", editedAt: expect.any(String), content: "New text",
+    });
+  });
+
+  it("rejects replies to missing, unpublished and hidden posts", async () => {
+    const host = await createCache({ slug });
+    const auth = { authorToken: host.authorToken };
+    const missing = { status: 404, code: "PARENT_NOT_FOUND" };
+    for (const parentId of ["missing", host.view.mySlotId]) {
+      await expect(createPost(slug, auth, { content: "Reply", parentId })).rejects.toMatchObject(missing);
+    }
+    const post = await createPost(slug, auth, { content: "Published" });
+    await updateHostSettings(slug, { hostToken: host.hostToken }, { hideSlotId: post.postId });
+    await expect(createPost(slug, auth, { content: "Reply", parentId: post.postId }))
+      .rejects.toMatchObject(missing);
+    await updateHostSettings(slug, { hostToken: host.hostToken }, { unhideSlotId: post.postId });
+    const reply = await createPost(slug, {}, { content: "Reply", parentId: post.postId });
+    expect(reply.view.slots.find(({ id }) => id === reply.postId)).toMatchObject({
+      parentId: post.postId, originalContent: "Reply", isPublished: true,
+    });
+  });
+
+  it("masks redline history and permits replies only to the author's own posts in Blind Mode", async () => {
+    const host = await createCache({ slug, isBlind: true });
+    const auth = { authorToken: host.authorToken };
+    const root = await createPost(slug, auth, { content: "Original root" });
+    const reply = await createPost(slug, auth, { content: "Original reply", parentId: root.postId });
+    await updateSlot(slug, auth, { postId: reply.postId, content: "Changed reply" });
+    const guest = await joinCache(slug, {}, {});
+    const guestAuth = { authorToken: guest.authorToken };
+    const sealed = await readView(guestAuth);
+    expect(sealed.slots.find(({ id }) => id === reply.postId)).toMatchObject({
+      isMasked: true, isPublished: true, content: "", originalContent: null, editedAt: null,
+      parentId: root.postId,
+    });
+    expect(JSON.stringify(sealed)).not.toContain("Original reply");
+    expect(await readView(auth)).toMatchObject({
+      slots: expect.arrayContaining([expect.objectContaining({
+        id: reply.postId, isMasked: false, isMine: true, originalContent: "Original reply",
+        content: "Changed reply", editedAt: expect.any(String),
+      })]),
+    });
+    await expect(createPost(slug, guestAuth, { content: "Blocked reply", parentId: reply.postId }))
+      .rejects.toMatchObject({ status: 409, code: "BLIND_MODE_ACTIVE" });
+    expect((await toggleVote(slug, auth, reply.postId)).myVotesUsed).toBe(1);
+  });
+
+  it("keeps both posts and the earliest vote anchor on concurrent first publishes", async () => {
+    const host = await createCache({ slug });
+    const auth = { authorToken: host.authorToken };
+    const posts = await Promise.all([
+      createPost(slug, auth, { content: "First" }),
+      createPost(slug, auth, { content: "Second" }),
+    ]);
+    expect(new Set(posts.map(({ postId }) => postId)).size).toBe(2);
+    expect(posts.map(({ created }) => created).sort()).toEqual([false, true]);
+    const persisted = await readView(auth);
+    expect(persisted.mySlotId).toBe(host.view.mySlotId);
+    expect(persisted.slots.map(({ originalContent }) => originalContent).sort()).toEqual(["First", "Second"]);
+  });
+
+  it("preserves concurrent agent appends and their original baseline", async () => {
+    const host = await createCache({ slug });
+    const auth = { authorToken: host.authorToken };
+    const post = await createPost(slug, auth, { content: "Original" });
+
+    await Promise.all(["First append", "Second append", "Third append"].map((content) =>
+      updateSlot(slug, auth, { postId: post.postId, content, append: true })
+    ));
+    const [saved] = (await readView(auth)).slots;
+    const [originalLine, ...appended] = saved.content.split("\n");
+    expect(originalLine).toBe("Original");
+    expect(appended.sort()).toEqual(["First append", "Second append", "Third append"]);
+    expect(saved).toMatchObject({ originalContent: "Original", editedAt: expect.any(String) });
+  });
+});
+
 describe("blind mode and voting", () => {
   it("redacts other authors' content server-side until the host reveals it", async () => {
     const host = await createCache({ slug, isBlind: true });
@@ -162,6 +321,10 @@ describe("blind mode and voting", () => {
     const host = await createCache({ slug, isBlind: true });
     const guest = await joinCache(slug, {}, {});
     const auth = { authorToken: host.authorToken };
+    await expect(toggleVote(slug, auth, guest.slotId)).rejects.toMatchObject({
+      status: 404, code: "SLOT_NOT_FOUND",
+    });
+    await createPost(slug, { authorToken: guest.authorToken }, { content: "Sealed post" });
 
     await expect(toggleVote(slug, auth, guest.slotId)).rejects.toMatchObject({
       status: 409, code: "BLIND_MODE_ACTIVE",
@@ -178,12 +341,15 @@ describe("blind mode and voting", () => {
 
   it("enforces independent vote budgets and restores a vote when toggled off", async () => {
     const host = await createCache({ slug, maxVotesPerAuthor: 1 });
-    const first = await joinCache(slug, {}, {});
-    const second = await joinCache(slug, {}, {});
+    const first = await createPost(slug, {}, { content: "First post" });
+    const second = await createPost(slug, {}, { content: "Second post" });
     const auth = { authorToken: host.authorToken };
 
     const voted = await toggleVote(slug, auth, first.slotId);
     expect(voted.myVotesUsed).toBe(1);
+    await createPost(slug, auth, { content: "Host post" });
+    const another = await createPost(slug, auth, { content: "Another host post" });
+    expect(another.view).toMatchObject({ mySlotId: host.view.mySlotId, myVotesUsed: 1 });
     await expect(toggleVote(slug, auth, second.slotId)).rejects.toMatchObject({
       status: 409, code: "VOTE_LIMIT_REACHED",
     });

@@ -24,7 +24,7 @@ create table if not exists public.geocache_caches (
   updated_at timestamptz not null default now()
 );
 
--- 2. Author Slots (each participant's protected, color-locked barrier)
+-- 2. Author Posts / Threads (each participant keeps a fixed color & token across posts/replies)
 create table if not exists public.geocache_slots (
   id uuid primary key default gen_random_uuid(),
   cache_slug text not null
@@ -33,13 +33,25 @@ create table if not exists public.geocache_slots (
   display_name text not null,
   color_id text not null,
   content text not null default '',
+  original_content text,
+  parent_id uuid references public.geocache_slots(id) on delete cascade,
+  edited_at timestamptz,
   is_host boolean not null default false,
   is_agent boolean not null default false,
   is_hidden boolean not null default false,
   created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  unique (cache_slug, author_token_hash)
+  updated_at timestamptz not null default now()
 );
+
+-- Safe idempotent migration for existing databases upgrading from 1-lane-per-author
+alter table public.geocache_slots
+  drop constraint if exists geocache_slots_cache_slug_author_token_hash_key;
+alter table public.geocache_slots
+  add column if not exists original_content text;
+alter table public.geocache_slots
+  add column if not exists parent_id uuid references public.geocache_slots(id) on delete cascade;
+alter table public.geocache_slots
+  add column if not exists edited_at timestamptz;
 
 -- 3. Non-destructive Votes (+1 / dot-voting on other authors' slots)
 create table if not exists public.geocache_votes (
@@ -59,6 +71,12 @@ create index if not exists idx_geocache_caches_expires_at
 
 create index if not exists idx_geocache_slots_cache_slug_updated
   on public.geocache_slots (cache_slug, updated_at desc);
+
+create index if not exists idx_geocache_slots_parent_id
+  on public.geocache_slots (cache_slug, parent_id);
+
+create index if not exists idx_geocache_slots_author_hash
+  on public.geocache_slots (cache_slug, author_token_hash);
 
 create index if not exists idx_geocache_votes_cache_slug
   on public.geocache_votes (cache_slug);

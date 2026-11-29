@@ -6,8 +6,11 @@ import { POST as postCache } from "@/app/api/caches/route";
 import { GET as getCache, PUT as putCache } from "@/app/api/caches/[slug]/route";
 import { POST as postAi } from "@/app/api/caches/[slug]/ai/route";
 import { PATCH as patchHost } from "@/app/api/caches/[slug]/host/route";
+import { POST as postEntry } from "@/app/api/caches/[slug]/posts/route";
+import { PUT as putSlot } from "@/app/api/caches/[slug]/slot/route";
 import { POST as postVote } from "@/app/api/caches/[slug]/vote/route";
-import type { CreateCacheInput, CreateCacheResult, UpdateSlotResult } from "@/lib/store";
+import { subscribeCacheEvents } from "@/lib/events";
+import type { CreateCacheInput, CreateCacheResult, CreatePostResult, UpdateSlotResult } from "@/lib/store";
 import type { PinnedAiSummary, PublicCacheView } from "@/lib/types";
 import { isValidSlug } from "@/lib/words";
 
@@ -49,6 +52,185 @@ async function createRoom(input: CreateCacheInput = {}) {
 async function writeNote(content: string, headers?: HeadersInit) {
   return putCache(jsonRequest(location, "PUT", { name: "Trail agent", content, isAgent: true }, headers), context);
 }
+
+async function publish(body: object, headers?: HeadersInit) {
+  return postEntry(jsonRequest(`${location}/posts`, "POST", body, headers), context);
+}
+
+describe("post and reply routes", () => {
+  it("publishes posts and replies, returns author credentials and emits a sync event", async () => {
+    const { cache } = await createRoom({ displayName: "Host" });
+    const onSync = vi.fn();
+    const unsubscribe = subscribeCacheEvents(slug, onSync);
+    try {
+      const hostHeaders = { "X-Author-Token": cache.authorToken };
+      const first = await publish({ content: "First post" }, hostHeaders);
+      expect(first.status).toBe(201);
+      expect(first.headers.get("x-author-token")).toBe(cache.authorToken);
+      const root: CreatePostResult = await first.json();
+      expect(root).toMatchObject({
+        created: false, postId: cache.view.mySlotId, slotId: cache.view.mySlotId,
+      });
+      expect(onSync).toHaveBeenCalledOnce();
+      expect(onSync).toHaveBeenCalledWith({ slug, type: "sync", updatedAt: expect.any(String) });
+
+      const next = await publish({ content: "Second post" }, hostHeaders);
+      expect(next.status).toBe(201);
+      const second: CreatePostResult = await next.json();
+      expect(second).toMatchObject({ created: true, slotId: root.slotId });
+      expect(second.postId).not.toBe(root.postId);
+
+      const response = await publish({ content: "First reply", parentId: root.postId, displayName: "Scout" });
+      expect(response.status).toBe(201);
+      const reply: CreatePostResult = await response.json();
+      expect(response.headers.get("x-author-token")).toBe(reply.authorToken);
+      expect(reply.authorToken).not.toBe(cache.authorToken);
+      expect(reply.view).toMatchObject({
+        participantCount: 2,
+        me: { slotId: reply.postId, displayName: "Scout" },
+        slots: expect.arrayContaining([expect.objectContaining({
+          id: reply.postId, parentId: root.postId, originalContent: "First reply", isMine: true,
+        })]),
+      });
+
+      const edit = await putSlot(jsonRequest(`${location}/slot`, "PUT", {
+        postId: second.postId, content: "Revised post", displayName: "Trail host",
+      }, hostHeaders), context);
+      expect(edit.status).toBe(200);
+      const edited: UpdateSlotResult = await edit.json();
+      expect(edited.view.slots.filter(({ isMine }) => isMine)).toEqual([
+        expect.objectContaining({ id: root.postId, displayName: "Trail host", colorId: cache.view.me?.colorId }),
+        expect.objectContaining({
+          id: second.postId, content: "Revised post", originalContent: "Second post",
+          editedAt: expect.any(String), displayName: "Trail host", colorId: cache.view.me?.colorId,
+        }),
+      ]);
+
+      const denied = await putCache(jsonRequest(location, "PUT", {
+        postId: reply.postId, content: "Overwrite",
+      }, hostHeaders), context);
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toMatchObject({ code: "FORBIDDEN_POST" });
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("validates the PIN, author, parent, nonempty content and frozen status", async () => {
+    const { cache } = await createRoom({ pin: "7249" });
+    const pin = { "X-Cache-Pin": "7249" };
+    const tests = [
+      { body: { content: "Post" }, status: 401, code: "PIN_REQUIRED" },
+      { body: { content: "Post" }, headers: { ...pin, "X-Author-Token": "invalid" }, status: 403, code: "INVALID_AUTHOR_TOKEN" },
+      { body: { content: " \r\n " }, headers: pin, status: 400, code: "EMPTY_POST" },
+      { body: { content: "Post", parentId: "missing" }, headers: pin, status: 404, code: "PARENT_NOT_FOUND" },
+      { body: { content: "Post", parentId: cache.view.mySlotId }, headers: pin, status: 404, code: "PARENT_NOT_FOUND" },
+    ];
+    for (const { body, headers, status, code } of tests) {
+      const response = await publish(body, headers);
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject({ code });
+    }
+
+    await patchHost(jsonRequest(`${location}/host`, "PATCH", { isFrozen: true }, {
+      "X-Host-Token": cache.hostToken,
+    }), context);
+    const response = await publish({ content: "Post" }, pin);
+    expect(response.status).toBe(423);
+    expect(await response.json()).toMatchObject({ code: "CACHE_FROZEN" });
+  });
+
+  it("hides original and edited text in Blind Mode and blocks cross-author replies", async () => {
+    const { cache } = await createRoom({ isBlind: true });
+    const headers = { "X-Author-Token": cache.authorToken };
+    const root: CreatePostResult = await (await publish({ content: "Sealed origin" }, headers)).json();
+    const reply: CreatePostResult = await (await publish({
+      content: "Sealed reply", parentId: root.postId,
+    }, headers)).json();
+    await putCache(jsonRequest(location, "PUT", {
+      postId: reply.postId, content: "Changed reply",
+    }, headers), context);
+
+    const blocked = await publish({ content: "Cross-author reply", parentId: reply.postId });
+    expect(blocked.status).toBe(409);
+    expect(await blocked.json()).toMatchObject({ code: "BLIND_MODE_ACTIVE" });
+
+    const read = await getCache(new Request(location), context);
+    const view: PublicCacheView = await read.json();
+    expect(view.slots.find(({ id }) => id === reply.postId)).toMatchObject({
+      content: "", originalContent: null, editedAt: null, parentId: root.postId, isPublished: true,
+    });
+    expect(JSON.stringify(view)).not.toMatch(/Sealed reply|Changed reply/);
+  });
+
+  it("groups replies with their thread and preserves deletions in exports and AI Organize", async () => {
+    await createRoom({ displayName: "Unpublished host" });
+    const root: CreatePostResult = await (await publish({ content: "Root post", displayName: "Maya" })).json();
+    await publish({ content: "Other thread", displayName: "Robin" });
+    const child: CreatePostResult = await (await publish({
+      content: "Old reply", parentId: root.postId, displayName: "Scout", isAgent: true,
+    })).json();
+    await publish({ content: "Nested reply", parentId: child.postId, displayName: "Sam" });
+    const edited = await putCache(jsonRequest(location, "PUT", {
+      postId: child.postId, content: "",
+    }, { Authorization: `Bearer ${child.authorToken}` }), context);
+    expect(edited.status).toBe(200);
+    expect(await edited.json()).toMatchObject({
+      view: { slots: expect.arrayContaining([expect.objectContaining({
+        id: child.postId, content: "", originalContent: "Old reply", isPublished: true,
+      })]) },
+    });
+
+    const markdown = await (await getCache(new Request(`${location}?format=md`), context)).text();
+    expect(markdown).toContain("Participants: 5");
+    expect(markdown).toContain("> ### Scout (Agent)\n>\n> ~~Old reply~~");
+    expect(markdown).toMatch(/Root post[\s\S]*~~Old reply~~[\s\S]*Nested reply[\s\S]*Other thread/);
+    expect(markdown).not.toContain("Unpublished host");
+    const plain = await (await getCache(new Request(`${location}?format=txt`), context)).text();
+    expect(plain).toContain("  [AGENT] Scout:\n  ~~Old reply~~");
+    expect(plain).toContain("    Sam:\n    Nested reply");
+    expect(plain).not.toContain("Unpublished host");
+
+    const ai = await postAi(jsonRequest(`${location}/ai`, "POST", { mode: "summary" }), context);
+    expect(ai.status).toBe(200);
+    expect(await ai.json()).toMatchObject({
+      summary: {
+        slotCount: 4,
+        content: expect.stringContaining("\n  - **Scout** `AGENT`: ~~Old reply~~\n    - **Sam**: Nested reply"),
+      },
+    });
+
+    vi.stubEnv("OPENAI_API_KEY", "test-api-key");
+    const fetchAi = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => Response.json({
+      choices: [{ message: { content: "Mock synthesis" } }],
+    }));
+    vi.stubGlobal("fetch", fetchAi);
+    try {
+      const configured = await postAi(jsonRequest(`${location}/ai`, "POST", { mode: "summary" }, {
+        "X-Author-Token": root.authorToken,
+      }), context);
+      expect(configured.status).toBe(200);
+      expect(await configured.json()).toMatchObject({ summary: { slotCount: 4 } });
+      expect(fetchAi).toHaveBeenCalledOnce();
+      const request = JSON.parse(String(fetchAi.mock.calls[0][1]?.body));
+      const payload = JSON.parse(request.messages[1].content.split("\n").at(-2));
+      expect(payload.entries).toEqual([
+        expect.objectContaining({
+          author: "Maya",
+          text: "Root post",
+          replies: [expect.objectContaining({
+            author: "Scout",
+            text: "~~Old reply~~",
+            replies: [expect.objectContaining({ author: "Sam", text: "Nested reply" })],
+          })],
+        }),
+        expect.objectContaining({ author: "Robin", text: "Other thread", replies: [] }),
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
 
 describe("cache creation and exports", () => {
   it("always generates a two-word location server-side and returns tokens in headers", async () => {
@@ -156,6 +338,7 @@ describe("agent updates and voting", () => {
     expect(initial.headers.get("x-author-token")).toBe(created.authorToken);
     expect(created.view.slots.find(({ id }) => id === created.slotId)).toMatchObject({
       isAgent: true, isMine: true, displayName: "Trail agent", content: "First observation",
+      originalContent: "First observation", editedAt: null,
     });
 
     const append = await putCache(jsonRequest(location, "PUT", {
@@ -171,8 +354,11 @@ describe("agent updates and voting", () => {
     const read = await getCache(new Request(location), context);
     const view: PublicCacheView = await read.json();
     expect(view.slots).toHaveLength(2);
-    expect(view.slots.find(({ id }) => id === created.slotId)?.content)
-      .toBe("First observation\nSecond observation");
+    expect(view.slots.find(({ id }) => id === created.slotId)).toMatchObject({
+      content: "First observation\nSecond observation",
+      originalContent: "First observation",
+      editedAt: expect.any(String),
+    });
   });
 
   it("requires an author token and toggles a vote for an authenticated author", async () => {

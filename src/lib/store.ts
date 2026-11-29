@@ -74,6 +74,7 @@ export interface UpdateSlotInput {
   content?: string;
   isAgent?: boolean;
   append?: boolean;
+  postId?: string;
 }
 
 export interface UpdateSlotResult {
@@ -81,6 +82,15 @@ export interface UpdateSlotResult {
   slotId: string;
   created: boolean;
   view: PublicCacheView;
+}
+
+export interface CreatePostInput extends JoinCacheInput {
+  content: string;
+  parentId?: string | null;
+}
+
+export interface CreatePostResult extends UpdateSlotResult {
+  postId: string;
 }
 
 export interface HostPatchInput {
@@ -107,6 +117,16 @@ interface RawCacheBundle {
   votes: VoteRecord[];
 }
 
+type SlotPatch = Partial<
+  Pick<
+    SlotRecord,
+    "content" | "originalContent" | "parentId" | "editedAt" |
+      "isAgent" | "isHidden" | "createdAt" | "updatedAt"
+  >
+>;
+
+type SlotVersion = Pick<SlotRecord, "updatedAt" | "originalContent" | "editedAt">;
+
 interface CacheBackend {
   mode: "supabase" | "local";
   getBundle(slug: string): Promise<RawCacheBundle | null>;
@@ -115,9 +135,15 @@ interface CacheBackend {
   insertSlot(slot: SlotRecord): Promise<void>;
   updateSlotRow(
     slotId: string,
-    patch: Partial<Pick<SlotRecord, "displayName" | "content" | "isAgent" | "isHidden" | "updatedAt">>,
-    options?: { appendContent?: boolean }
-  ): Promise<string | undefined>;
+    patch: SlotPatch,
+    expectedVersion?: SlotVersion
+  ): Promise<boolean>;
+  updateAuthorDisplayName(
+    slug: string,
+    authorTokenHash: string,
+    displayName: string,
+    updatedAt: string
+  ): Promise<void>;
   updateCacheRow(
     slug: string,
     patch: Partial<
@@ -153,7 +179,7 @@ function sanitizePrompt(raw: string | undefined): string {
 }
 
 function sanitizeContent(raw: string): string {
-  return raw.slice(0, MAX_CONTENT_LEN);
+  return raw.replace(/\r\n/g, "\n").slice(0, MAX_CONTENT_LEN);
 }
 
 function clampTtlHours(hours: number | undefined): number {
@@ -244,7 +270,12 @@ class LocalFileCacheBackend implements CacheBackend {
     if (!cache) return null;
     return {
       cache,
-      slots: data.slots[slug] ?? [],
+      slots: (data.slots[slug] ?? []).map((slot) => ({
+        ...slot,
+        originalContent: slot.originalContent ?? null,
+        parentId: slot.parentId ?? null,
+        editedAt: slot.editedAt ?? null,
+      })),
       votes: data.votes[slug] ?? [],
     };
   }
@@ -274,7 +305,8 @@ class LocalFileCacheBackend implements CacheBackend {
   async insertSlot(slot: SlotRecord): Promise<void> {
     await mutateLocalStore((data) => {
       const list = data.slots[slot.cacheSlug] ?? [];
-      list.push(slot);
+      const author = list.find((entry) => entry.authorTokenHash === slot.authorTokenHash);
+      list.push(author ? { ...slot, displayName: author.displayName } : slot);
       data.slots[slot.cacheSlug] = list;
       if (data.caches[slot.cacheSlug]) {
         data.caches[slot.cacheSlug].updatedAt = slot.updatedAt;
@@ -284,32 +316,44 @@ class LocalFileCacheBackend implements CacheBackend {
 
   async updateSlotRow(
     slotId: string,
-    patch: Partial<Pick<SlotRecord, "displayName" | "content" | "isAgent" | "isHidden" | "updatedAt">>,
-    options?: { appendContent?: boolean }
-  ): Promise<string | undefined> {
+    patch: SlotPatch,
+    expectedVersion?: SlotVersion
+  ): Promise<boolean> {
     return mutateLocalStore((data) => {
       for (const [slug, list] of Object.entries(data.slots)) {
         const slot = list.find((s) => s.id === slotId);
-        if (slot) {
-          if (patch.displayName !== undefined) slot.displayName = patch.displayName;
-          if (patch.content !== undefined) {
-            slot.content =
-              options?.appendContent && slot.content.length > 0
-                ? sanitizeContent(`${slot.content}\n${patch.content}`)
-                : sanitizeContent(patch.content);
-          }
-          if (patch.isAgent !== undefined) slot.isAgent = patch.isAgent;
-          if (patch.isHidden !== undefined) slot.isHidden = patch.isHidden;
-          if (patch.updatedAt !== undefined) {
-            slot.updatedAt = patch.updatedAt;
-            if (data.caches[slug]) {
-              data.caches[slug].updatedAt = patch.updatedAt;
-            }
-          }
-          return slot.content;
+        if (!slot) continue;
+        if (
+          expectedVersion &&
+          (slot.updatedAt !== expectedVersion.updatedAt ||
+            (slot.originalContent ?? null) !== expectedVersion.originalContent ||
+            (slot.editedAt ?? null) !== expectedVersion.editedAt)
+        ) {
+          return false;
+        }
+
+        Object.assign(slot, patch);
+        if (patch.updatedAt !== undefined && data.caches[slug]) {
+          data.caches[slug].updatedAt = patch.updatedAt;
+        }
+        return true;
+      }
+      return false;
+    });
+  }
+
+  async updateAuthorDisplayName(
+    slug: string,
+    authorTokenHash: string,
+    displayName: string,
+    updatedAt: string
+  ): Promise<void> {
+    await mutateLocalStore((data) => {
+      for (const slot of data.slots[slug] ?? []) {
+        if (slot.authorTokenHash === authorTokenHash) {
+          Object.assign(slot, { displayName, updatedAt });
         }
       }
-      return undefined;
     });
   }
 
@@ -386,6 +430,9 @@ interface DbSlotRow {
   display_name: string;
   color_id: AuthorColorId;
   content: string;
+  original_content: string | null;
+  parent_id: string | null;
+  edited_at: string | null;
   is_host: boolean;
   is_agent: boolean;
   is_hidden: boolean;
@@ -425,11 +472,33 @@ function mapDbSlot(row: DbSlotRow): SlotRecord {
     displayName: row.display_name,
     colorId: row.color_id,
     content: row.content,
+    originalContent: row.original_content ?? null,
+    parentId: row.parent_id ?? null,
+    editedAt: row.edited_at ?? null,
     isHost: row.is_host,
     isAgent: row.is_agent,
     isHidden: row.is_hidden,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function toDbSlot(slot: SlotRecord): DbSlotRow {
+  return {
+    id: slot.id,
+    cache_slug: slot.cacheSlug,
+    author_token_hash: slot.authorTokenHash,
+    display_name: slot.displayName,
+    color_id: slot.colorId,
+    content: slot.content,
+    original_content: slot.originalContent,
+    parent_id: slot.parentId,
+    edited_at: slot.editedAt,
+    is_host: slot.isHost,
+    is_agent: slot.isAgent,
+    is_hidden: slot.isHidden,
+    created_at: slot.createdAt,
+    updated_at: slot.updatedAt,
   };
 }
 
@@ -473,22 +542,50 @@ class SupabaseCacheBackend implements CacheBackend {
     }
     if (!cacheRow) return null;
 
-    const [{ data: slotRows, error: slotErr }, { data: voteRows, error: voteErr }] =
-      await Promise.all([
-        this.db
+    const fetchAllSlots = async (): Promise<DbSlotRow[]> => {
+      const pageSize = 1000;
+      const rows: DbSlotRow[] = [];
+      for (let from = 0; ; from += pageSize) {
+        const { data, error } = await this.db
           .from("geocache_slots")
           .select("*")
           .eq("cache_slug", slug)
-          .order("created_at", { ascending: true }),
-        this.db.from("geocache_votes").select("*").eq("cache_slug", slug),
-      ]);
+          .order("created_at", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, from + pageSize - 1);
+        if (error) {
+          throw new ApiError(500, "DB_ERROR", `Supabase slot error: ${error.message}`);
+        }
+        const batch = (data ?? []) as DbSlotRow[];
+        rows.push(...batch);
+        if (batch.length < pageSize) break;
+      }
+      return rows;
+    };
 
-    if (slotErr) {
-      throw new ApiError(500, "DB_ERROR", `Supabase slot error: ${slotErr.message}`);
-    }
-    if (voteErr) {
-      throw new ApiError(500, "DB_ERROR", `Supabase vote error: ${voteErr.message}`);
-    }
+    const fetchAllVotes = async (): Promise<DbVoteRow[]> => {
+      const pageSize = 1000;
+      const rows: DbVoteRow[] = [];
+      for (let from = 0; ; from += pageSize) {
+        const { data, error } = await this.db
+          .from("geocache_votes")
+          .select("*")
+          .eq("cache_slug", slug)
+          .order("created_at", { ascending: true })
+          .order("voter_slot_id", { ascending: true })
+          .order("target_slot_id", { ascending: true })
+          .range(from, from + pageSize - 1);
+        if (error) {
+          throw new ApiError(500, "DB_ERROR", `Supabase vote error: ${error.message}`);
+        }
+        const batch = (data ?? []) as DbVoteRow[];
+        rows.push(...batch);
+        if (batch.length < pageSize) break;
+      }
+      return rows;
+    };
+
+    const [slotRows, voteRows] = await Promise.all([fetchAllSlots(), fetchAllVotes()]);
 
     return {
       cache: mapDbCache(cacheRow as DbCacheRow),
@@ -532,19 +629,7 @@ class SupabaseCacheBackend implements CacheBackend {
       throw new ApiError(500, "DB_ERROR", `Failed to create cache: ${cacheErr.message}`);
     }
 
-    const { error: slotErr } = await this.db.from("geocache_slots").insert({
-      id: initialSlot.id,
-      cache_slug: initialSlot.cacheSlug,
-      author_token_hash: initialSlot.authorTokenHash,
-      display_name: initialSlot.displayName,
-      color_id: initialSlot.colorId,
-      content: initialSlot.content,
-      is_host: initialSlot.isHost,
-      is_agent: initialSlot.isAgent,
-      is_hidden: initialSlot.isHidden,
-      created_at: initialSlot.createdAt,
-      updated_at: initialSlot.updatedAt,
-    });
+    const { error: slotErr } = await this.db.from("geocache_slots").insert(toDbSlot(initialSlot));
 
     if (slotErr) {
       await this.db.from("geocache_caches").delete().eq("slug", cache.slug);
@@ -553,19 +638,7 @@ class SupabaseCacheBackend implements CacheBackend {
   }
 
   async insertSlot(slot: SlotRecord): Promise<void> {
-    const { error } = await this.db.from("geocache_slots").insert({
-      id: slot.id,
-      cache_slug: slot.cacheSlug,
-      author_token_hash: slot.authorTokenHash,
-      display_name: slot.displayName,
-      color_id: slot.colorId,
-      content: slot.content,
-      is_host: slot.isHost,
-      is_agent: slot.isAgent,
-      is_hidden: slot.isHidden,
-      created_at: slot.createdAt,
-      updated_at: slot.updatedAt,
-    });
+    const { error } = await this.db.from("geocache_slots").insert(toDbSlot(slot));
 
     if (error) {
       throw new ApiError(500, "DB_ERROR", `Failed to join cache: ${error.message}`);
@@ -579,41 +652,55 @@ class SupabaseCacheBackend implements CacheBackend {
 
   async updateSlotRow(
     slotId: string,
-    patch: Partial<Pick<SlotRecord, "displayName" | "content" | "isAgent" | "isHidden" | "updatedAt">>,
-    options?: { appendContent?: boolean }
-  ): Promise<string | undefined> {
+    patch: SlotPatch,
+    expectedVersion?: SlotVersion
+  ): Promise<boolean> {
     const dbPatch: Record<string, unknown> = {};
-    if (patch.displayName !== undefined) dbPatch.display_name = patch.displayName;
-    let nextContent: string | undefined;
-    if (patch.content !== undefined) {
-      if (options?.appendContent) {
-        const { data: current } = await this.db
-          .from("geocache_slots")
-          .select("content")
-          .eq("id", slotId)
-          .maybeSingle();
-        const prev = (current as { content?: string } | null)?.content ?? "";
-        nextContent = prev.length > 0
-          ? sanitizeContent(`${prev}\n${patch.content}`)
-          : sanitizeContent(patch.content);
-      } else {
-        nextContent = sanitizeContent(patch.content);
-      }
-      dbPatch.content = nextContent;
-    }
+    if (patch.content !== undefined) dbPatch.content = patch.content;
+    if (patch.originalContent !== undefined) dbPatch.original_content = patch.originalContent;
+    if (patch.parentId !== undefined) dbPatch.parent_id = patch.parentId;
+    if (patch.editedAt !== undefined) dbPatch.edited_at = patch.editedAt;
     if (patch.isAgent !== undefined) dbPatch.is_agent = patch.isAgent;
     if (patch.isHidden !== undefined) dbPatch.is_hidden = patch.isHidden;
+    if (patch.createdAt !== undefined) dbPatch.created_at = patch.createdAt;
     if (patch.updatedAt !== undefined) dbPatch.updated_at = patch.updatedAt;
 
-    const { error } = await this.db
+    let query = this.db
       .from("geocache_slots")
       .update(dbPatch)
       .eq("id", slotId);
+    if (expectedVersion) {
+      query = query.eq("updated_at", expectedVersion.updatedAt);
+      if (expectedVersion.originalContent === null) {
+        query = query.is("original_content", null);
+      }
+      query = expectedVersion.editedAt === null
+        ? query.is("edited_at", null)
+        : query.eq("edited_at", expectedVersion.editedAt);
+    }
+    const { data, error } = await query.select("id").maybeSingle();
 
     if (error) {
       throw new ApiError(500, "DB_ERROR", `Failed to update slot: ${error.message}`);
     }
-    return nextContent;
+    return data !== null;
+  }
+
+  async updateAuthorDisplayName(
+    slug: string,
+    authorTokenHash: string,
+    displayName: string,
+    updatedAt: string
+  ): Promise<void> {
+    const { error } = await this.db
+      .from("geocache_slots")
+      .update({ display_name: displayName, updated_at: updatedAt })
+      .eq("cache_slug", slug)
+      .eq("author_token_hash", authorTokenHash);
+
+    if (error) {
+      throw new ApiError(500, "DB_ERROR", `Failed to rename author: ${error.message}`);
+    }
   }
 
   async updateCacheRow(
@@ -723,14 +810,25 @@ function getMaskedSizeBucket(length: number): MaskedSizeBucket {
   return "long";
 }
 
+function isPublished(slot: SlotRecord): boolean {
+  return slot.originalContent !== null || slot.content.trim().length > 0;
+}
+
+function isEmptyAnchor(slot: SlotRecord): boolean {
+  return slot.originalContent === null && slot.content.length === 0;
+}
+
 function resolveIdentity(bundle: RawCacheBundle, auth: AuthContext) {
   const hostHash = auth.hostToken?.trim() ? hashSecret(auth.hostToken.trim()) : null;
   const authorHash = auth.authorToken?.trim() ? hashSecret(auth.authorToken.trim()) : null;
 
   const isHost = safeHashEqual(hostHash, bundle.cache.hostTokenHash);
-  const mySlot = authorHash
-    ? bundle.slots.find((s) => safeHashEqual(authorHash, s.authorTokenHash)) ?? null
-    : null;
+  const mySlots = authorHash
+    ? bundle.slots
+        .filter((slot) => safeHashEqual(authorHash, slot.authorTokenHash))
+        .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+    : [];
+  const mySlot = mySlots[0] ?? null;
 
   const pinAuthorized =
     !bundle.cache.pinHash ||
@@ -741,7 +839,7 @@ function resolveIdentity(bundle: RawCacheBundle, auth: AuthContext) {
         safeHashEqual(hashPin(bundle.cache.slug, auth.pin.trim()), bundle.cache.pinHash)
     );
 
-  return { isHost, mySlot, pinAuthorized };
+  return { isHost, mySlot, mySlots, authorHash, pinAuthorized };
 }
 
 function buildPublicView(
@@ -750,10 +848,23 @@ function buildPublicView(
   isHost: boolean,
   mySlot: SlotRecord | null
 ): PublicCacheView {
+  const authorHash = mySlot?.authorTokenHash ?? null;
+  // The earliest slot owns the session name, including when a publish overlaps a rename.
+  const authorAnchors = new Map<string, SlotRecord>();
+  for (const slot of bundle.slots) {
+    const anchor = authorAnchors.get(slot.authorTokenHash);
+    if (!anchor || Date.parse(slot.createdAt) < Date.parse(anchor.createdAt)) {
+      authorAnchors.set(slot.authorTokenHash, slot);
+    }
+  }
+  const activeVotableSlotIds = new Set(
+    bundle.slots.filter((slot) => !slot.isHidden && isPublished(slot)).map((slot) => slot.id)
+  );
   const voteCounts = new Map<string, number>();
   const myVotedTargets = new Set<string>();
 
   for (const vote of bundle.votes) {
+    if (!activeVotableSlotIds.has(vote.targetSlotId)) continue;
     voteCounts.set(vote.targetSlotId, (voteCounts.get(vote.targetSlotId) ?? 0) + 1);
     if (mySlot && vote.voterSlotId === mySlot.id) {
       myVotedTargets.add(vote.targetSlotId);
@@ -769,14 +880,18 @@ function buildPublicView(
       if (!isHost) continue;
     }
 
-    const isMine = Boolean(mySlot && slot.id === mySlot.id);
+    const isMine = Boolean(authorHash && safeHashEqual(authorHash, slot.authorTokenHash));
     const shouldMask = bundle.cache.isBlind && !isMine;
 
     slots.push({
       id: slot.id,
-      displayName: slot.displayName,
+      displayName: authorAnchors.get(slot.authorTokenHash)?.displayName ?? slot.displayName,
       colorId: slot.colorId,
       content: shouldMask ? "" : slot.content,
+      originalContent: shouldMask ? null : slot.originalContent,
+      parentId: slot.parentId,
+      editedAt: shouldMask ? null : slot.editedAt,
+      isPublished: isPublished(slot),
       contentLength: shouldMask ? 0 : slot.content.length,
       maskedSize: shouldMask ? getMaskedSizeBucket(slot.content.length) : undefined,
       isMasked: shouldMask,
@@ -802,6 +917,14 @@ function buildPublicView(
     myVotesUsed: myVotedTargets.size,
     isHost,
     mySlotId: mySlot?.id ?? null,
+    me: mySlot && {
+      slotId: mySlot.id,
+      displayName: mySlot.displayName,
+      colorId: mySlot.colorId,
+      isHost: mySlot.isHost,
+      isAgent: mySlot.isAgent,
+    },
+    participantCount: authorAnchors.size,
     pinnedAiSummary: bundle.cache.isBlind ? null : bundle.cache.pinnedAiSummary,
     expiresAt: bundle.cache.expiresAt,
     createdAt: bundle.cache.createdAt,
@@ -882,6 +1005,9 @@ export async function createCache(input: CreateCacheInput): Promise<CreateCacheR
     displayName: sanitizeName(input.displayName, generateDefaultAuthorName()),
     colorId: pickNextColorId([]),
     content: "",
+    originalContent: null,
+    parentId: null,
+    editedAt: null,
     isHost: true,
     isAgent: Boolean(input.isAgent),
     isHidden: false,
@@ -952,19 +1078,7 @@ export async function joinCache(
 
   const nowIso = new Date().toISOString();
   const authorToken = generateToken();
-  const newSlot: SlotRecord = {
-    id: randomUUID(),
-    cacheSlug: bundle.cache.slug,
-    authorTokenHash: hashSecret(authorToken),
-    displayName: sanitizeName(input.displayName, generateDefaultAuthorName()),
-    colorId: pickNextColorId(bundle.slots.map((s) => s.colorId)),
-    content: "",
-    isHost,
-    isAgent: Boolean(input.isAgent),
-    isHidden: false,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  };
+  const newSlot = makeSlot(bundle, authorToken, isHost, input, "", nowIso);
 
   await backend.insertSlot(newSlot);
   bundle.slots.push(newSlot);
@@ -977,106 +1091,244 @@ export async function joinCache(
   };
 }
 
-export async function updateSlot(
-  rawSlug: string,
-  auth: AuthContext,
-  input: UpdateSlotInput
-): Promise<UpdateSlotResult> {
-  const backend = getBackend();
+async function loadWritableBundle(backend: CacheBackend, rawSlug: string, auth: AuthContext) {
   const bundle = await loadActiveBundle(backend, rawSlug);
   if (!bundle) {
     throw new ApiError(404, "NOT_FOUND", "This cache does not exist or has expired.");
   }
 
-  const { isHost, mySlot, pinAuthorized } = resolveIdentity(bundle, auth);
-  if (!pinAuthorized) {
+  const identity = resolveIdentity(bundle, auth);
+  if (!identity.pinAuthorized) {
     throw new ApiError(401, "PIN_REQUIRED", "Valid PIN required.");
   }
-
   if (bundle.cache.isFrozen) {
     throw new ApiError(423, "CACHE_FROZEN", "This cache is frozen and cannot be edited.");
   }
 
-  const nowIso = new Date().toISOString();
-
-  // Existing author updates ONLY the supplied fields of their own protected slot (colorId is immutable!)
-  if (mySlot && auth.authorToken?.trim()) {
-    const patchFields: Partial<
-      Pick<SlotRecord, "displayName" | "content" | "isAgent" | "updatedAt">
-    > = { updatedAt: nowIso };
-
-    if (input.displayName !== undefined) {
-      patchFields.displayName = sanitizeName(input.displayName, mySlot.displayName);
-    }
-    if (input.content !== undefined) {
-      patchFields.content = sanitizeContent(input.content);
-    }
-    if (input.isAgent !== undefined) {
-      patchFields.isAgent = Boolean(input.isAgent);
-    }
-
-    const persistedContent = await backend.updateSlotRow(mySlot.id, patchFields, {
-      appendContent: Boolean(input.append),
-    });
-    await backend.updateCacheRow(bundle.cache.slug, { updatedAt: nowIso });
-
-    if (patchFields.displayName !== undefined) {
-      mySlot.displayName = patchFields.displayName;
-    }
-    if (persistedContent !== undefined) {
-      mySlot.content = persistedContent;
-    } else if (patchFields.content !== undefined) {
-      mySlot.content = patchFields.content;
-    }
-    if (patchFields.isAgent !== undefined) {
-      mySlot.isAgent = patchFields.isAgent;
-    }
-    mySlot.updatedAt = nowIso;
-    bundle.cache.updatedAt = nowIso;
-
-    return {
-      authorToken: auth.authorToken.trim(),
-      slotId: mySlot.id,
-      created: false,
-      view: buildPublicView(bundle, backend.mode, isHost, mySlot),
-    };
-  }
-
-  // If a token was passed but did NOT match any slot, reject (prevents silent spoofing)
-  if (auth.authorToken?.trim()) {
+  const authorToken = auth.authorToken?.trim();
+  if (authorToken && !identity.mySlot) {
     throw new ApiError(
       403,
       "INVALID_AUTHOR_TOKEN",
-      "Author token does not match any protected lane in this cache."
+      "Author token does not match any author in this cache."
     );
   }
+  return { bundle, authorToken, ...identity };
+}
 
-  // Agent/CLI convenience: first write with no token auto-creates a new lane & returns its token
-  const authorToken = generateToken();
-  const newSlot: SlotRecord = {
+async function renameAuthor(
+  backend: CacheBackend,
+  slug: string,
+  mySlots: SlotRecord[],
+  displayName: string,
+  updatedAt: string
+): Promise<void> {
+  await backend.updateAuthorDisplayName(slug, mySlots[0].authorTokenHash, displayName, updatedAt);
+  for (const slot of mySlots) {
+    Object.assign(slot, { displayName, updatedAt });
+  }
+}
+
+function makeSlot(
+  bundle: RawCacheBundle,
+  authorToken: string,
+  isHost: boolean,
+  input: JoinCacheInput,
+  content: string,
+  nowIso: string
+): SlotRecord {
+  return {
     id: randomUUID(),
     cacheSlug: bundle.cache.slug,
     authorTokenHash: hashSecret(authorToken),
     displayName: sanitizeName(input.displayName, generateDefaultAuthorName()),
-    colorId: pickNextColorId(bundle.slots.map((s) => s.colorId)),
-    content: sanitizeContent(input.content ?? ""),
+    colorId: pickNextColorId(bundle.slots.map((slot) => slot.colorId)),
+    content,
+    originalContent: content.trim() ? content : null,
+    parentId: null,
+    editedAt: null,
     isHost,
     isAgent: Boolean(input.isAgent),
     isHidden: false,
     createdAt: nowIso,
     updatedAt: nowIso,
   };
+}
 
-  await backend.insertSlot(newSlot);
-  bundle.slots.push(newSlot);
-  bundle.cache.updatedAt = nowIso;
+// Keep the write version distinct even when two updates land in the same millisecond.
+function nextSlotTimestamp(previousAt: string, editedAt?: string | null): string {
+  const latest = Math.max(Date.parse(previousAt), editedAt ? Date.parse(editedAt) : 0);
+  return new Date(Math.max(Date.now(), latest + 1)).toISOString();
+}
 
-  return {
-    authorToken,
-    slotId: newSlot.id,
-    created: true,
-    view: buildPublicView(bundle, backend.mode, isHost, newSlot),
-  };
+export async function createPost(
+  rawSlug: string,
+  auth: AuthContext,
+  input: CreatePostInput
+): Promise<CreatePostResult> {
+  const backend = getBackend();
+  for (;;) {
+    const { bundle, authorToken, isHost, mySlot, mySlots, authorHash } =
+      await loadWritableBundle(backend, rawSlug, auth);
+    const content = typeof input.content === "string" ? sanitizeContent(input.content) : "";
+    if (!content.trim()) {
+      throw new ApiError(400, "EMPTY_POST", "Write something before publishing.");
+    }
+
+    const parentId = input.parentId?.trim() || null;
+    if (parentId) {
+      const parent = bundle.slots.find((slot) => slot.id === parentId);
+      if (!parent || parent.isHidden || !isPublished(parent)) {
+        throw new ApiError(404, "PARENT_NOT_FOUND", "Parent post not found.");
+      }
+      if (bundle.cache.isBlind && !safeHashEqual(authorHash, parent.authorTokenHash)) {
+        throw new ApiError(409, "BLIND_MODE_ACTIVE", "Reveal the cache before replying to sealed posts.");
+      }
+    }
+
+    const created = !mySlot || !isEmptyAnchor(mySlot);
+    // The identity and vote anchor must come first even when posts share a clock tick.
+    const nowIso = mySlot && created
+      ? nextSlotTimestamp(mySlot.createdAt)
+      : new Date().toISOString();
+    const published = { content, originalContent: content, parentId, editedAt: null };
+
+    if (mySlot && authorToken) {
+      const displayName = sanitizeName(input.displayName, "");
+      let postId: string;
+      if (created) {
+        const post: SlotRecord = {
+          ...mySlot,
+          ...published,
+          id: randomUUID(),
+          displayName: displayName || mySlot.displayName,
+          isHidden: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        await backend.insertSlot(post);
+        bundle.slots.push(post);
+        mySlots.push(post);
+        postId = post.id;
+      } else {
+        const patch = { ...published, createdAt: nowIso, updatedAt: nowIso };
+        // A concurrent publish can claim the anchor. Retry as a new post in that case.
+        if (!(await backend.updateSlotRow(mySlot.id, patch, mySlot))) continue;
+        Object.assign(mySlot, patch);
+        postId = mySlot.id;
+      }
+
+      if (displayName) {
+        await renameAuthor(backend, bundle.cache.slug, mySlots, displayName, nowIso);
+      }
+      if (!created || displayName) {
+        await backend.updateCacheRow(bundle.cache.slug, { updatedAt: nowIso });
+      }
+      bundle.cache.updatedAt = nowIso;
+
+      return {
+        authorToken,
+        slotId: mySlot.id,
+        postId,
+        created,
+        view: buildPublicView(bundle, backend.mode, isHost, mySlot),
+      };
+    }
+
+    const newToken = generateToken();
+    const post = makeSlot(bundle, newToken, isHost, input, content, nowIso);
+    post.parentId = parentId;
+    await backend.insertSlot(post);
+    bundle.slots.push(post);
+    bundle.cache.updatedAt = nowIso;
+
+    return {
+      authorToken: newToken,
+      slotId: post.id,
+      postId: post.id,
+      created: true,
+      view: buildPublicView(bundle, backend.mode, isHost, post),
+    };
+  }
+}
+
+export async function updateSlot(
+  rawSlug: string,
+  auth: AuthContext,
+  input: UpdateSlotInput
+): Promise<UpdateSlotResult> {
+  const backend = getBackend();
+  for (;;) {
+    const { bundle, authorToken, isHost, mySlot, mySlots } =
+      await loadWritableBundle(backend, rawSlug, auth);
+    const target = input.postId === undefined
+      ? mySlot
+      : mySlots.find((slot) => slot.id === input.postId);
+    if (input.postId !== undefined && !target) {
+      throw new ApiError(403, "FORBIDDEN_POST", "You can only edit your own posts.");
+    }
+
+    if (target && mySlot && authorToken) {
+      const nowIso = nextSlotTimestamp(target.updatedAt, target.editedAt);
+      const patch: SlotPatch = { updatedAt: nowIso };
+      if (input.content !== undefined) {
+        const content = sanitizeContent(
+          input.append && target.content.length > 0
+            ? `${target.content}\n${input.content}`
+            : input.content
+        );
+        if (isEmptyAnchor(target)) {
+          patch.originalContent = content.trim() ? content : null;
+          patch.content = patch.originalContent ?? "";
+          patch.editedAt = null;
+          if (patch.originalContent !== null) {
+            patch.createdAt = nowIso;
+          }
+        } else {
+          const originalContent = target.originalContent ?? target.content;
+          patch.content = content;
+          // Legacy published posts acquire their baseline on the first edit.
+          if (target.originalContent === null) patch.originalContent = originalContent;
+          patch.editedAt = originalContent !== content ? nowIso : null;
+        }
+      }
+      if (input.isAgent !== undefined) {
+        patch.isAgent = Boolean(input.isAgent);
+      }
+
+      if (!(await backend.updateSlotRow(target.id, patch, target))) continue;
+      Object.assign(target, patch);
+      if (input.displayName !== undefined) {
+        const displayName = sanitizeName(input.displayName, mySlot.displayName);
+        await renameAuthor(backend, bundle.cache.slug, mySlots, displayName, nowIso);
+      }
+      await backend.updateCacheRow(bundle.cache.slug, { updatedAt: nowIso });
+      bundle.cache.updatedAt = nowIso;
+
+      return {
+        authorToken,
+        slotId: mySlot.id,
+        created: false,
+        view: buildPublicView(bundle, backend.mode, isHost, mySlot),
+      };
+    }
+
+    // The Agent API can mint a token on the first PUT.
+    const nowIso = new Date().toISOString();
+    const newToken = generateToken();
+    const content = sanitizeContent(input.content ?? "");
+    const newSlot = makeSlot(bundle, newToken, isHost, input, content.trim() ? content : "", nowIso);
+    await backend.insertSlot(newSlot);
+    bundle.slots.push(newSlot);
+    bundle.cache.updatedAt = nowIso;
+
+    return {
+      authorToken: newToken,
+      slotId: newSlot.id,
+      created: true,
+      view: buildPublicView(bundle, backend.mode, isHost, newSlot),
+    };
+  }
 }
 
 export async function toggleVote(
@@ -1090,7 +1342,7 @@ export async function toggleVote(
     throw new ApiError(404, "NOT_FOUND", "This cache does not exist or has expired.");
   }
 
-  const { isHost, mySlot, pinAuthorized } = resolveIdentity(bundle, auth);
+  const { isHost, mySlot, authorHash, pinAuthorized } = resolveIdentity(bundle, auth);
   if (!pinAuthorized) {
     throw new ApiError(401, "PIN_REQUIRED", "Valid PIN required.");
   }
@@ -1105,10 +1357,10 @@ export async function toggleVote(
   }
 
   const target = bundle.slots.find((s) => s.id === targetSlotId && !s.isHidden);
-  if (!target) {
+  if (!target || !isPublished(target)) {
     throw new ApiError(404, "SLOT_NOT_FOUND", "Target entry not found.");
   }
-  if (bundle.cache.isBlind && target.id !== mySlot.id) {
+  if (bundle.cache.isBlind && !safeHashEqual(authorHash, target.authorTokenHash)) {
     throw new ApiError(
       409,
       "BLIND_MODE_ACTIVE",
@@ -1124,7 +1376,12 @@ export async function toggleVote(
     await backend.removeVote(bundle.cache.slug, mySlot.id, targetSlotId);
     bundle.votes.splice(existingIdx, 1);
   } else {
-    const myCurrentVotes = bundle.votes.filter((v) => v.voterSlotId === mySlot.id).length;
+    const activeVotableSlotIds = new Set(
+      bundle.slots.filter((slot) => !slot.isHidden && isPublished(slot)).map((slot) => slot.id)
+    );
+    const myCurrentVotes = bundle.votes.filter(
+      (v) => v.voterSlotId === mySlot.id && activeVotableSlotIds.has(v.targetSlotId)
+    ).length;
     if (
       bundle.cache.maxVotesPerAuthor > 0 &&
       myCurrentVotes >= bundle.cache.maxVotesPerAuthor

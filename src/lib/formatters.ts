@@ -1,4 +1,42 @@
-import type { PublicCacheView } from "./types";
+import { formatRedlineForMarkdown, hasRedlineEdits } from "./redline";
+import type { PublicCacheView, PublicSlotView } from "./types";
+
+export function orderPostsByThread(slots: PublicSlotView[]) {
+  const ids = new Set(slots.map((slot) => slot.id));
+  const children = new Map<string | null, PublicSlotView[]>();
+  const chronological = [...slots].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  for (const slot of chronological) {
+    // A reply can still be visible when its parent has been hidden.
+    const parentId = slot.parentId && ids.has(slot.parentId) ? slot.parentId : null;
+    const siblings = children.get(parentId) ?? [];
+    siblings.push(slot);
+    children.set(parentId, siblings);
+  }
+
+  const pending = (children.get(null) ?? []).reverse().map((slot) => ({ slot, depth: 0 }));
+  const ordered: Array<{ slot: PublicSlotView; depth: number }> = [];
+  while (pending.length > 0) {
+    const entry = pending.pop()!;
+    ordered.push(entry);
+    for (const reply of (children.get(entry.slot.id) ?? []).reverse()) {
+      pending.push({ slot: reply, depth: entry.depth + 1 });
+    }
+  }
+  return ordered;
+}
+
+export function formatPostText(slot: PublicSlotView): string {
+  const { originalContent, content } = slot;
+  return originalContent !== null && hasRedlineEdits(originalContent, content)
+    ? formatRedlineForMarkdown(originalContent, content)
+    : content;
+}
+
+function getExportPosts(view: PublicCacheView) {
+  return orderPostsByThread(view.slots.filter(
+    (slot) => !slot.isHidden && slot.isPublished
+  ));
+}
 
 export function formatCacheAsMarkdown(view: PublicCacheView): string {
   const lines: string[] = [];
@@ -8,7 +46,7 @@ export function formatCacheAsMarkdown(view: PublicCacheView): string {
   }
 
   const meta: string[] = [
-    `Participants: ${view.slots.length}`,
+    `Participants: ${view.participantCount}`,
     view.isBlind ? "Mode: Blind (unrevealed)" : "Mode: Live",
     view.isFrozen ? "Status: Frozen (read-only)" : "Status: Active",
     `Expires: ${view.expiresAt}`,
@@ -26,24 +64,24 @@ export function formatCacheAsMarkdown(view: PublicCacheView): string {
 
   lines.push("", "---");
 
-  const visibleSlots = view.slots.filter((s) => !s.isHidden);
-  if (visibleSlots.length === 0) {
+  const posts = getExportPosts(view);
+  if (posts.length === 0) {
     lines.push("", "_No entries yet._");
   } else {
-    for (const slot of visibleSlots) {
+    for (const { slot, depth } of posts) {
       const badges: string[] = [];
       if (slot.isHost) badges.push("Host");
       if (slot.isAgent) badges.push("Agent");
       if (slot.voteCount > 0) badges.push(`+${slot.voteCount}`);
       const suffix = badges.length > 0 ? ` (${badges.join(", ")})` : "";
-      lines.push("", `## ${slot.displayName}${suffix}`, "");
-      if (slot.isMasked) {
-        lines.push("_[Hidden until host reveals]_");
-      } else if (slot.content.trim().length === 0) {
-        lines.push("_[Empty]_");
-      } else {
-        lines.push(slot.content);
-      }
+      const heading = `${depth ? "###" : "##"} ${slot.displayName}${suffix}`;
+      const content = slot.isMasked ? "_[Hidden until host reveals]_" : formatPostText(slot);
+      const quote = "> ".repeat(depth);
+      const post = `${heading}\n\n${content}`;
+      lines.push("", depth
+        ? post.split("\n").map((line) => line ? quote + line : quote.trimEnd()).join("\n")
+        : post
+      );
     }
   }
 
@@ -58,16 +96,13 @@ export function formatCacheAsPlainText(view: PublicCacheView): string {
   lines.push(`UPDATED: ${view.updatedAt}`);
   lines.push("=".repeat(48));
 
-  for (const slot of view.slots.filter((s) => !s.isHidden)) {
+  for (const { slot, depth } of getExportPosts(view)) {
     const tag = slot.isAgent ? "[AGENT] " : slot.isHost ? "[HOST] " : "";
     const votes = slot.voteCount > 0 ? ` (+${slot.voteCount})` : "";
-    lines.push("", `${tag}${slot.displayName}${votes}:`);
-    if (slot.isMasked) {
-      lines.push("[HIDDEN UNTIL REVEAL]");
-    } else {
-      lines.push(slot.content || "(empty)");
-    }
-    lines.push("-".repeat(32));
+    const content = slot.isMasked ? "[HIDDEN UNTIL REVEAL]" : formatPostText(slot);
+    const indent = "  ".repeat(depth);
+    const post = `${tag}${slot.displayName}${votes}:\n${content}\n${"-".repeat(32)}`;
+    lines.push("", post.split("\n").map((line) => indent + line).join("\n"));
   }
 
   return lines.join("\n") + "\n";

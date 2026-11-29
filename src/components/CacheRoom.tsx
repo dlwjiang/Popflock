@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -11,8 +11,6 @@ import {
   Crown,
   Eye,
   EyeOff,
-  LayoutGrid,
-  List,
   Lock,
   Moon,
   PenLine,
@@ -50,13 +48,13 @@ import type {
   AiOrganizeMode,
   PinnedAiSummary,
   PublicCacheView,
+  PublicSlotView,
 } from "@/lib/types";
 
 type SortMode = "mine" | "recent" | "votes";
 type RoomOverlay = "share" | "host" | "api";
 type RoomUpdate = (view: PublicCacheView) => PublicCacheView;
 type Message = [en: string, zh: string];
-type SlotPatch = { content?: string; displayName?: string };
 
 const ZH_API_ERRORS: Record<string, string> = {
   NOT_FOUND: "此空间不存在或已过期。",
@@ -66,10 +64,15 @@ const ZH_API_ERRORS: Record<string, string> = {
   JOIN_REQUIRED: "请先加入空间再试。",
   HOST_REQUIRED: "只有主持人可以更改空间设置。",
   VOTING_DISABLED: "主持人已关闭点赞投票。",
-  VOTE_LIMIT_REACHED: "点赞票已用完。撤回一票后即可投给此泳道。",
-  SLOT_NOT_FOUND: "找不到此泳道。",
-  BLIND_MODE_ACTIVE: "揭晓后才能为封存的泳道投票。",
-  AI_UNAVAILABLE: "请先添加可见的泳道内容，再运行 AI 整理。",
+  VOTE_LIMIT_REACHED: "点赞票已用完。撤回一票后即可为此帖点赞。",
+  SLOT_NOT_FOUND: "找不到此帖子。",
+  POST_NOT_FOUND: "找不到此帖子。",
+  PARENT_NOT_FOUND: "找不到要回复的帖子。",
+  FORBIDDEN_POST: "只能编辑自己的帖子。",
+  EMPTY_POST: "请先输入帖子内容。",
+  INVALID_AUTHOR_TOKEN: "此空间的作者令牌无效。",
+  BLIND_MODE_ACTIVE: "盲写模式下，揭晓后才能对此帖进行投票或回复。",
+  AI_UNAVAILABLE: "请先添加可见的帖子，再运行 AI 整理。",
   AI_RATE_LIMITED: "AI 整理请求过于频繁，请稍后重试。",
   AI_TIMEOUT: "AI 整理超时，请稍后重试。",
   AI_UPSTREAM_ERROR: "AI 服务暂时不可用，请稍后重试。",
@@ -80,7 +83,7 @@ function apiMessage(data: { error?: string; code?: string }, fallback: Message):
   if (data.code === "AI_UNAVAILABLE" && data.error?.toLowerCase().includes("blind")) {
     return [
       data.error,
-      "盲写模式下无法运行 AI 整理，请先由主持人揭晓所有泳道。",
+      "盲写模式下无法运行 AI 整理，请先由主持人揭晓所有帖子。",
     ];
   }
   return [data.error || fallback[0], (data.code && ZH_API_ERRORS[data.code]) || fallback[1]];
@@ -129,6 +132,8 @@ function maskBlindSlots(view: PublicCacheView): PublicCacheView {
       return {
         ...slot,
         content: "",
+        originalContent: null,
+        editedAt: null,
         contentLength: 0,
         isMasked: true,
         maskedSize: length === 0 ? "empty" : length <= 60 ? "short" : length <= 240 ? "medium" : "long",
@@ -137,12 +142,212 @@ function maskBlindSlots(view: PublicCacheView): PublicCacheView {
   };
 }
 
-interface PresencePayload {
-  slotId: string;
-  isTyping: boolean;
+type ReplyTarget = { postId: string; rootId: string; displayName: string };
+type ReplyDraft = ReplyTarget & { content: string };
+type PostWriteResponse = {
+  authorToken?: string;
+  postId?: string;
+  view: PublicCacheView;
+};
+
+interface Thread {
+  root: PublicSlotView;
+  replies: PublicSlotView[];
+  latestActivity: number;
+  topVotes: number;
+  isMine: boolean;
+}
+
+const LOCAL_POST_PREFIX = "pending:";
+const replyRail = "ml-3 mt-2 space-y-2 border-l-2 border-[var(--border-hairline)] pl-2.5 sm:ml-4 sm:pl-3.5";
+
+function groupThreads(posts: PublicSlotView[], byId: Map<string, PublicSlotView>) {
+  const rootById = new Map<string, string>();
+  const threads = new Map<string, Thread>();
+  const byCreation = [...posts].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+
+  for (const start of byCreation) {
+    const path = new Set<string>();
+    let post = start;
+    while (!rootById.has(post.id)) {
+      path.add(post.id);
+      const parent = post.parentId ? byId.get(post.parentId) : undefined;
+      if (post.isHidden || !parent || parent.isHidden || path.has(parent.id)) break;
+      post = parent;
+    }
+    const rootId = rootById.get(post.id) ?? post.id;
+    for (const id of path) rootById.set(id, rootId);
+
+    const root = byId.get(rootId)!;
+    const thread = threads.get(rootId) ?? {
+      root,
+      replies: [],
+      latestActivity: Date.parse(root.createdAt),
+      topVotes: root.voteCount,
+      isMine: root.isMine,
+    };
+    if (start.id !== rootId) thread.replies.push(start);
+    thread.latestActivity = Math.max(thread.latestActivity, Date.parse(start.editedAt ?? start.createdAt));
+    thread.topVotes = Math.max(thread.topVotes, start.voteCount);
+    thread.isMine ||= start.isMine;
+    threads.set(rootId, thread);
+  }
+  return { threads: Array.from(threads.values()), rootById };
+}
+
+function PostComposer({
+  value,
+  onChange,
+  onSubmit,
+  onCancel,
+  pending,
+  textareaRef,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  onSubmit: () => void;
+  onCancel?: () => void;
+  pending: boolean;
+  textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
+}) {
+  const { isZh } = useLocale();
+  const ownRef = useRef<HTMLTextAreaElement>(null);
+  const inputRef = textareaRef ?? ownRef;
+  const isReply = Boolean(onCancel);
+  const label = isReply
+    ? (isZh ? "写下回复…" : "Write a reply…")
+    : (isZh ? "写下新帖…" : "Write a new post…");
+
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    const resize = () => {
+      input.style.height = "auto";
+      input.style.height = `${input.scrollHeight}px`;
+    };
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [value, inputRef]);
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!pending && value.trim()) onSubmit();
+      }}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
+        if (onCancel && event.key === "Escape") {
+          event.preventDefault();
+          onCancel();
+        }
+        if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+          event.preventDefault();
+          event.currentTarget.requestSubmit();
+        }
+      }}
+    >
+      <textarea
+        ref={inputRef}
+        autoFocus={isReply}
+        disabled={pending}
+        rows={2}
+        maxLength={64_000}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        aria-label={label}
+        placeholder={label}
+        className="block max-h-48 w-full resize-none rounded-md bg-transparent text-base leading-relaxed text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)] focus-visible:ring-1 focus-visible:ring-[var(--border-strong)] disabled:opacity-60 sm:text-sm"
+      />
+      <div className="mt-1.5 flex items-center justify-between gap-2">
+        <span className="text-[11px] text-[var(--ink-muted)]">
+          {isZh ? "发布即锁定 · 修改标红" : "Locks on post · edits show in red"}
+        </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {onCancel && (
+            <button type="button" onClick={onCancel} className="rounded-md px-2 py-1.5 text-xs font-medium text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)]">
+              {isZh ? "取消" : "Cancel"}
+            </button>
+          )}
+          <button
+            type="submit"
+            disabled={pending || !value.trim()}
+            className="rounded-lg bg-[var(--accent-ink)] px-3.5 py-1.5 text-xs font-semibold text-[var(--accent-contrast)] shadow-sm transition active:scale-95 disabled:opacity-45"
+          >
+            {isReply ? (isZh ? "回复" : "Reply") : (isZh ? "发布" : "Post")}
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+function useCacheRealtime(
+  slug: string,
+  storageMode: PublicCacheView["storageMode"] | null,
+  hasPin: boolean,
+  refresh: () => Promise<PublicCacheView | null>
+) {
+  const channelRef = useRef<ReturnType<NonNullable<ReturnType<typeof getSupabaseBrowserClient>>["channel"]> | null>(null);
+
+  useEffect(() => {
+    if (!storageMode) return;
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (refreshTimer) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        void refresh();
+      }, 140);
+    };
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") scheduleRefresh();
+    };
+
+    const supabase = storageMode === "supabase" ? getSupabaseBrowserClient() : null;
+    const channel = supabase?.channel(`geocache:${slug}`, { config: { broadcast: { self: false } } });
+    let events: EventSource | null = null;
+    if (channel) {
+      channelRef.current = channel;
+      channel.on("broadcast", { event: "sync" }, scheduleRefresh).subscribe((status) => {
+        if (status === "SUBSCRIBED") scheduleRefresh();
+      });
+    } else if (!hasPin) {
+      events = new EventSource(`/api/caches/${slug}/events`);
+      events.addEventListener("sync", scheduleRefresh);
+    }
+
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    window.addEventListener("focus", refreshWhenVisible);
+    const poll = setInterval(refreshWhenVisible, 4_000);
+    return () => {
+      clearInterval(poll);
+      if (refreshTimer) clearTimeout(refreshTimer);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      window.removeEventListener("focus", refreshWhenVisible);
+      events?.close();
+      if (channel) {
+        channelRef.current = null;
+        void supabase?.removeChannel(channel);
+      }
+    };
+  }, [slug, storageMode, hasPin, refresh]);
+
+  return useCallback(() => {
+    void channelRef.current?.send({
+      type: "broadcast",
+      event: "sync",
+      payload: { type: "sync", slug, updatedAt: new Date().toISOString() },
+    });
+  }, [slug]);
 }
 
 export function CacheRoom({ slug }: { slug: string }) {
+  return <CacheRoomContent key={slug} slug={slug} />;
+}
+
+function CacheRoomContent({ slug }: { slug: string }) {
   const router = useRouter();
   const { locale, isZh } = useLocale();
   const [view, setView] = useState<PublicCacheView | null>(null);
@@ -153,9 +358,6 @@ export function CacheRoom({ slug }: { slug: string }) {
   const roomRevisionRef = useRef(0);
   const readSeqRef = useRef(0);
   const hostSeqRef = useRef(0);
-  const voteSeqRef = useRef(0);
-  const pendingNameRef = useRef<string | null>(null);
-  const refreshAfterQueueRef = useRef(false);
   const [status, setStatus] = useState<
     "loading" | "ready" | "not_found" | "pin_required" | "error"
   >("loading");
@@ -164,28 +366,19 @@ export function CacheRoom({ slug }: { slug: string }) {
   const [pinLoading, setPinLoading] = useState(false);
   const [claimingEmpty, setClaimingEmpty] = useState(false);
 
-  // Local draft for the user's protected lane
-  const [draftContent, setDraftContent] = useState("");
-  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
-  const dirtyRef = useRef(false);
-  const draftRef = useRef("");
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const saveVersionRef = useRef(0);
-  const inFlightSaveRef = useRef<Promise<void> | null>(null);
-  const queuedSaveRef = useRef<{ patch: SlotPatch; version: number } | null>(null);
-  const editorRef = useRef<HTMLTextAreaElement | null>(null);
-
-  // Realtime presence (online & typing)
-  const [onlineSlotIds, setOnlineSlotIds] = useState<Set<string>>(new Set());
-  const [typingSlotIds, setTypingSlotIds] = useState<Set<string>>(new Set());
-  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const realtimeChannelRef = useRef<ReturnType<
-    NonNullable<ReturnType<typeof getSupabaseBrowserClient>>["channel"]
-  > | null>(null);
-
-  // UI controls & drawers
-  const [sortMode, setSortMode] = useState<SortMode>("mine");
-  const [compact, setCompact] = useState(false);
+  const [composerContent, setComposerContent] = useState("");
+  const [replyingTo, setReplyingTo] = useState<ReplyDraft | null>(null);
+  const [nameInput, setNameInput] = useState<string | null>(null);
+  const [preferredName, setPreferredName] = useState("");
+  const [posting, setPosting] = useState(false);
+  const postingRef = useRef(false);
+  const nextLocalPostId = useRef(0);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const seenPostIdsRef = useRef<Set<string> | null>(null);
+  const postKeysRef = useRef(new Map<string, string>());
+  const [poppingIds, setPoppingIds] = useState<Set<string>>(() => new Set());
+  const popTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const [sortMode, setSortMode] = useState<SortMode>("recent");
   const [searchQuery, setSearchQuery] = useState("");
   const [overlay, setOverlay] = useState<RoomOverlay | null>(null);
   const roomRef = useRef<HTMLDivElement>(null);
@@ -204,18 +397,7 @@ export function CacheRoom({ slug }: { slug: string }) {
   const toastIdRef = useRef(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [theme, setTheme] = useState<"light" | "dark">("light");
-  const mySlotRef = useRef<PublicCacheView["slots"][number] | null>(null);
   const lastPinnedKeyRef = useRef<string | null>(null);
-
-  const broadcastRoomSync = useCallback(() => {
-    const channel = realtimeChannelRef.current;
-    if (!channel) return;
-    void channel.send({
-      type: "broadcast",
-      event: "sync",
-      payload: { type: "sync", slug, updatedAt: new Date().toISOString() },
-    });
-  }, [slug]);
 
   const showToast = useCallback((message: Message) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -225,30 +407,47 @@ export function CacheRoom({ slug }: { slug: string }) {
 
   useEffect(() => {
     setTheme(getActiveTheme());
+    setPreferredName(loadPreferredName());
+    const timers = popTimers.current;
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
     };
   }, []);
 
   const publishRoomView = useCallback(() => {
     const confirmed = confirmedViewRef.current;
     if (!confirmed) return;
-    let next = pendingRoomUpdatesRef.current.reduce((current, apply) => apply(current), confirmed);
-    const pendingName = pendingNameRef.current;
-    if (pendingName !== null) {
-      next = {
-        ...next,
-        slots: next.slots.map((slot) => slot.isMine ? { ...slot, displayName: pendingName } : slot),
-      };
+    const next = pendingRoomUpdatesRef.current.reduce((current, apply) => apply(current), confirmed);
+    const postIds = next.slots.filter((slot) => slot.isPublished).map((slot) => slot.id);
+    const seen = seenPostIdsRef.current;
+    if (!seen) {
+      seenPostIdsRef.current = new Set(postIds);
+    } else {
+      const entering = postIds.filter((id) => !seen.has(id));
+      for (const id of entering) seen.add(id);
+      if (entering.length) {
+        setPoppingIds((current) => new Set([...current, ...entering]));
+        const timer = setTimeout(() => {
+          popTimers.current.delete(timer);
+          setPoppingIds((current) => {
+            const remaining = new Set(current);
+            for (const id of entering) remaining.delete(id);
+            return remaining;
+          });
+        }, 650);
+        popTimers.current.add(timer);
+      }
     }
     currentViewRef.current = maskBlindSlots(next);
     setView(currentViewRef.current);
   }, []);
 
-  const confirmRoomView = useCallback((next: PublicCacheView, publish = true, bumpMutation = true) => {
+  const confirmRoomView = useCallback((next: PublicCacheView, bumpMutation = true) => {
     confirmedViewRef.current = next;
     if (bumpMutation) roomRevisionRef.current++;
-    if (publish) publishRoomView();
+    publishRoomView();
   }, [publishRoomView]);
 
   const buildAuthHeaders = useCallback(
@@ -311,8 +510,8 @@ export function CacheRoom({ slug }: { slug: string }) {
           setPinError(false);
         }
 
-        // Auto-join so every visitor immediately gets their own color-locked lane
-        if (opts?.autoJoin && !data.mySlotId && !data.isFrozen) {
+        // Establish the session identity and its room color before composing.
+        if (opts?.autoJoin && !data.me && !data.isFrozen) {
           const preferredName = loadPreferredName();
           const joinRes = await fetch(`/api/caches/${slug}/join`, {
             method: "POST",
@@ -333,22 +532,15 @@ export function CacheRoom({ slug }: { slug: string }) {
             if (isStaleRead()) return null;
             saveCacheCredentials(slug, { authorToken: joined.authorToken });
             data = joined.view;
-            broadcastRoomSync();
           }
         }
 
         if (isStaleRead()) return null;
         const prevHiddenCount = confirmedViewRef.current?.hiddenCount ?? 0;
-        confirmRoomView(data, true, false);
+        confirmRoomView(data, false);
         setStatus("ready");
         if (data.hiddenCount > prevHiddenCount) {
           setLocalAiResult(null);
-        }
-
-        const mySlot = data.slots.find((s) => s.isMine);
-        if (mySlot && !dirtyRef.current) {
-          setDraftContent(mySlot.content);
-          draftRef.current = mySlot.content;
         }
 
         const nextPinnedKey = data.pinnedAiSummary?.generatedAt ?? null;
@@ -374,7 +566,14 @@ export function CacheRoom({ slug }: { slug: string }) {
         return null;
       }
     },
-    [slug, buildAuthHeaders, broadcastRoomSync, confirmRoomView]
+    [slug, buildAuthHeaders, confirmRoomView]
+  );
+
+  const broadcastRoomSync = useCacheRealtime(
+    slug,
+    status === "ready" ? view?.storageMode ?? null : null,
+    view?.hasPin ?? false,
+    syncViewFromServer
   );
 
   // Initial load + auto-join
@@ -413,168 +612,26 @@ export function CacheRoom({ slug }: { slug: string }) {
 
   const queueRoomUpdate = (
     apply: RoomUpdate,
-    request: (confirmed: PublicCacheView) => Promise<PublicCacheView | null>,
-    isLatest: () => boolean
+    request: (confirmed: PublicCacheView) => Promise<PublicCacheView | null>
   ) => {
     roomRevisionRef.current++;
     pendingRoomUpdatesRef.current.push(apply);
     publishRoomView();
 
-    // The vote endpoint toggles server state. Send mutations in click order.
+    // Send writes in order so each response can be rebased under the remaining optimistic changes.
     const completion = roomQueueRef.current.then(async () => {
       const confirmed = confirmedViewRef.current;
       const result = confirmed && await request(confirmed);
       pendingRoomUpdatesRef.current.shift();
-      if (!result) {
-        refreshAfterQueueRef.current = true;
-        publishRoomView();
-      } else {
-        const savedLane = confirmedViewRef.current?.slots.find((slot) => slot.isMine);
-        const slots = result.slots.map((slot) =>
-          savedLane?.id === slot.id && savedLane.updatedAt > slot.updatedAt
-            ? {
-              ...slot,
-              content: savedLane.content,
-              contentLength: savedLane.contentLength,
-              displayName: savedLane.displayName,
-              updatedAt: savedLane.updatedAt,
-            }
-            : slot
-        );
-        // Keep the confirmed snapshot for rollback while newer local intent stays visible.
-        confirmRoomView({ ...result, slots }, isLatest());
-      }
-      if (refreshAfterQueueRef.current && !pendingRoomUpdatesRef.current.length) {
-        refreshAfterQueueRef.current = false;
-        void syncViewFromServer();
-      }
+      if (result) confirmRoomView(result);
+      else publishRoomView();
+
+      if (!pendingRoomUpdatesRef.current.length) void syncViewFromServer();
       return Boolean(result);
     });
     roomQueueRef.current = completion.then(() => {});
     return completion;
   };
-
-  // Realtime sync: Supabase Realtime Broadcast + Presence OR SSE fallback
-  const mySlot = useMemo(
-    () => view?.slots.find((s) => s.isMine) ?? null,
-    [view]
-  );
-  const storageMode = view?.storageMode ?? null;
-  const hasPin = view?.hasPin ?? false;
-  const mySlotId = mySlot?.id ?? null;
-
-  useEffect(() => {
-    mySlotRef.current = mySlot;
-  }, [mySlot]);
-
-  useEffect(() => {
-    if (status !== "ready" || !storageMode) return;
-
-    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-    const scheduleRefresh = () => {
-      if (refreshTimer) return;
-      refreshTimer = setTimeout(() => {
-        refreshTimer = null;
-        syncViewFromServer();
-      }, 140);
-    };
-
-    const sb = getSupabaseBrowserClient();
-    if (sb && storageMode === "supabase") {
-      const presenceKey = mySlotId ?? `viewer-${Math.random().toString(36).slice(2, 8)}`;
-      const channel = sb.channel(`geocache:${slug}`, {
-        config: {
-          presence: { key: presenceKey },
-          broadcast: { self: false },
-        },
-      });
-
-      channel
-        .on("broadcast", { event: "sync" }, () => {
-          scheduleRefresh();
-        })
-        .on("presence", { event: "sync" }, () => {
-          const state = channel.presenceState<PresencePayload>();
-          const online = new Set<string>();
-          const typing = new Set<string>();
-          for (const entries of Object.values(state)) {
-            for (const entry of entries) {
-              if (entry.slotId) {
-                online.add(entry.slotId);
-                if (entry.isTyping) typing.add(entry.slotId);
-              }
-            }
-          }
-          setOnlineSlotIds(online);
-          setTypingSlotIds(typing);
-        })
-        .subscribe(async (subStatus) => {
-          const activeSlot = mySlotRef.current;
-          if (subStatus === "SUBSCRIBED" && activeSlot && !hasPin) {
-            await channel.track({
-              slotId: activeSlot.id,
-              isTyping: false,
-            } satisfies PresencePayload);
-          }
-        });
-
-      realtimeChannelRef.current = channel;
-
-      const onVisibilityOrFocus = () => {
-        if (document.visibilityState === "visible") {
-          scheduleRefresh();
-        }
-      };
-      document.addEventListener("visibilitychange", onVisibilityOrFocus);
-      window.addEventListener("focus", onVisibilityOrFocus);
-
-      const poll = setInterval(() => {
-        if (document.visibilityState === "visible") {
-          syncViewFromServer();
-        }
-      }, 4_000);
-
-      return () => {
-        clearInterval(poll);
-        if (refreshTimer) clearTimeout(refreshTimer);
-        document.removeEventListener("visibilitychange", onVisibilityOrFocus);
-        window.removeEventListener("focus", onVisibilityOrFocus);
-        realtimeChannelRef.current = null;
-        sb.removeChannel(channel);
-      };
-    }
-
-    // Local fallback: SSE (open rooms only — never put PINs in URLs) + header-authenticated poll
-    let es: EventSource | null = null;
-    if (!hasPin) {
-      es = new EventSource(`/api/caches/${slug}/events`);
-      es.addEventListener("sync", () => {
-        scheduleRefresh();
-      });
-    }
-
-    const onVisibilityOrFocus = () => {
-      if (document.visibilityState === "visible") {
-        scheduleRefresh();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibilityOrFocus);
-    window.addEventListener("focus", onVisibilityOrFocus);
-
-    const poll = setInterval(() => {
-      if (document.visibilityState === "visible") {
-        syncViewFromServer();
-      }
-    }, 3_500);
-
-    return () => {
-      clearInterval(poll);
-      if (refreshTimer) clearTimeout(refreshTimer);
-      document.removeEventListener("visibilitychange", onVisibilityOrFocus);
-      window.removeEventListener("focus", onVisibilityOrFocus);
-      es?.close();
-    };
-  }, [status, storageMode, hasPin, slug, mySlotId, syncViewFromServer]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -591,160 +648,161 @@ export function CacheRoom({ slug }: { slug: string }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const broadcastTyping = useCallback(
-    (isTyping: boolean) => {
-      const channel = realtimeChannelRef.current;
-      if (!channel || !mySlot || hasPin) return;
-      channel.track({
-        slotId: mySlot.id,
-        isTyping,
-      } satisfies PresencePayload);
-    },
-    [mySlot, hasPin]
-  );
-
-  const persistSlot = useCallback(
-    (payload: SlotPatch, version: number) => {
-      // Combine pending edits while a save is in flight, retaining the latest draft version.
-      const inFlight = inFlightSaveRef.current;
-      if (inFlight) {
-        const queued = queuedSaveRef.current;
-        queuedSaveRef.current = {
-          patch: { ...queued?.patch, ...payload },
-          version: payload.content === undefined ? queued?.version ?? version : version,
-        };
-        return inFlight;
-      }
-
-      const save = async (patch: SlotPatch, draftVersion: number) => {
-        if (patch.content !== undefined) {
-          setSaveStatus("saving");
-        }
-        try {
-          const res = await fetch(`/api/caches/${slug}/slot`, {
-            method: "PUT",
-            headers: {
-              "Content-Type": "application/json",
-              ...buildAuthHeaders(),
-            },
-            body: JSON.stringify(patch),
-          });
-          if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            if (patch.content !== undefined) setSaveStatus("error");
-            showToast(apiMessage(err, ["Failed to save changes.", "未能保存更改。"]));
-            return;
-          }
-          const data = (await res.json()) as {
-            authorToken: string;
-            view: PublicCacheView;
-          };
-          saveCacheCredentials(slug, { authorToken: data.authorToken });
-
-          const saved = data.view.slots.find((slot) => slot.isMine);
-          const confirmed = confirmedViewRef.current;
-          if (saved && confirmed) {
-            if (patch.displayName !== undefined && pendingNameRef.current === patch.displayName) {
-              pendingNameRef.current = null;
-              showToast([`Renamed to ${saved.displayName}`, `昵称已改为「${saved.displayName}」`]);
-            }
-            confirmRoomView({
-              ...confirmed,
-              slots: confirmed.slots.map((slot) =>
-                slot.id === saved.id && slot.updatedAt <= saved.updatedAt
-                  ? {
-                      ...slot,
-                      displayName: saved.displayName,
-                      content: saved.content,
-                      contentLength: saved.contentLength,
-                      updatedAt: saved.updatedAt,
-                    }
-                  : slot
-              ),
-            });
-          }
-
-          if (patch.content !== undefined && draftVersion === saveVersionRef.current) {
-            dirtyRef.current = false;
-          }
-          if (!dirtyRef.current && !queuedSaveRef.current) setSaveStatus("saved");
-          broadcastRoomSync();
-        } catch {
-          if (patch.content !== undefined) setSaveStatus("error");
-          showToast(["Network error saving changes.", "网络连接失败，未能保存更改。"]);
-        } finally {
-          if (
-            patch.displayName !== undefined &&
-            pendingNameRef.current === patch.displayName &&
-            queuedSaveRef.current?.patch.displayName !== patch.displayName
-          ) {
-            pendingNameRef.current = null;
-            publishRoomView();
-          }
-        }
-      };
-
-      const drain = async () => {
-        let next: { patch: SlotPatch; version: number } | null = { patch: payload, version };
-        while (next) {
-          await save(next.patch, next.version);
-          next = queuedSaveRef.current;
-          queuedSaveRef.current = null;
-        }
-        inFlightSaveRef.current = null;
-      };
-      const completion = drain();
-      inFlightSaveRef.current = completion;
-      return completion;
-    },
-    [slug, buildAuthHeaders, showToast, broadcastRoomSync, confirmRoomView, publishRoomView]
-  );
-
-  // Flush dirty draft before page unload
-  useEffect(() => {
-    const flush = () => {
-      if (!dirtyRef.current) return;
-      const creds = loadCacheCredentials(slug);
-      if (!creds.authorToken) return;
-      fetch(`/api/caches/${slug}/slot`, {
-        method: "PUT",
-        keepalive: true,
-        headers: {
-          "Content-Type": "application/json",
-          "X-Author-Token": creds.authorToken,
-          ...(creds.pin ? { "X-Cache-Pin": creds.pin } : {}),
-        },
-        body: JSON.stringify({ content: draftRef.current }),
-      }).catch(() => {});
+  const writePost = async (
+    action: "create" | "edit" | "rename",
+    body: { content?: string; parentId?: string | null; postId?: string; displayName?: string }
+  ): Promise<PostWriteResponse | null> => {
+    const messages: Record<typeof action, Message> = {
+      create: ["Could not publish post.", "未能发布帖子。"],
+      edit: ["Could not save edits.", "未能保存修改。"],
+      rename: ["Could not update display name.", "未能更新显示名称。"],
     };
-    window.addEventListener("pagehide", flush);
-    return () => window.removeEventListener("pagehide", flush);
-  }, [slug]);
-
-  const handleDraftChange = (nextContent: string) => {
-    setDraftContent(nextContent);
-    draftRef.current = nextContent;
-    dirtyRef.current = true;
-    setSaveStatus("saving");
-
-    broadcastTyping(true);
-    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
-    typingTimeoutRef.current = setTimeout(() => broadcastTyping(false), 1800);
-
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    const nextVersion = ++saveVersionRef.current;
-    saveTimerRef.current = setTimeout(() => {
-      persistSlot({ content: nextContent }, nextVersion);
-    }, 450);
+    const fallback = messages[action];
+    try {
+      const creating = action === "create";
+      const res = await fetch(`/api/caches/${slug}/${creating ? "posts" : "slot"}`, {
+        method: creating ? "POST" : "PUT",
+        headers: { "Content-Type": "application/json", ...buildAuthHeaders() },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(apiMessage(data, fallback));
+        return null;
+      }
+      const result = data as PostWriteResponse;
+      if (result.authorToken) saveCacheCredentials(slug, { authorToken: result.authorToken });
+      broadcastRoomSync();
+      return result;
+    } catch {
+      showToast(fallback);
+      return null;
+    }
   };
 
-  const handleNameSave = (nextName: string) => {
-    const name = nextName.replace(/\s+/g, " ").trim();
-    if (!name || name === currentViewRef.current?.slots.find((slot) => slot.isMine)?.displayName) return;
-    savePreferredName(name);
-    pendingNameRef.current = name;
-    publishRoomView();
-    void persistSlot({ displayName: name }, saveVersionRef.current);
+  const handleCreatePost = async (content: string, parentId: string | null) => {
+    const current = currentViewRef.current;
+    if (!current || current.isFrozen || !content.trim() || postingRef.current) return false;
+    const parent = current.slots.find((slot) => slot.id === parentId);
+    if (parentId && (!parent?.isPublished || parent.isHidden || parent.isMasked)) return false;
+
+    postingRef.current = true;
+    setPosting(true);
+    const tempId = `${LOCAL_POST_PREFIX}${++nextLocalPostId.current}`;
+    const createdAt = new Date().toISOString();
+    const fallbackName = preferredName || (isZh ? "你" : "You");
+    const optimisticSlot: PublicSlotView = {
+      id: tempId,
+      content,
+      originalContent: content,
+      parentId,
+      editedAt: null,
+      isPublished: true,
+      contentLength: content.length,
+      displayName: current.me?.displayName ?? fallbackName,
+      colorId: current.me?.colorId ?? "slate",
+      isMasked: false,
+      isMine: true,
+      isHost: current.me?.isHost ?? current.isHost,
+      isAgent: current.me?.isAgent ?? false,
+      isHidden: false,
+      voteCount: 0,
+      votedByMe: false,
+      createdAt,
+      updatedAt: createdAt,
+    };
+
+    const posted = await queueRoomUpdate(
+      (base) => ({
+        ...base,
+        slots: [
+          ...base.slots,
+          base.me ? {
+            ...optimisticSlot,
+            displayName: base.me.displayName,
+            colorId: base.me.colorId,
+          } : optimisticSlot,
+        ],
+      }),
+      async (confirmed) => {
+        const result = await writePost("create", {
+          content,
+          parentId,
+          displayName: confirmed.me ? undefined : preferredName || undefined,
+        });
+        if (!result) return null;
+        if (result.postId) {
+          seenPostIdsRef.current?.add(result.postId);
+          // Keep the same card mounted when the temporary ID is replaced by the server ID.
+          postKeysRef.current.set(result.postId, tempId);
+        }
+        return result.view;
+      }
+    );
+    postingRef.current = false;
+    setPosting(false);
+    return posted;
+  };
+
+  const submitPost = async (reply?: ReplyDraft) => {
+    if (postingRef.current) return;
+    const content = reply?.content ?? composerContent;
+    if (reply) setReplyingTo(null);
+    else setComposerContent("");
+
+    if (await handleCreatePost(content, reply?.postId ?? null)) return;
+    if (reply) setReplyingTo((current) => current ?? reply);
+    else setComposerContent((current) => current || content);
+  };
+
+  const handleSaveRedline = (postId: string, content: string) => {
+    const current = currentViewRef.current;
+    const post = current?.slots.find((slot) => slot.id === postId);
+    if (current?.isFrozen || !post?.isMine || !post.isPublished) return Promise.resolve(false);
+    const editedAt = new Date().toISOString();
+    return queueRoomUpdate(
+      (base) => ({
+        ...base,
+        slots: base.slots.map((slot) => slot.id === postId ? {
+          ...slot,
+          originalContent: slot.originalContent ?? slot.content,
+          content,
+          contentLength: content.length,
+          editedAt,
+          updatedAt: editedAt,
+        } : slot),
+      }),
+      async () => (await writePost("edit", { postId, content }))?.view ?? null
+    );
+  };
+
+  const handleNameSave = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const displayName = nameInput?.replace(/\s+/g, " ").trim();
+    setNameInput(null);
+    const current = currentViewRef.current;
+    if (!current || current.isFrozen || !displayName || displayName === current.me?.displayName) return;
+    void queueRoomUpdate(
+      (base) => ({
+        ...base,
+        me: base.me ? { ...base.me, displayName } : {
+          slotId: base.mySlotId ?? "",
+          displayName,
+          colorId: "slate",
+          isHost: base.isHost,
+          isAgent: false,
+        },
+        slots: base.slots.map((slot) => slot.isMine ? { ...slot, displayName } : slot),
+      }),
+      async () => {
+        const result = await writePost("rename", { displayName });
+        if (!result) return null;
+        const savedName = result.view.me?.displayName ?? displayName;
+        savePreferredName(savedName);
+        setPreferredName(savedName);
+        return result.view;
+      }
+    );
   };
 
   const handleToggleVote = (targetSlotId: string) => {
@@ -762,7 +820,6 @@ export function CacheRoom({ slug }: { slug: string }) {
       return;
     }
 
-    const sequence = ++voteSeqRef.current;
     void queueRoomUpdate(
       (base) => {
         const slot = base.slots.find((item) => item.id === targetSlotId);
@@ -801,8 +858,7 @@ export function CacheRoom({ slug }: { slug: string }) {
           showToast(["Network error while voting.", "网络连接失败，未能更新点赞。"]);
           return null;
         }
-      },
-      () => sequence === voteSeqRef.current
+      }
     );
   };
 
@@ -838,7 +894,7 @@ export function CacheRoom({ slug }: { slug: string }) {
             showToast(["Expiration extended.", "空间有效期已延长。"]);
           } else if (sequence === hostSeqRef.current) {
             if (patch.isBlind === false) {
-              showToast(["All lanes revealed.", "所有泳道已揭晓。"]);
+              showToast(["All posts revealed.", "所有帖子已揭晓。"]);
             } else if (patch.isBlind === true) {
               showToast(["Blind Mode enabled.", "盲写模式已开启。"]);
             } else if (patch.isFrozen !== undefined) {
@@ -865,8 +921,7 @@ export function CacheRoom({ slug }: { slug: string }) {
           showToast(["Network error updating settings.", "网络连接失败，未能更新设置。"]);
           return null;
         }
-      },
-      () => sequence === hostSeqRef.current
+      }
     );
   };
 
@@ -883,17 +938,6 @@ export function CacheRoom({ slug }: { slug: string }) {
       await roomQueueRef.current;
       if (reveal && currentViewRef.current?.isBlind) return;
 
-      // Flush any unsaved local draft first so the user's newest text is included
-      if (dirtyRef.current) {
-        if (saveTimerRef.current) {
-          clearTimeout(saveTimerRef.current);
-          saveTimerRef.current = null;
-        }
-        const v = ++saveVersionRef.current;
-        await persistSlot({ content: draftRef.current }, v);
-      }
-
-      await roomQueueRef.current;
       const hostSequence = hostSeqRef.current;
       const res = await fetch(`/api/caches/${slug}/ai`, {
         method: "POST",
@@ -974,11 +1018,9 @@ export function CacheRoom({ slug }: { slug: string }) {
     }
   };
 
-  const focusMyLane = () => {
-    if (!mySlot) return;
-    const card = document.querySelector(`[data-slot-id="${mySlot.id}"]`);
-    card?.scrollIntoView({ behavior: "smooth", block: "center" });
-    setTimeout(() => editorRef.current?.focus(), 250);
+  const focusComposer = () => {
+    composerRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    composerRef.current?.focus({ preventScroll: true });
   };
 
   const handleToggleAiPanel = () => {
@@ -992,35 +1034,34 @@ export function CacheRoom({ slug }: { slug: string }) {
     await handleHostPatch({ prompt: inlinePromptDraft });
   };
 
-  const topVoteCount = useMemo(() => {
-    if (!view) return 0;
-    return view.slots.reduce((max, s) => Math.max(max, s.voteCount), 0);
-  }, [view]);
+  const publishedPosts = useMemo(
+    () => view?.slots.filter((slot) => slot.isPublished && (view.isHost || !slot.isHidden)) ?? [],
+    [view]
+  );
+  const postsById = useMemo(() => new Map(publishedPosts.map((slot) => [slot.id, slot])), [publishedPosts]);
+  const { threads, rootById } = useMemo(() => groupThreads(publishedPosts, postsById), [publishedPosts, postsById]);
+  const replyCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const post of publishedPosts) {
+      if (post.parentId && !post.isHidden) counts.set(post.parentId, (counts.get(post.parentId) ?? 0) + 1);
+    }
+    return counts;
+  }, [publishedPosts]);
+  const activeSort = sortMode === "votes" && !view?.votingEnabled ? "recent" : sortMode;
+  const visibleThreads = useMemo(() => {
+    const query = threads.length > 3 ? searchQuery.trim().toLowerCase() : "";
+    const matches = (slot: PublicSlotView) =>
+      slot.displayName.toLowerCase().includes(query) ||
+      (!slot.isMasked && slot.content.toLowerCase().includes(query));
 
-  // Filtered & sorted lanes
-  const visibleSlots = useMemo(() => {
-    if (!view) return [];
-    const q = searchQuery.trim().toLowerCase();
-    const filtered = view.slots.filter((slot) => {
-      if (!q) return true;
-      return (
-        slot.displayName.toLowerCase().includes(q) ||
-        (!slot.isMasked && slot.content.toLowerCase().includes(q))
-      );
+    return threads.filter((thread) => {
+      if (activeSort === "mine" && !thread.isMine) return false;
+      return !query || matches(thread.root) || thread.replies.some(matches);
+    }).sort((a, b) => {
+      if (activeSort === "votes" && a.topVotes !== b.topVotes) return b.topVotes - a.topVotes;
+      return b.latestActivity - a.latestActivity;
     });
-
-    return [...filtered].sort((a, b) => {
-      if (sortMode === "mine") {
-        if (a.isMine !== b.isMine) return a.isMine ? -1 : 1;
-        return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
-      }
-      if (sortMode === "votes") {
-        if (b.voteCount !== a.voteCount) return b.voteCount - a.voteCount;
-        return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
-      }
-      return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
-    });
-  }, [view, searchQuery, sortMode]);
+  }, [activeSort, searchQuery, threads]);
 
   const floatingToast = toast && (
     <div
@@ -1124,16 +1165,62 @@ export function CacheRoom({ slug }: { slug: string }) {
       activeAiSummary &&
       view.pinnedAiSummary.generatedAt === activeAiSummary.generatedAt
   );
-  const votesRemaining =
-    view.maxVotesPerAuthor === 0
-      ? Infinity
-      : Math.max(0, view.maxVotesPerAuthor - view.myVotesUsed);
+  const votesRemaining = view.maxVotesPerAuthor === 0
+    ? null
+    : Math.max(0, view.maxVotesPerAuthor - view.myVotesUsed);
+  const myName = view.me?.displayName ?? (preferredName || (isZh ? "你" : "You"));
+  const myColor = getAuthorColor(view.me?.colorId ?? "slate").hex;
+  const replyTarget = replyingTo ? postsById.get(replyingTo.postId) : undefined;
+  const activeReply = !view.isFrozen && replyTarget && !replyTarget.isHidden && !replyTarget.isMasked
+    ? replyingTo
+    : null;
+  const activeReplyRootId = activeReply ? rootById.get(activeReply.postId) ?? activeReply.rootId : null;
+  const postCount = publishedPosts.length;
+  const participantCount = view.participantCount;
+  const roomSubtitle = isZh
+    ? `${postCount} 条帖子 · ${participantCount} 人参与`
+    : `${postCount} ${postCount === 1 ? "post" : "posts"} · ${participantCount} ${participantCount === 1 ? "participant" : "participants"}`;
+  const renderPost = (slot: PublicSlotView, rootId: string) => {
+    const key = postKeysRef.current.get(slot.id) ?? slot.id;
+    const isPending = slot.id.startsWith(LOCAL_POST_PREFIX);
+    const canReply = !isPending && !slot.isHidden && !slot.isMasked;
+    const parent = slot.parentId ? postsById.get(slot.parentId) : undefined;
+    return (
+      <AuthorCard
+        key={key}
+        slot={slot}
+        isFrozen={view.isFrozen || isPending}
+        isHostViewer={view.isHost}
+        votingEnabled={view.votingEnabled}
+        votesRemaining={votesRemaining}
+        isReply={slot.id !== rootId}
+        replyToName={parent?.displayName}
+        replyCount={replyCounts.get(slot.id)}
+        isNew={poppingIds.has(key)}
+        isReplying={activeReply?.postId === slot.id}
+        onReplyClick={canReply ? () => {
+          setReplyingTo((current) => current?.postId === slot.id ? null : {
+            postId: slot.id,
+            rootId,
+            displayName: slot.displayName,
+            content: "",
+          });
+        } : undefined}
+        onSaveRedline={isPending ? undefined : handleSaveRedline}
+        onToggleVote={handleToggleVote}
+        onToggleHide={view.isHost && !isPending ? (targetId, hide) => {
+          void handleHostPatch(hide ? { hideSlotId: targetId } : { unhideSlotId: targetId });
+        } : undefined}
+        onShowToast={(message) => showToast([message, message])}
+      />
+    );
+  };
 
   return (
     <div ref={roomRef} className="flex min-h-dvh flex-col pb-16 md:pb-10">
       {/* Sticky Minimal Top Chrome */}
       <header inert={overlayOpen} className="sticky top-0 z-30 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/90 backdrop-blur-md">
-        <div className="mx-auto flex h-12 max-w-6xl items-center justify-between gap-2 px-2.5 sm:h-14 sm:px-6">
+        <div className="mx-auto flex h-12 max-w-2xl items-center justify-between gap-2 px-2.5 sm:h-14 sm:px-6">
           {/* Left: Home + 2-Word Coordinate Pill */}
           <div className="flex min-w-0 items-center gap-1 sm:gap-2">
             <Link
@@ -1144,59 +1231,38 @@ export function CacheRoom({ slug }: { slug: string }) {
               <BrandMark size={26} />
             </Link>
 
-            <div className="flex min-w-0 items-center overflow-hidden rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
-              <button
-                type="button"
-                onClick={() => openOverlay("share")}
-                title={isZh ? "打开分享、大屏和二维码" : "Open Share, Big-Screen Verbal Mode & QR code"}
-                className="active:scale-[0.97] font-mono-code flex min-w-0 items-center gap-1.5 px-2 py-1.5 sm:px-3 text-xs font-semibold tracking-tight transition hover:bg-[var(--bg-subtle)] sm:text-sm"
-              >
-                <span className="truncate">{view.slug}</span>
-                {view.hasPin && <Lock className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />}
-              </button>
-              <button
-                type="button"
-                onClick={handleCopySlugLink}
-                aria-label={isZh ? "复制链接" : "Copy link"}
-                title={isZh ? "复制空间链接" : "Copy cache link"}
-                className="active:scale-[0.97] hidden shrink-0 border-l border-[var(--border-hairline)] px-2.5 py-1.5 min-[380px]:block text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
-              >
-                {copiedSlug ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-              </button>
+            <div className="min-w-0">
+              <div className="flex min-w-0 items-center overflow-hidden rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
+                <button
+                  type="button"
+                  onClick={() => openOverlay("share")}
+                  title={isZh ? "打开分享、大屏和二维码" : "Open Share, Big-Screen Verbal Mode & QR code"}
+                  className="active:scale-[0.97] font-mono-code flex min-w-0 items-center gap-1.5 px-2 py-1.5 sm:px-3 text-xs font-semibold tracking-tight transition hover:bg-[var(--bg-subtle)] sm:text-sm"
+                >
+                  <span className="truncate">{view.slug}</span>
+                  {view.hasPin && <Lock className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopySlugLink}
+                  aria-label={isZh ? "复制链接" : "Copy link"}
+                  title={isZh ? "复制空间链接" : "Copy cache link"}
+                  className="active:scale-[0.97] hidden shrink-0 border-l border-[var(--border-hairline)] px-2.5 py-1.5 min-[380px]:block text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                >
+                  {copiedSlug ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+              <p className="mt-px truncate pl-1.5 text-[10px] leading-tight text-[var(--ink-muted)]" title={roomSubtitle}>
+                {roomSubtitle}
+              </p>
             </div>
           </div>
 
-          {/* Right: Presence + Action Buttons */}
           <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-            {/* Presence color dots */}
-            <div
-              title={isZh
-                ? `此空间有 ${view.slots.length} 条泳道`
-                : `${view.slots.length} ${view.slots.length === 1 ? "lane" : "lanes"} in this cache`}
-              className="hidden items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-1 sm:flex"
-            >
-              <div className="flex -space-x-1">
-                {view.slots.slice(0, 6).map((slot) => {
-                  const c = getAuthorColor(slot.colorId);
-                  return (
-                    <span
-                      key={slot.id}
-                      title={slot.displayName}
-                      style={{ backgroundColor: c.hex }}
-                      className="h-2.5 w-2.5 rounded-full ring-2 ring-[var(--bg-card)]"
-                    />
-                  );
-                })}
-              </div>
-              <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
-                {view.slots.length}
-              </span>
-            </div>
-
             {/* AI Organize Button */}
             <button
               type="button"
@@ -1271,7 +1337,7 @@ export function CacheRoom({ slug }: { slug: string }) {
       </header>
 
       {/* Main Content */}
-      <main inert={overlayOpen} className="mx-auto w-full max-w-6xl flex-1 px-2.5 pt-2.5 sm:px-6 sm:pt-6">
+      <main inert={overlayOpen} className="mx-auto w-full max-w-2xl flex-1 px-2.5 pt-2.5 sm:px-6 sm:pt-6">
         {/* Prompt & Active Mode Strip */}
         {(view.prompt || view.isHost || view.isBlind || view.isFrozen || view.votingEnabled) && (
           <div className="mb-2.5 flex flex-col gap-1.5 sm:mb-4 sm:flex-row sm:items-center sm:justify-between sm:gap-2.5">
@@ -1359,14 +1425,7 @@ export function CacheRoom({ slug }: { slug: string }) {
                 </div>
               )}
 
-              {view.isFrozen && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-sky-300/70 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-900 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-200 sm:px-2.5 sm:py-1 sm:text-xs">
-                  <Snowflake className="h-3 w-3" />
-                  {isZh ? "已冻结" : "Frozen"}
-                </span>
-              )}
-
-              {view.votingEnabled && view.maxVotesPerAuthor > 0 && mySlot && (
+              {view.votingEnabled && votesRemaining !== null && view.me && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] sm:px-2.5 sm:py-1 sm:text-[11px]">
                   <ThumbsUp className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
                   {isZh
@@ -1383,6 +1442,68 @@ export function CacheRoom({ slug }: { slug: string }) {
               </span>
             </div>
           </div>
+        )}
+
+        {view.isFrozen ? (
+          <div role="status" className="mb-3 flex items-center gap-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--ink-secondary)]">
+            <Snowflake aria-hidden="true" className="size-3.5" />
+            {isZh ? "空间已冻结，仅可查看。" : "This room is frozen and read-only."}
+          </div>
+        ) : (
+          <section
+            aria-label={isZh ? "发布新帖" : "New post"}
+            className="mb-3 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-[var(--shadow-card,0_1px_2px_rgba(0,0,0,0.06))]"
+          >
+            <div
+              className="flex min-h-9 items-center gap-2 border-b border-[var(--border-hairline)] px-2.5 py-1.5 sm:px-3.5 sm:py-2"
+              style={{ backgroundColor: `color-mix(in srgb, ${myColor} 7%, var(--bg-card))` }}
+            >
+              <span aria-hidden="true" className="size-5 shrink-0 rounded-[4px]" style={{ backgroundColor: myColor }} />
+              {nameInput === null ? (
+                <button
+                  type="button"
+                  onClick={() => setNameInput(view.me?.displayName ?? preferredName)}
+                  title={isZh ? "编辑显示名称" : "Edit display name"}
+                  aria-label={isZh ? `编辑显示名称（${myName}）` : `Edit display name (${myName})`}
+                  className="inline-flex min-w-0 items-center gap-1.5 rounded-md text-sm font-semibold text-[var(--ink-primary)] transition hover:text-[var(--ink-secondary)]"
+                >
+                  <span className="truncate">{myName}</span>
+                  <PenLine aria-hidden="true" className="size-3 shrink-0 text-[var(--ink-muted)]" />
+                </button>
+              ) : (
+                <form onSubmit={handleNameSave} className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                  <input
+                    type="text"
+                    autoFocus
+                    maxLength={40}
+                    value={nameInput}
+                    onChange={(event) => setNameInput(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (!event.nativeEvent.isComposing && event.key === "Escape") setNameInput(null);
+                    }}
+                    aria-label={isZh ? "显示名称" : "Display name"}
+                    placeholder={myName}
+                    className="w-40 max-w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2 py-0.5 text-base outline-none focus:border-[var(--border-strong)] sm:text-sm"
+                  />
+                  <button type="submit" disabled={!nameInput.trim()} className="rounded-md px-2 py-1 text-xs font-semibold hover:bg-[var(--bg-subtle)] disabled:opacity-40">
+                    {isZh ? "保存" : "Save"}
+                  </button>
+                  <button type="button" onClick={() => setNameInput(null)} className="rounded-md px-2 py-1 text-xs text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)]">
+                    {isZh ? "取消" : "Cancel"}
+                  </button>
+                </form>
+              )}
+            </div>
+            <div className="px-2.5 py-2 sm:px-3.5 sm:py-2.5">
+              <PostComposer
+                value={composerContent}
+                onChange={setComposerContent}
+                onSubmit={() => { void submitPost(); }}
+                pending={posting}
+                textareaRef={composerRef}
+              />
+            </div>
+          </section>
         )}
 
         {/* Collapsible AI Organize Panel */}
@@ -1407,146 +1528,87 @@ export function CacheRoom({ slug }: { slug: string }) {
           />
         )}
 
-        {/* Minimal View / Sort / Search Toolbar (only when 2+ lanes) */}
-        {view.slots.length > 1 && (
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5 sm:mb-3.5 sm:gap-2">
-            <div className="flex items-center gap-1">
-              {(
-                [
-                  { id: "mine", label: isZh ? "我的优先" : "Mine first" },
-                  { id: "recent", label: isZh ? "最新更新" : "Recent" },
-                  ...(view.votingEnabled
-                    ? [{ id: "votes" as const, label: isZh ? "最高点赞" : "Top voted" }]
-                    : []),
-                ] as const
-              ).map((opt) => (
+        {threads.length > 0 && (
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
+            <div role="group" aria-label={isZh ? "帖子排序和筛选" : "Thread sorting and filters"} className="flex items-center gap-1">
+              {([
+                { id: "recent", label: isZh ? "最新" : "Latest" },
+                ...(view.votingEnabled
+                  ? [{ id: "votes" as const, label: isZh ? "最高点赞" : "Top voted" }]
+                  : []),
+                { id: "mine", label: isZh ? "我的" : "Mine" },
+              ] as const).map((option) => (
                 <button
-                  key={opt.id}
+                  key={option.id}
                   type="button"
-                  onClick={() => setSortMode(opt.id)}
-                  className={`active:scale-[0.97] rounded-full px-2.5 py-1 text-xs font-medium transition ${
-                    sortMode === opt.id
-                      ? "bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
-                      : "text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
-                  }`}
+                  aria-pressed={activeSort === option.id}
+                  onClick={() => setSortMode(option.id)}
+                  className={`rounded-full px-2.5 py-1 text-xs font-medium transition active:scale-95 ${activeSort === option.id
+                    ? "bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
+                    : "text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"}`}
                 >
-                  {opt.label}
+                  {option.label}
                 </button>
               ))}
             </div>
 
-            <div className="flex items-center gap-2">
-              {view.slots.length > 3 && (
-                <div className="relative">
-                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
-                  <input
-                    type="search"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    aria-label={isZh ? "筛选泳道" : "Filter lanes"}
-                    placeholder={isZh ? "筛选泳道…" : "Filter lanes…"}
-                    className="h-8 w-36 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] pl-8 pr-3 text-base outline-none focus:w-48 focus:border-[var(--ink-primary)] transition-all sm:w-44 sm:text-xs"
-                  />
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setCompact((v) => !v)}
-                title={compact
-                  ? (isZh ? "切换到宽松卡片视图" : "Switch to spacious cards")
-                  : (isZh ? "切换到紧凑列表视图" : "Switch to compact list")}
-                className="transition active:scale-[0.97] inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
-              >
-                {compact ? (
-                  <LayoutGrid className="h-3.5 w-3.5" />
-                ) : (
-                  <List className="h-3.5 w-3.5" />
-                )}
-              </button>
-            </div>
+            {threads.length > 3 && (
+              <div className="relative min-w-0 grow sm:grow-0">
+                <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  aria-label={isZh ? "搜索帖子" : "Search threads"}
+                  placeholder={isZh ? "搜索帖子…" : "Search threads…"}
+                  className="h-8 w-full min-w-24 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] pr-2 pl-8 text-base outline-none focus:border-[var(--border-strong)] sm:w-40 sm:text-sm"
+                />
+              </div>
+            )}
           </div>
         )}
 
-        {/* Protected Barrier Grid */}
-        <div
-          className={
-            compact
-              ? "mx-auto flex max-w-3xl flex-col gap-1.5 sm:gap-2.5"
-              : "grid grid-cols-1 gap-2 sm:gap-3.5 md:grid-cols-2 xl:grid-cols-3"
-          }
-        >
-          {visibleSlots.map((slot) => (
-            <AuthorCard
-              key={slot.id}
-              slot={slot}
-              isFrozen={view.isFrozen}
-              isHostViewer={view.isHost}
-              votingEnabled={view.votingEnabled}
-              canCastMoreVotes={votesRemaining > 0}
-              isTypingRemote={typingSlotIds.has(slot.id)}
-              isOnlineRemote={onlineSlotIds.has(slot.id)}
-              isTopVoted={
-                topVoteCount > 0 && slot.voteCount === topVoteCount && view.slots.length > 1
-              }
-              compact={compact}
-              saveStatus={slot.isMine ? saveStatus : "idle"}
-              draftContent={slot.isMine ? draftContent : undefined}
-              editorRef={slot.isMine ? editorRef : undefined}
-              onDraftChange={slot.isMine ? handleDraftChange : undefined}
-              onRetrySave={
-                slot.isMine
-                  ? () => {
-                      const v = ++saveVersionRef.current;
-                      persistSlot({ content: draftRef.current }, v);
-                    }
-                  : undefined
-              }
-              onNameSave={slot.isMine ? handleNameSave : undefined}
-              onToggleVote={handleToggleVote}
-              onToggleHide={
-                view.isHost
-                  ? (targetId, hide) =>
-                      handleHostPatch(
-                        hide ? { hideSlotId: targetId } : { unhideSlotId: targetId }
-                      )
-                  : undefined
-              }
-            />
-          ))}
+        <div className="space-y-2.5 sm:space-y-3">
+          {visibleThreads.map(({ root, replies }) => {
+            const showReply = activeReply && activeReplyRootId === root.id;
+            return (
+              <section key={postKeysRef.current.get(root.id) ?? root.id}>
+                {renderPost(root, root.id)}
+                {(replies.length > 0 || showReply) && (
+                  <div className={replyRail}>
+                    {replies.map((reply) => renderPost(reply, root.id))}
+                    {showReply && (
+                      <div
+                        key={activeReply.postId}
+                        className="animate-panel-enter rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-2 sm:px-3.5 sm:py-2.5"
+                      >
+                        <p className="mb-1 truncate text-[11px] text-[var(--ink-muted)]">
+                          {isZh
+                            ? `↳ 回复 ${replyTarget?.displayName ?? activeReply.displayName}`
+                            : `↳ Replying to ${replyTarget?.displayName ?? activeReply.displayName}`}
+                        </p>
+                        <PostComposer
+                          value={activeReply.content}
+                          onChange={(content) => setReplyingTo({ ...activeReply, content })}
+                          onSubmit={() => { void submitPost(activeReply); }}
+                          onCancel={() => setReplyingTo(null)}
+                          pending={posting}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            );
+          })}
         </div>
 
-        {/* Helpful invitation footer when solo */}
-        {view.slots.length === 1 && (
-          <div className="mt-3 flex flex-col items-center justify-between gap-2.5 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-card)]/60 p-3.5 text-center sm:mt-6 sm:flex-row sm:gap-3 sm:rounded-2xl sm:p-5 sm:text-left">
-            <div>
-              <p className="text-sm font-medium">
-                {isZh ? "正在等待其他人加入" : "Waiting for others to join"}{" "}
-                <span className="font-mono-code font-semibold">{view.slug}</span>
-              </p>
-              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                {isZh ? "可以口头分享两个坐标词、投屏展示二维码，或通过 curl 接入 AI 智能体。" : "Share the two words aloud, project the QR code, or connect an AI agent via curl."}
-              </p>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                onClick={() => openOverlay("share")}
-                className="transition active:scale-[0.97] inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--accent-ink)] px-3.5 text-xs font-semibold text-[var(--accent-contrast)]"
-              >
-                <Share2 className="h-3.5 w-3.5" />
-                {isZh ? "分享 / 大屏" : "Share / Big screen"}
-              </button>
-              <button
-                type="button"
-                onClick={() => openOverlay("api")}
-                className="transition active:scale-[0.97] inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 text-xs font-medium"
-              >
-                <Terminal className="h-3.5 w-3.5" />
-                {isZh ? "智能体 API" : "Agent API"}
-              </button>
-            </div>
-          </div>
+        {!visibleThreads.length && (
+          <p className="py-5 text-center text-xs text-[var(--ink-muted)]">
+            {threads.length === 0
+              ? (isZh ? "还没有帖子。" : "No posts yet.")
+              : (isZh ? "没有符合条件的帖子。" : "No matching threads.")}
+          </p>
         )}
       </main>
 
@@ -1559,12 +1621,12 @@ export function CacheRoom({ slug }: { slug: string }) {
         <div className="mx-auto grid max-w-md grid-cols-4 gap-1">
           <button
             type="button"
-            onClick={focusMyLane}
-            disabled={!mySlot}
+            onClick={focusComposer}
+            disabled={view.isFrozen}
             className="transition active:scale-[0.97] flex flex-col items-center gap-0.5 rounded-lg py-1 text-[10px] font-medium text-[var(--ink-primary)] active:bg-[var(--bg-subtle)] disabled:opacity-40"
           >
-            <PenLine className="h-4 w-4" />
-            <span>{isZh ? "我的泳道" : "My Lane"}</span>
+            <Plus className="h-4 w-4" />
+            <span>{isZh ? "发新帖" : "New Post"}</span>
           </button>
 
           <button

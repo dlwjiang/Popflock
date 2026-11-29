@@ -58,6 +58,9 @@ export interface SlotRecord {
   displayName: string;
   colorId: AuthorColorId;
   content: string;
+  originalContent: string | null;
+  parentId: string | null;
+  editedAt: string | null;
   isHost: boolean;
   isAgent: boolean;
   isHidden: boolean;
@@ -74,11 +77,23 @@ export interface VoteRecord {
 
 export type MaskedSizeBucket = "empty" | "short" | "medium" | "long";
 
+export interface PublicAuthorIdentity {
+  slotId: string;
+  displayName: string;
+  colorId: AuthorColorId;
+  isHost: boolean;
+  isAgent: boolean;
+}
+
 export interface PublicSlotView {
   id: string;
   displayName: string;
   colorId: AuthorColorId;
   content: string;
+  originalContent: string | null;
+  parentId: string | null;
+  editedAt: string | null;
+  isPublished: boolean;
   contentLength: number;
   maskedSize?: MaskedSizeBucket;
   isMasked: boolean;
@@ -103,6 +118,8 @@ export interface PublicCacheView {
   myVotesUsed: number;
   isHost: boolean;
   mySlotId: string | null;
+  me: PublicAuthorIdentity | null;
+  participantCount: number;
   pinnedAiSummary: PinnedAiSummary | null;
   expiresAt: string;
   createdAt: string;

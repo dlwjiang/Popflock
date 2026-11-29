@@ -199,6 +199,21 @@ body {
   }
 }
 
+@keyframes postPopIn {
+  0% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.965);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(1.5px) scale(1.004);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 @keyframes shimmerSlide {
   0% {
     background-position: 200% 0;
@@ -218,6 +233,10 @@ body {
 
 .animate-toast-enter {
   animation: toastEnter 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-post-pop {
+  animation: postPopIn 0.38s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .animate-shimmer {
@@ -241,6 +260,7 @@ body {
   .animate-hub-ping,
   .animate-panel-enter,
   .animate-toast-enter,
+  .animate-post-pop,
   .animate-shimmer {
     animation: none !important;
   }

@@ -20,6 +20,7 @@ export async function PUT(req: Request, { params }: RouteParams) {
       content: body.content,
       isAgent: body.isAgent,
       append: body.append,
+      postId: body.postId,
     });
 
     await emitCacheSync(result.view.slug);

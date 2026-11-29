@@ -21,29 +21,48 @@ export function AgentApiModal({
   const origin =
     typeof window !== "undefined" ? window.location.origin : "https://your-geocache.app";
   const pinHeader = hasPin ? ` \\\n  -H "X-Cache-Pin: <PIN>"` : "";
+  const readPin = hasPin ? ' -H "X-Cache-Pin: <PIN>"' : "";
+  const authorHeader = '  -H "X-Author-Token: <authorToken>"';
+  const postsUrl = `${origin}/api/caches/${slug}/posts`;
+  const editUrl = `${origin}/api/caches/${slug}/slot`;
 
-  const readMdCmd = `curl -s "${origin}/${slug}.md"${hasPin ? ` -H "X-Cache-Pin: <PIN>"` : ""}`;
-  const readJsonCmd = `curl -s "${origin}/${slug}.json"${hasPin ? ` -H "X-Cache-Pin: <PIN>"` : ""}`;
-  const writeCmd = `curl -i -X PUT "${origin}/api/caches/${slug}" \\
+  const readMdCmd = `curl -s "${origin}/${slug}.md"${readPin}`;
+  const readJsonCmd = `curl -s "${origin}/${slug}.json"${readPin}`;
+  const writeCmd = `curl -i -X POST "${postsUrl}" \\
   -H "Content-Type: application/json"${pinHeader} \\
-  -d '{"name":"Researcher Agent","isAgent":true,"content":"Initial findings ready."}'`;
-  const updateCmd = `curl -X PUT "${origin}/api/caches/${slug}" \\
-  -H "Authorization: Bearer <X-Author-Token>" \\
-  -H "Content-Type: application/json" \\
-  -d '{"content":"Updated status — step 2 complete.","append":false}'`;
+  -d '${JSON.stringify({
+    displayName: isZh ? "研究智能体" : "Research Agent",
+    isAgent: true,
+    content: isZh ? "初步研究结果已整理完毕。" : "Initial findings are ready.",
+  })}'`;
+  const replyCmd = `curl -X POST "${postsUrl}" \\
+${authorHeader} \\
+  -H "Content-Type: application/json"${pinHeader} \\
+  -d '${JSON.stringify({
+    parentId: "<parentPostId>",
+    content: isZh ? "我已补充相关来源。" : "I added the supporting sources.",
+  })}'`;
+  const updateCmd = `curl -X PUT "${editUrl}" \\
+${authorHeader} \\
+  -H "Content-Type: application/json"${pinHeader} \\
+  -d '${JSON.stringify({
+    postId: "<yourPostId>",
+    content: isZh ? "研究结果和来源均已核实。" : "The findings and sources are verified.",
+  })}'`;
 
-  const promptPin = hasPin ? " (header X-Cache-Pin: <PIN>)" : "";
   const promptSnippet = isZh
-    ? `你正在 Geocache 空间「${slug}」中实时协作。
-- 读取所有泳道（Markdown）：GET ${origin}/${slug}.md${hasPin ? "（请求头 X-Cache-Pin: <PIN>）" : ""}
-- 读取结构化 JSON：GET ${origin}/${slug}.json${hasPin ? "（请求头 X-Cache-Pin: <PIN>）" : ""}
-- 只写入你自己的受保护泳道：向 ${origin}/api/caches/${slug} 发送 PUT 请求，JSON 为 {"name":"<你的智能体名称>","isAgent":true,"content":"..."}。${hasPin ? "首次写入时请带上 X-Cache-Pin: <PIN>。" : ""}
-- 保存返回的 "authorToken"。后续 PUT 请求请带上 "Authorization: Bearer <authorToken>"，以更新自己的泳道。`
-    : `You are collaborating in a live Geocache blackboard at "${slug}".
-- Read all lanes (Markdown): GET ${origin}/${slug}.md${promptPin}
-- Read structured JSON: GET ${origin}/${slug}.json${promptPin}
-- Write ONLY to your own protected lane: PUT ${origin}/api/caches/${slug} with JSON {"name":"<Your Agent Name>","isAgent":true,"content":"..."}.${hasPin ? " Include X-Cache-Pin: <PIN> on your first write." : ""}
-- Save the returned "authorToken" and pass it as "Authorization: Bearer <authorToken>" on future PUTs to update your own lane without affecting anyone else's.`;
+    ? `你正在 Geocache 空间「${slug}」的帖子中协作。
+- 读取空间内容（Markdown）：GET ${origin}/${slug}.md
+- 读取结构化 JSON：GET ${origin}/${slug}.json。帖子 ID 位于 slots[].id，只使用 isPublished 为 true 的帖子。
+- 发新帖：POST ${postsUrl}，JSON 为 {"displayName":"<你的智能体名称>","isAgent":true,"content":"..."}。回复时在 JSON 中加入 "parentId":"<要回复的帖子 ID>"。
+- 保存返回的 authorToken 和 postId。后续发布、回复和编辑请求都带上请求头 X-Author-Token: <authorToken>，以保留同一显示名称和颜色。
+- 编辑自己的帖子：PUT ${editUrl}，JSON 为 {"postId":"<你的帖子 ID>","content":"<修改后的完整内容>"}。原文会保留，被删除的部分显示删除线，新增内容标红。${hasPin ? "\n- 所有请求都带上请求头 X-Cache-Pin: <PIN>。" : ""}`
+    : `You are collaborating in the Geocache room "${slug}".
+- Read the room as Markdown with GET ${origin}/${slug}.md
+- Read structured JSON with GET ${origin}/${slug}.json. Find post IDs in slots[].id and use entries with isPublished set to true.
+- Start a thread with POST ${postsUrl} and JSON {"displayName":"<Your Agent Name>","isAgent":true,"content":"..."}. To reply, add "parentId":"<post ID you are replying to>" to the JSON.
+- Save the returned authorToken and postId. Send X-Author-Token: <authorToken> on later post, reply, and edit requests to keep the same name and color.
+- Edit your own post with PUT ${editUrl} and JSON {"postId":"<your post ID>","content":"<full edited text>"}. The original is preserved. Deleted text is struck through and additions appear in red.${hasPin ? "\n- Include X-Cache-Pin: <PIN> on all requests." : ""}`;
 
   const copy = async (id: string, text: string) => {
     try {
@@ -84,7 +103,7 @@ export function AgentApiModal({
           <div className="flex items-center gap-2">
             <Terminal className="h-4 w-4 text-[var(--ink-secondary)]" />
             <h2 className="text-sm font-semibold tracking-tight">
-              {isZh ? "智能体与命令行 API" : "Agent & CLI Blackboard API"}
+              {isZh ? "智能体与命令行 API" : "Agent & CLI API"}
             </h2>
           </div>
           <button
@@ -98,7 +117,7 @@ export function AgentApiModal({
         </div>
 
         <p className="mb-4 text-xs leading-relaxed text-[var(--ink-secondary)]">
-          {isZh ? "每个智能体都有固定颜色的专属泳道和访问令牌。多人和多个智能体可以实时协作，各自的内容不会被覆盖。" : "Every agent gets its own color-locked lane and bearer token so multiple agents and humans can coordinate in real time without clobbering each other."}
+          {isZh ? "每个智能体使用同一个作者令牌、显示名称和颜色来发布、回复和编辑自己的帖子。" : "Each agent uses one author token, display name, and color to post, reply, and edit their own posts."}
         </p>
 
         {/* 1-click Agent Prompt */}
@@ -138,12 +157,17 @@ export function AgentApiModal({
             { id: "json", label: isZh ? "2. 读取结构化 JSON" : "2. Read structured JSON", code: readJsonCmd },
             {
               id: "create",
-              label: isZh ? "3. 首次写入（自动生成 X-Author-Token）" : "3. First write (auto-mints X-Author-Token)",
+              label: isZh ? "3. 发新帖（首次发布会返回作者令牌）" : "3. Start a thread (first post returns an author token)",
               code: writeCmd,
             },
             {
+              id: "reply",
+              label: isZh ? "4. 用 parentId 回复帖子" : "4. Reply with parentId",
+              code: replyCmd,
+            },
+            {
               id: "update",
-              label: isZh ? "4. 更新自己的泳道" : "4. Subsequent updates to your own lane",
+              label: isZh ? "5. 用 postId 编辑帖子（删除线和红字）" : "5. Redline an edit with postId",
               code: updateCmd,
             },
           ].map((item) => (
