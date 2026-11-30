@@ -794,6 +794,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
   const [poppingIds, setPoppingIds] = useState<Set<string>>(() => new Set());
   const popTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
   const [sortMode, setSortMode] = useState<SortMode>("recent");
+  const [collapsedThreadIds, setCollapsedThreadIds] = useState<Set<string>>(() => new Set());
   const [searchQuery, setSearchQuery] = useState("");
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [selectedAuthorId, setSelectedAuthorId] = useState<string | null>(null);
@@ -1885,8 +1886,24 @@ function CacheRoomContent({ slug }: { slug: string }) {
     setAvatarPickerOpen(true);
   }, []);
 
+  const handleToggleCollapseReplies = useCallback((slotId: string) => {
+    setCollapsedThreadIds((current) => {
+      const next = new Set(current);
+      if (next.has(slotId)) next.delete(slotId);
+      else next.add(slotId);
+      return next;
+    });
+  }, []);
+
   const handleReplySlot = useCallback(
     (slotId: string, rootId: string, displayName: string) => {
+      setCollapsedThreadIds((current) => {
+        if (!current.has(slotId) && !current.has(rootId)) return current;
+        const next = new Set(current);
+        next.delete(slotId);
+        next.delete(rootId);
+        return next;
+      });
       setReplyingTo((current) =>
         current?.postId === slotId
           ? null
@@ -2067,6 +2084,9 @@ function CacheRoomContent({ slug }: { slug: string }) {
       hasThreadBelow?: boolean;
       replyDepth?: 0 | 1 | 2;
       showReplyTo?: boolean;
+      collapsibleReplyCount?: number;
+      repliesCollapsed?: boolean;
+      onToggleCollapseReplies?: (slotId: string) => void;
     }
   ) => {
     const key = postKeysRef.current.get(slot.id) ?? slot.id;
@@ -2089,10 +2109,13 @@ function CacheRoomContent({ slug }: { slug: string }) {
         hasThreadBelow={opts?.hasThreadBelow}
         replyToName={opts?.showReplyTo ? parent?.displayName : undefined}
         replyCount={replyCounts.get(slot.id)}
+        collapsibleReplyCount={opts?.collapsibleReplyCount}
+        repliesCollapsed={opts?.repliesCollapsed}
         isNew={poppingIds.has(key)}
         isReplying={activeReply?.postId === slot.id}
         onAvatarClick={slot.isMine && canChangeAvatar ? openAvatarPicker : undefined}
         onReplySlot={canReply ? handleReplySlot : undefined}
+        onToggleCollapseReplies={opts?.onToggleCollapseReplies}
         onSaveRedline={isPending ? undefined : handleSaveRedline}
         onToggleVote={handleToggleVote}
         onToggleHide={view.isHost && !isPending ? handleToggleHideSlot : undefined}
@@ -2918,10 +2941,18 @@ function CacheRoomContent({ slug }: { slug: string }) {
           {/* Single-Column Twitter Timeline */}
           {visibleThreads.length > 0 ? (
             <div className="divide-y divide-[var(--border-hairline)]">
-              {visibleThreads.map(({ root, pollOptions, branches }) => {
+              {visibleThreads.map(({ root, pollOptions, replies, branches }) => {
                 const showRootComposer = Boolean(activeReply && activeReply.postId === root.id);
+                const hasSearchOrAuthorFilter = Boolean(
+                  deferredSearchQuery.trim() || activeAuthorFilter
+                );
+                const totalComments = replies.length;
+                const canCollapseRoot = totalComments > 0 && !hasSearchOrAuthorFilter;
+                const isRootCollapsed = canCollapseRoot && collapsedThreadIds.has(root.id);
                 const hasRepliesBranch = branches.length > 0 || showRootComposer;
                 const rootColorHex = getAuthorColor(root.colorId).hex;
+                const rootLineColor = `color-mix(in srgb, ${rootColorHex} 26%, var(--border-hairline))`;
+                const rootDrawerCollapsed = isRootCollapsed && !showRootComposer;
                 return (
                   <section
                     key={postKeysRef.current.get(root.id) ?? root.id}
@@ -2931,77 +2962,161 @@ function CacheRoomContent({ slug }: { slug: string }) {
                       pollOptions,
                       replyDepth: 0,
                       hasThreadBelow: hasRepliesBranch,
+                      collapsibleReplyCount: canCollapseRoot ? totalComments : 0,
+                      repliesCollapsed: rootDrawerCollapsed,
+                      onToggleCollapseReplies: canCollapseRoot
+                        ? handleToggleCollapseReplies
+                        : undefined,
                     })}
 
                     {hasRepliesBranch && (
-                      <div className="pb-2.5">
-                        <div
-                          className="ml-[31px] border-l-2 pr-2 pl-2.5 sm:ml-[35px] sm:pr-2.5 sm:pl-3"
-                          style={{
-                            borderLeftColor: `color-mix(in srgb, ${rootColorHex} 26%, var(--border-hairline))`,
-                          }}
-                        >
-                          {showRootComposer && renderInlineReplyComposer(1)}
+                      <div
+                        aria-hidden={rootDrawerCollapsed}
+                        inert={rootDrawerCollapsed || undefined}
+                        data-collapsed={rootDrawerCollapsed ? "true" : "false"}
+                        className={`thread-drawer ml-[24px] sm:ml-[28px] ${
+                          rootDrawerCollapsed ? "pointer-events-none" : ""
+                        }`}
+                      >
+                        <div className="min-h-0 overflow-hidden">
+                          <div className="relative pb-2.5 pl-[19px] pr-2 sm:pl-[21px] sm:pr-2.5">
+                            {canCollapseRoot ? (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleCollapseReplies(root.id)}
+                                aria-label={isZh ? "收起评论" : "Collapse comments"}
+                                title={isZh ? "点击收起评论" : "Collapse comments"}
+                                className="group/rail absolute bottom-2.5 left-0 top-0 flex w-4 cursor-pointer justify-center"
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className="h-full w-[2px] rounded-b-full bg-[var(--rail-color)] transition-colors group-hover/rail:bg-[var(--ink-muted)]"
+                                  style={{ "--rail-color": rootLineColor } as React.CSSProperties}
+                                />
+                              </button>
+                            ) : (
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute bottom-2.5 left-[7px] top-0 w-[2px] rounded-b-full"
+                                style={{ backgroundColor: rootLineColor }}
+                              />
+                            )}
+                            <div
+                              data-collapsed={rootDrawerCollapsed ? "true" : "false"}
+                              className="thread-drawer-content"
+                            >
+                            {showRootComposer && renderInlineReplyComposer(1)}
 
-                          {branches.length > 0 && (
-                            <div className="space-y-0.5">
-                              {branches.map((branch) => {
-                                const branchKey =
-                                  postKeysRef.current.get(branch.slot.id) ?? branch.slot.id;
-                                const showBranchComposer = Boolean(
-                                  activeReply && activeReply.postId === branch.slot.id
-                                );
-                                const hasSubBranch =
-                                  branch.subReplies.length > 0 || showBranchComposer;
-                                const branchColorHex = getAuthorColor(branch.slot.colorId).hex;
+                            {branches.length > 0 && (
+                              <div className="space-y-0.5">
+                                {branches.map((branch) => {
+                                  const branchKey =
+                                    postKeysRef.current.get(branch.slot.id) ?? branch.slot.id;
+                                  const showBranchComposer = Boolean(
+                                    activeReply && activeReply.postId === branch.slot.id
+                                  );
+                                  const subCount = branch.subReplies.length;
+                                  const canCollapseBranch =
+                                    subCount > 0 && !hasSearchOrAuthorFilter;
+                                  const isBranchCollapsed =
+                                    canCollapseBranch && collapsedThreadIds.has(branch.slot.id);
+                                  const hasSubBranch = subCount > 0 || showBranchComposer;
+                                  const branchColorHex = getAuthorColor(branch.slot.colorId).hex;
+                                  const branchLineColor = `color-mix(in srgb, ${branchColorHex} 20%, var(--border-hairline))`;
+                                  const branchDrawerCollapsed =
+                                    isBranchCollapsed && !showBranchComposer;
 
-                                return (
-                                  <div key={branchKey} className="min-w-0">
-                                    {renderPost(branch.slot, root.id, {
-                                      replyDepth: 1,
-                                      hasThreadBelow: hasSubBranch,
-                                      showReplyTo: branch.showReplyTo,
-                                    })}
+                                  return (
+                                    <div key={branchKey} className="min-w-0">
+                                      {renderPost(branch.slot, root.id, {
+                                        replyDepth: 1,
+                                        hasThreadBelow: hasSubBranch,
+                                        showReplyTo: branch.showReplyTo,
+                                        collapsibleReplyCount: canCollapseBranch ? subCount : 0,
+                                        repliesCollapsed: branchDrawerCollapsed,
+                                        onToggleCollapseReplies: canCollapseBranch
+                                          ? handleToggleCollapseReplies
+                                          : undefined,
+                                      })}
 
-                                    {hasSubBranch && (
-                                      <div className="pb-1">
+                                      {hasSubBranch && (
                                         <div
-                                          className="ml-[19px] border-l-[1.5px] pl-2 sm:ml-[23px] sm:pl-2.5"
-                                          style={{
-                                            borderLeftColor: `color-mix(in srgb, ${branchColorHex} 20%, var(--border-hairline))`,
-                                          }}
+                                          aria-hidden={branchDrawerCollapsed}
+                                          inert={branchDrawerCollapsed || undefined}
+                                          data-nested="true"
+                                          data-collapsed={branchDrawerCollapsed ? "true" : "false"}
+                                          className={`thread-drawer ml-[12px] sm:ml-[16px] ${
+                                            branchDrawerCollapsed ? "pointer-events-none" : ""
+                                          }`}
                                         >
-                                          {showBranchComposer && renderInlineReplyComposer(2)}
+                                          <div className="min-h-0 overflow-hidden">
+                                            <div className="relative pb-1 pl-[17px] sm:pl-[19px]">
+                                              {canCollapseBranch ? (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    handleToggleCollapseReplies(branch.slot.id)
+                                                  }
+                                                  aria-label={isZh ? "收起回复" : "Collapse replies"}
+                                                  title={isZh ? "点击收起回复" : "Collapse replies"}
+                                                  className="group/rail absolute bottom-1 left-0 top-0 flex w-4 cursor-pointer justify-center"
+                                                >
+                                                  <span
+                                                    aria-hidden="true"
+                                                    className="h-full w-[1.5px] rounded-b-full bg-[var(--rail-color)] transition-colors group-hover/rail:bg-[var(--ink-muted)]"
+                                                    style={{ "--rail-color": branchLineColor } as React.CSSProperties}
+                                                  />
+                                                </button>
+                                              ) : (
+                                                <span
+                                                  aria-hidden="true"
+                                                  className="pointer-events-none absolute bottom-1 left-[7.25px] top-0 w-[1.5px] rounded-b-full"
+                                                  style={{ backgroundColor: branchLineColor }}
+                                                />
+                                              )}
+                                              <div
+                                                data-nested="true"
+                                                data-collapsed={branchDrawerCollapsed ? "true" : "false"}
+                                                className="thread-drawer-content"
+                                              >
+                                              {showBranchComposer && renderInlineReplyComposer(2)}
 
-                                          {branch.subReplies.length > 0 && (
-                                            <div className="space-y-0.5">
-                                              {branch.subReplies.map((sub) => {
-                                                const subKey =
-                                                  postKeysRef.current.get(sub.slot.id) ?? sub.slot.id;
-                                                const showSubComposer = Boolean(
-                                                  activeReply && activeReply.postId === sub.slot.id
-                                                );
-                                                return (
-                                                  <div key={subKey} className="min-w-0">
-                                                    {renderPost(sub.slot, root.id, {
-                                                      replyDepth: 2,
-                                                      hasThreadBelow: false,
-                                                      showReplyTo: sub.showReplyTo,
-                                                    })}
-                                                    {showSubComposer && renderInlineReplyComposer(2)}
-                                                  </div>
-                                                );
-                                              })}
+                                              {branch.subReplies.length > 0 && (
+                                                <div className="space-y-0.5">
+                                                  {branch.subReplies.map((sub) => {
+                                                    const subKey =
+                                                      postKeysRef.current.get(sub.slot.id) ??
+                                                      sub.slot.id;
+                                                    const showSubComposer = Boolean(
+                                                      activeReply &&
+                                                        activeReply.postId === sub.slot.id
+                                                    );
+                                                    return (
+                                                      <div key={subKey} className="min-w-0">
+                                                        {renderPost(sub.slot, root.id, {
+                                                          replyDepth: 2,
+                                                          hasThreadBelow: false,
+                                                          showReplyTo: sub.showReplyTo,
+                                                        })}
+                                                        {showSubComposer &&
+                                                          renderInlineReplyComposer(2)}
+                                                      </div>
+                                                    );
+                                                  })}
+                                                </div>
+                                              )}
+                                              </div>
                                             </div>
-                                          )}
+                                          </div>
                                         </div>
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
                             </div>
-                          )}
+                          </div>
                         </div>
                       </div>
                     )}

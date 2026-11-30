@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Eye,
   EyeOff,
@@ -38,11 +39,14 @@ interface AuthorCardProps {
   hasThreadBelow?: boolean;
   replyToName?: string | null;
   replyCount?: number;
+  collapsibleReplyCount?: number;
+  repliesCollapsed?: boolean;
   isNew?: boolean;
   isReplying?: boolean;
   onAvatarClick?: () => void;
   onReplyClick?: () => void;
   onReplySlot?: (slotId: string, rootId: string, displayName: string) => void;
+  onToggleCollapseReplies?: (slotId: string) => void;
   onSaveRedline?: (postId: string, nextContent: string) => Promise<boolean>;
   onToggleVote: (slotId: string) => void;
   onToggleHide?: (slotId: string, hide: boolean) => void;
@@ -71,11 +75,14 @@ export const AuthorCard = React.memo(function AuthorCard({
   hasThreadBelow = false,
   replyToName,
   replyCount = 0,
+  collapsibleReplyCount = 0,
+  repliesCollapsed = false,
   isNew = false,
   isReplying = false,
   onAvatarClick,
   onReplyClick,
   onReplySlot,
+  onToggleCollapseReplies,
   onSaveRedline,
   onToggleVote,
   onToggleHide,
@@ -179,6 +186,25 @@ export const AuthorCard = React.memo(function AuthorCard({
   const depth: 0 | 1 | 2 = replyDepth ?? (isReply ? 1 : 0);
   const isNestedReply = depth > 0;
   const isDeepReply = depth >= 2;
+  const canCollapseReplies = collapsibleReplyCount > 0 && Boolean(onToggleCollapseReplies);
+  const collapseToggleLabel = repliesCollapsed
+    ? isZh
+      ? `展开 ${collapsibleReplyCount} 条${isReply ? "回复" : "评论"}`
+      : `Show ${collapsibleReplyCount} ${
+          isReply
+            ? collapsibleReplyCount === 1 ? "reply" : "replies"
+            : collapsibleReplyCount === 1 ? "comment" : "comments"
+        }`
+    : isZh
+      ? `收起 ${collapsibleReplyCount} 条${isReply ? "回复" : "评论"}`
+      : `Collapse ${collapsibleReplyCount} ${
+          isReply
+            ? collapsibleReplyCount === 1 ? "reply" : "replies"
+            : collapsibleReplyCount === 1 ? "comment" : "comments"
+        }`;
+  const threadLineColor = `color-mix(in srgb, ${hex} ${
+    isNestedReply ? "20%" : "26%"
+  }, var(--border-hairline))`;
 
   const bodyTextClass = isDeepReply
     ? "text-[13px] leading-[1.4] text-[var(--ink-primary)]/88 [&_p]:my-0 [&_p]:text-[13px] [&_p]:leading-[1.4] [&_ul]:text-[13px] [&_ol]:text-[13px]"
@@ -249,17 +275,37 @@ export const AuthorCard = React.memo(function AuthorCard({
             />
           )}
           {!isDeepReply && hasThreadBelow && (
-            <span
-              aria-hidden="true"
-              className={`mt-1.5 flex-1 rounded-t-full ${
-                isNestedReply ? "min-h-2 w-[1.5px]" : "min-h-3 w-0.5"
-              }`}
-              style={{
-                backgroundColor: `color-mix(in srgb, ${hex} ${
-                  isNestedReply ? "20%" : "26%"
-                }, var(--border-hairline))`,
-              }}
-            />
+            canCollapseReplies && onToggleCollapseReplies ? (
+              <button
+                type="button"
+                onClick={() => onToggleCollapseReplies(slot.id)}
+                aria-label={collapseToggleLabel}
+                title={collapseToggleLabel}
+                aria-expanded={!repliesCollapsed}
+                tabIndex={repliesCollapsed ? -1 : undefined}
+                className={`group/upper-rail mt-1.5 flex w-4 flex-1 justify-center ${
+                  repliesCollapsed ? "pointer-events-none" : "cursor-pointer"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  data-collapsed={repliesCollapsed ? "true" : "false"}
+                  data-nested={isNestedReply ? "true" : "false"}
+                  className={`thread-upper-rail h-full rounded-t-full bg-[var(--rail-color)] group-hover/upper-rail:bg-[var(--ink-muted)] ${
+                    isNestedReply ? "min-h-2 w-[1.5px]" : "min-h-3 w-[2px]"
+                  }`}
+                  style={{ "--rail-color": threadLineColor } as React.CSSProperties}
+                />
+              </button>
+            ) : (
+              <span
+                aria-hidden="true"
+                className={`mt-1.5 flex-1 rounded-t-full ${
+                  isNestedReply ? "min-h-2 w-[1.5px]" : "min-h-3 w-[2px]"
+                }`}
+                style={{ backgroundColor: threadLineColor }}
+              />
+            )
           )}
         </div>
 
@@ -271,59 +317,148 @@ export const AuthorCard = React.memo(function AuthorCard({
         >
           {/* Author Header Line */}
           <header className="flex items-start justify-between gap-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-snug">
-              <span
-                className={`min-w-0 truncate tracking-[-0.01em] ${
-                  isDeepReply
-                    ? "text-[12.5px] font-semibold text-[var(--ink-primary)]/85"
-                    : isNestedReply
-                      ? "text-[13px] font-semibold text-[var(--ink-primary)]/90"
-                      : "text-[14px] font-bold text-[var(--ink-primary)] sm:text-[15px]"
-                }`}
-                title={slot.displayName}
+            {canCollapseReplies && onToggleCollapseReplies ? (
+              <button
+                type="button"
+                onClick={() => onToggleCollapseReplies(slot.id)}
+                aria-expanded={!repliesCollapsed}
+                aria-label={collapseToggleLabel}
+                title={collapseToggleLabel}
+                className="group/hdr -mx-1.5 -my-0.5 flex min-w-0 flex-1 cursor-pointer flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg px-1.5 py-0.5 text-left leading-snug transition-colors hover:bg-[var(--bg-subtle)]/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)]/20"
               >
-                {slot.displayName}
-              </span>
+                <span
+                  className={`min-w-0 truncate tracking-[-0.01em] ${
+                    isDeepReply
+                      ? "text-[12.5px] font-semibold text-[var(--ink-primary)]/85"
+                      : isNestedReply
+                        ? "text-[13px] font-semibold text-[var(--ink-primary)]/90"
+                        : "text-[14px] font-bold text-[var(--ink-primary)] sm:text-[15px]"
+                  }`}
+                  title={slot.displayName}
+                >
+                  {slot.displayName}
+                </span>
 
-              {slot.isAgent && (
-                <span className="shrink-0 rounded-full border border-blue-500/25 bg-blue-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold tracking-wide text-blue-700 dark:text-blue-300">
-                  BOT
-                </span>
-              )}
-              {slot.isHost && (
-                <span className="shrink-0 rounded-full border border-amber-500/25 bg-amber-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold tracking-wide text-amber-800 dark:text-amber-300">
-                  {isZh ? "主持" : "HOST"}
-                </span>
-              )}
-              {slot.isMine && !slot.isHost && (
-                <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-px text-[10px] font-medium text-[var(--ink-muted)]">
-                  {isZh ? "你" : "you"}
-                </span>
-              )}
-              {slot.isHidden && (
-                <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-px text-[10px] font-medium text-[var(--ink-muted)]">
-                  {isZh ? "已隐藏" : "Hidden"}
-                </span>
-              )}
-              {edited && (
-                <span className="shrink-0 rounded-full bg-red-500/10 px-1.5 py-px text-[10px] font-medium text-red-600 dark:text-red-400">
-                  {isZh ? "已修订" : "Edited"}
-                </span>
-              )}
+                {slot.isAgent && (
+                  <span className="shrink-0 rounded-full border border-blue-500/25 bg-blue-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold tracking-wide text-blue-700 dark:text-blue-300">
+                    BOT
+                  </span>
+                )}
+                {slot.isHost && (
+                  <span className="shrink-0 rounded-full border border-amber-500/25 bg-amber-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold tracking-wide text-amber-800 dark:text-amber-300">
+                    {isZh ? "主持" : "HOST"}
+                  </span>
+                )}
+                {slot.isMine && !slot.isHost && (
+                  <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-px text-[10px] font-medium text-[var(--ink-muted)]">
+                    {isZh ? "你" : "you"}
+                  </span>
+                )}
+                {slot.isHidden && (
+                  <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-px text-[10px] font-medium text-[var(--ink-muted)]">
+                    {isZh ? "已隐藏" : "Hidden"}
+                  </span>
+                )}
+                {edited && (
+                  <span className="shrink-0 rounded-full bg-red-500/10 px-1.5 py-px text-[10px] font-medium text-red-600 dark:text-red-400">
+                    {isZh ? "已修订" : "Edited"}
+                  </span>
+                )}
 
-              <span
-                aria-hidden="true"
-                className={`${isReply ? "text-[11px]" : "text-xs"} text-[var(--ink-muted)]`}
-              >
-                ·
-              </span>
-              <time
-                className={`whitespace-nowrap ${isReply ? "text-[11px]" : "text-xs"} text-[var(--ink-muted)]`}
-                dateTime={slot.createdAt}
-              >
-                {formatRelativeTime(slot.createdAt, undefined, locale)}
-              </time>
-            </div>
+                <span
+                  aria-hidden="true"
+                  className={`${isReply ? "text-[11px]" : "text-xs"} text-[var(--ink-muted)]`}
+                >
+                  ·
+                </span>
+                <time
+                  className={`whitespace-nowrap ${isReply ? "text-[11px]" : "text-xs"} text-[var(--ink-muted)]`}
+                  dateTime={slot.createdAt}
+                >
+                  {formatRelativeTime(slot.createdAt, undefined, locale)}
+                </time>
+
+                <span
+                  className={`inline-flex shrink-0 items-center gap-0.5 rounded-full transition-colors ${
+                    repliesCollapsed
+                      ? "ml-0.5 bg-[var(--bg-subtle)] px-1.5 py-px text-[10.5px] font-medium text-[var(--ink-secondary)] group-hover/hdr:bg-[var(--bg-hover)] group-hover/hdr:text-[var(--ink-primary)]"
+                      : "text-[var(--ink-muted)]/60 group-hover/hdr:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  <ChevronDown
+                    aria-hidden="true"
+                    className={`size-3 transition-transform duration-200 motion-reduce:transition-none ${
+                      repliesCollapsed ? "-rotate-90" : "rotate-0"
+                    }`}
+                  />
+                  {repliesCollapsed && (
+                    <span className="tabular-nums">
+                      {isZh
+                        ? `${collapsibleReplyCount} 条${isReply ? "回复" : "评论"}`
+                        : `${collapsibleReplyCount} ${
+                            isReply
+                              ? collapsibleReplyCount === 1 ? "reply" : "replies"
+                              : collapsibleReplyCount === 1 ? "comment" : "comments"
+                          }`}
+                    </span>
+                  )}
+                </span>
+              </button>
+            ) : (
+              <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-snug">
+                <span
+                  className={`min-w-0 truncate tracking-[-0.01em] ${
+                    isDeepReply
+                      ? "text-[12.5px] font-semibold text-[var(--ink-primary)]/85"
+                      : isNestedReply
+                        ? "text-[13px] font-semibold text-[var(--ink-primary)]/90"
+                        : "text-[14px] font-bold text-[var(--ink-primary)] sm:text-[15px]"
+                  }`}
+                  title={slot.displayName}
+                >
+                  {slot.displayName}
+                </span>
+
+                {slot.isAgent && (
+                  <span className="shrink-0 rounded-full border border-blue-500/25 bg-blue-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold tracking-wide text-blue-700 dark:text-blue-300">
+                    BOT
+                  </span>
+                )}
+                {slot.isHost && (
+                  <span className="shrink-0 rounded-full border border-amber-500/25 bg-amber-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold tracking-wide text-amber-800 dark:text-amber-300">
+                    {isZh ? "主持" : "HOST"}
+                  </span>
+                )}
+                {slot.isMine && !slot.isHost && (
+                  <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-px text-[10px] font-medium text-[var(--ink-muted)]">
+                    {isZh ? "你" : "you"}
+                  </span>
+                )}
+                {slot.isHidden && (
+                  <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-px text-[10px] font-medium text-[var(--ink-muted)]">
+                    {isZh ? "已隐藏" : "Hidden"}
+                  </span>
+                )}
+                {edited && (
+                  <span className="shrink-0 rounded-full bg-red-500/10 px-1.5 py-px text-[10px] font-medium text-red-600 dark:text-red-400">
+                    {isZh ? "已修订" : "Edited"}
+                  </span>
+                )}
+
+                <span
+                  aria-hidden="true"
+                  className={`${isReply ? "text-[11px]" : "text-xs"} text-[var(--ink-muted)]`}
+                >
+                  ·
+                </span>
+                <time
+                  className={`whitespace-nowrap ${isReply ? "text-[11px]" : "text-xs"} text-[var(--ink-muted)]`}
+                  dateTime={slot.createdAt}
+                >
+                  {formatRelativeTime(slot.createdAt, undefined, locale)}
+                </time>
+              </div>
+            )}
 
             {isHostViewer && onToggleHide && (
               <button
