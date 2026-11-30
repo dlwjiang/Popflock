@@ -14,11 +14,13 @@ import {
 } from "./polls";
 import {
   MAX_POST_LENGTH,
+  MAX_SLOT_VOTERS,
   type AuthorColorId,
   type CacheRecord,
   type PinnedAiSummary,
   type PublicCacheView,
   type PublicSlotView,
+  type PublicVoter,
   type SlotRecord,
   type UserCacheSummary,
   type UserProfileRecord,
@@ -288,7 +290,7 @@ function sanitizePinnedAiSummary(raw: unknown): PinnedAiSummary | null {
 
 function clampTtlHours(hours: number | undefined): number {
   if (typeof hours !== "number" || !Number.isFinite(hours)) return 24;
-  return Math.max(1, Math.min(720, Math.round(hours)));
+  return Math.max(0.25, Math.min(720, Math.round(hours * 4) / 4));
 }
 
 function validatePinOrThrow(pin: unknown): string {
@@ -949,7 +951,7 @@ class SupabaseCacheBackend implements CacheBackend {
 
     if (cacheErr) {
       if (cacheErr.code === "23505") {
-        throw new ApiError(409, "SLUG_TAKEN", "That two-word cache already exists.");
+        throw new ApiError(409, "SLUG_TAKEN", "That two-word flock already exists.");
       }
       throw new ApiError(500, "DB_ERROR", `Failed to create cache: ${cacheErr.message}`);
     }
@@ -1466,12 +1468,43 @@ function buildPublicView(
   );
   const voteCounts = new Map<string, number>();
   const myVotedTargets = new Set<string>();
+  const votersByTarget = new Map<string, PublicVoter[]>();
+  const seenVoterAuthorsByTarget = new Map<string, Set<string>>();
 
-  for (const vote of bundle.votes) {
+  // Sort most-recent-first (reversing first so same-millisecond votes stay newest-first).
+  const sortedVotes = [...bundle.votes]
+    .reverse()
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+
+  for (const vote of sortedVotes) {
     if (!activeVotableSlotIds.has(vote.targetSlotId)) continue;
     voteCounts.set(vote.targetSlotId, (voteCounts.get(vote.targetSlotId) ?? 0) + 1);
     if (ownedSlotIds.has(vote.voterSlotId)) {
       myVotedTargets.add(vote.targetSlotId);
+    }
+
+    const voters = votersByTarget.get(vote.targetSlotId) ?? [];
+    if (voters.length < MAX_SLOT_VOTERS) {
+      const voterSlot = slotById.get(vote.voterSlotId);
+      if (voterSlot) {
+        const voterAnchor = authorAnchors.get(voterSlot.authorTokenHash) ?? voterSlot;
+        let seen = seenVoterAuthorsByTarget.get(vote.targetSlotId);
+        if (!seen) {
+          seen = new Set<string>();
+          seenVoterAuthorsByTarget.set(vote.targetSlotId, seen);
+        }
+        if (!seen.has(voterAnchor.id)) {
+          seen.add(voterAnchor.id);
+          voters.push({
+            authorId: voterAnchor.id,
+            displayName: voterAnchor.displayName,
+            colorId: voterAnchor.colorId,
+            avatarId: voterAnchor.avatarId ?? null,
+            isAgent: voterAnchor.isAgent,
+          });
+          votersByTarget.set(vote.targetSlotId, voters);
+        }
+      }
     }
   }
 
@@ -1509,6 +1542,7 @@ function buildPublicView(
       isHidden: slot.isHidden,
       voteCount: voteCounts.get(slot.id) ?? 0,
       votedByMe: myVotedTargets.has(slot.id),
+      voters: votersByTarget.get(slot.id) ?? [],
       createdAt: slot.createdAt,
       updatedAt: slot.updatedAt,
     });

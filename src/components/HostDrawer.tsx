@@ -310,18 +310,19 @@ export function HostDrawer({
                   : "Adds time to the current freeze deadline. Expired flocks stay readable as a frozen archive."}
               </p>
             </div>
-            <div className="flex gap-1.5">
+            <div className="grid grid-cols-4 gap-1.5">
               {[
-                { hours: 24, label: isZh ? "+24 小时" : "+24h" },
-                { hours: 72, label: isZh ? "+3 天" : "+3d" },
-                { hours: 168, label: isZh ? "+7 天" : "+7d" },
+                { hours: 0.25, label: isZh ? "+15分" : "+15m" },
+                { hours: 1, label: isZh ? "+1小时" : "+1h" },
+                { hours: 24, label: isZh ? "+24小时" : "+24h" },
+                { hours: 168, label: isZh ? "+7天" : "+7d" },
               ].map((opt) => (
                 <button
                   key={opt.hours}
                   type="button"
                   disabled={ttlPending !== null}
                   onClick={() => extendFreeze(opt.hours)}
-                  className="min-w-0 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                  className="min-w-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                 >
                   {ttlPending === opt.hours ? (isZh ? "延长中…" : "Adding…") : opt.label}
                 </button>

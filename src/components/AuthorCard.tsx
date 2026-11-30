@@ -18,7 +18,7 @@ import { useLocale } from "@/lib/i18n";
 import { computePollSummary } from "@/lib/polls";
 import { hasRedlineEdits } from "@/lib/redline";
 import type { MentionTarget } from "@/lib/mentions";
-import { MAX_POST_LENGTH, type PublicSlotView } from "@/lib/types";
+import { MAX_POST_LENGTH, type PublicSlotView, type PublicVoter } from "@/lib/types";
 import { AvatarBadge } from "./AvatarBadge";
 import { CharLimitIndicator } from "./CharLimitIndicator";
 import { EmojiPickerButton } from "./EmojiPickerButton";
@@ -61,6 +61,73 @@ const LIKE_SPARKS = [
   { x: "-12px", y: "7px", color: "#f59e0b", delay: "35ms" },
   { x: "-12px", y: "-7px", color: "#18B48B", delay: "20ms" },
 ] as const;
+
+function VoterAvatarStack({
+  voters,
+  totalCount,
+  maxVisible,
+  compact = false,
+  verb,
+  isZh,
+}: {
+  voters: readonly PublicVoter[] | undefined;
+  totalCount: number;
+  maxVisible: number;
+  compact?: boolean;
+  verb: "liked" | "voted";
+  isZh: boolean;
+}) {
+  if (!voters || voters.length === 0 || totalCount <= 0) return null;
+  const visible = voters.slice(0, maxVisible);
+  const overflow = Math.max(0, totalCount - visible.length);
+  const names = visible.map((v) => v.displayName);
+  const summaryLabel = isZh
+    ? overflow > 0
+      ? `${names.join("、")} 等 ${totalCount} 人${verb === "liked" ? "赞了" : "投了此项"}`
+      : `${names.join("、")} ${verb === "liked" ? "赞了" : "投了此项"}`
+    : overflow > 0
+      ? `${verb === "liked" ? "Liked" : "Voted"} by ${names.join(", ")} and ${overflow} ${
+          overflow === 1 ? "other" : "others"
+        }`
+      : `${verb === "liked" ? "Liked" : "Voted"} by ${names.join(", ")}`;
+
+  return (
+    <span
+      role="group"
+      aria-label={summaryLabel}
+      title={summaryLabel}
+      className={`inline-flex shrink-0 items-center ${compact ? "-space-x-1" : "-space-x-1.5"}`}
+    >
+      {visible.map((voter, idx) => (
+        <span
+          key={voter.authorId}
+          style={{ zIndex: visible.length - idx }}
+          className="relative inline-flex rounded-full transition-[scale] duration-150 motion-reduce:transition-none hover:z-20 hover:scale-115"
+        >
+          <AvatarBadge
+            seed={voter.authorId}
+            avatarId={voter.avatarId ?? undefined}
+            isAgent={voter.isAgent}
+            colorHex={getAuthorColor(voter.colorId).hex}
+            size={compact ? "2xs" : "xs"}
+            title={voter.displayName}
+            className="rounded-full ring-[1.5px] ring-[var(--bg-card)]"
+          />
+        </span>
+      ))}
+      {overflow > 0 && (
+        <span
+          aria-hidden="true"
+          className={`relative z-0 inline-flex items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] font-semibold tabular-nums text-[var(--ink-secondary)] ring-[1.5px] ring-[var(--bg-card)] ${
+            compact ? "h-4 min-w-4 px-1 text-[9px]" : "h-5 min-w-5 px-1 text-[10px]"
+          }`}
+        >
+          +{overflow}
+        </span>
+      )}
+    </span>
+  );
+}
 
 export const AuthorCard = React.memo(function AuthorCard({
   slot,
@@ -645,14 +712,24 @@ export const AuthorCard = React.memo(function AuthorCard({
                     </span>
 
                     {showFill && (
-                      <span
-                        className={`font-mono-code relative z-10 shrink-0 tabular-nums text-xs ${
-                          opt.votedByMe || opt.isLeader
-                            ? "font-bold text-[var(--ink-primary)]"
-                            : "font-medium text-[var(--ink-muted)]"
-                        }`}
-                      >
-                        {opt.percent}%
+                      <span className="relative z-10 flex shrink-0 items-center gap-2">
+                        <VoterAvatarStack
+                          voters={opt.slot.voters}
+                          totalCount={opt.votes}
+                          maxVisible={3}
+                          compact
+                          verb="voted"
+                          isZh={isZh}
+                        />
+                        <span
+                          className={`font-mono-code tabular-nums text-xs ${
+                            opt.votedByMe || opt.isLeader
+                              ? "font-bold text-[var(--ink-primary)]"
+                              : "font-medium text-[var(--ink-muted)]"
+                          }`}
+                        >
+                          {opt.percent}%
+                        </span>
                       </span>
                     )}
                   </button>
@@ -682,10 +759,10 @@ export const AuthorCard = React.memo(function AuthorCard({
           {/* Action Row */}
           {!isEditing && (
             <footer
-              className={`flex items-center ${
+              className={`flex flex-wrap items-center ${
                 isReply
-                  ? "mt-1 -ml-1.5 gap-0.5 text-[var(--ink-muted)]/85 sm:gap-3.5"
-                  : "mt-2 -ml-2 gap-1 text-[var(--ink-muted)] sm:gap-5"
+                  ? "mt-1 -ml-1.5 gap-x-0.5 gap-y-1 text-[var(--ink-muted)]/85 sm:gap-x-3.5"
+                  : "mt-2 -ml-2 gap-x-1 gap-y-1 text-[var(--ink-muted)] sm:gap-x-5"
               }`}
             >
               {/* Reply */}
@@ -717,66 +794,76 @@ export const AuthorCard = React.memo(function AuthorCard({
                 </button>
               )}
 
-              {/* Like (independent of polls, 1 per user per post) */}
-              <button
-                type="button"
-                aria-pressed={slot.votedByMe}
-                aria-label={`${voteLabel} · ${isZh ? `${slot.voteCount} 赞` : `${slot.voteCount} likes`}`}
-                title={voteLabel}
-                disabled={isFrozen || slot.isHidden}
-                onClick={handleLikeClick}
-                className={`group/like relative inline-flex items-center gap-1 rounded-full transition active:scale-95 disabled:opacity-45 ${
-                  isReply ? "h-9 px-2 text-[11px] sm:h-7 sm:px-1.5" : "h-9 px-2.5 text-xs sm:h-8 sm:px-2"
-                } ${
-                  slot.votedByMe
-                    ? "font-semibold text-rose-600 dark:text-rose-400"
-                    : "hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
-                }`}
-              >
-                <span className="relative inline-flex items-center justify-center">
-                  {showLikeBurst && (
-                    <>
-                      <span
-                        key={`ring-${likeBurstKey}`}
-                        aria-hidden="true"
-                        className="animate-like-ring pointer-events-none absolute inset-[-5px] rounded-full border-[1.5px] border-rose-500/75"
-                      />
-                      {LIKE_SPARKS.map((spark, idx) => (
+              {/* Like (independent of polls, 1 per user per post) + overlapping liker avatars */}
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-pressed={slot.votedByMe}
+                  aria-label={`${voteLabel} · ${isZh ? `${slot.voteCount} 赞` : `${slot.voteCount} likes`}`}
+                  title={voteLabel}
+                  disabled={isFrozen || slot.isHidden}
+                  onClick={handleLikeClick}
+                  className={`group/like relative inline-flex items-center gap-1 rounded-full transition active:scale-95 disabled:opacity-45 ${
+                    isReply ? "h-9 px-2 text-[11px] sm:h-7 sm:px-1.5" : "h-9 px-2.5 text-xs sm:h-8 sm:px-2"
+                  } ${
+                    slot.votedByMe
+                      ? "font-semibold text-rose-600 dark:text-rose-400"
+                      : "hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                  }`}
+                >
+                  <span className="relative inline-flex items-center justify-center">
+                    {showLikeBurst && (
+                      <>
                         <span
-                          key={`spark-${likeBurstKey}-${idx}`}
+                          key={`ring-${likeBurstKey}`}
                           aria-hidden="true"
-                          className="animate-like-spark pointer-events-none absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full"
-                          style={
-                            {
-                              backgroundColor: spark.color,
-                              animationDelay: spark.delay,
-                              "--spark-x": spark.x,
-                              "--spark-y": spark.y,
-                            } as React.CSSProperties
-                          }
+                          className="animate-like-ring pointer-events-none absolute inset-[-5px] rounded-full border-[1.5px] border-rose-500/75"
                         />
-                      ))}
-                    </>
-                  )}
-                  <Heart
-                    key={showLikeBurst ? `heart-${likeBurstKey}` : "heart-rest"}
-                    aria-hidden="true"
-                    className={`transition-transform duration-150 group-hover/like:scale-110 ${
-                      isReply ? "size-[14px]" : "size-[16px]"
-                    } ${slot.votedByMe ? "fill-current" : ""} ${
-                      showLikeBurst ? "animate-like-heart" : ""
-                    }`}
-                  />
-                </span>
-                {slot.voteCount > 0 && (
-                  <span
-                    key={showLikeBurst ? `count-${likeBurstKey}` : "count-rest"}
-                    className={`tabular-nums ${showLikeBurst ? "animate-like-count" : ""}`}
-                  >
-                    {slot.voteCount}
+                        {LIKE_SPARKS.map((spark, idx) => (
+                          <span
+                            key={`spark-${likeBurstKey}-${idx}`}
+                            aria-hidden="true"
+                            className="animate-like-spark pointer-events-none absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full"
+                            style={
+                              {
+                                backgroundColor: spark.color,
+                                animationDelay: spark.delay,
+                                "--spark-x": spark.x,
+                                "--spark-y": spark.y,
+                              } as React.CSSProperties
+                            }
+                          />
+                        ))}
+                      </>
+                    )}
+                    <Heart
+                      key={showLikeBurst ? `heart-${likeBurstKey}` : "heart-rest"}
+                      aria-hidden="true"
+                      className={`transition-transform duration-150 group-hover/like:scale-110 ${
+                        isReply ? "size-[14px]" : "size-[16px]"
+                      } ${slot.votedByMe ? "fill-current" : ""} ${
+                        showLikeBurst ? "animate-like-heart" : ""
+                      }`}
+                    />
                   </span>
-                )}
-              </button>
+                  {slot.voteCount > 0 && (
+                    <span
+                      key={showLikeBurst ? `count-${likeBurstKey}` : "count-rest"}
+                      className={`tabular-nums ${showLikeBurst ? "animate-like-count" : ""}`}
+                    >
+                      {slot.voteCount}
+                    </span>
+                  )}
+                </button>
+                <VoterAvatarStack
+                  voters={slot.voters}
+                  totalCount={slot.voteCount}
+                  maxVisible={isReply ? 4 : 5}
+                  compact={isReply}
+                  verb="liked"
+                  isZh={isZh}
+                />
+              </div>
 
               {/* Edit (shows history) */}
               {canEdit && (

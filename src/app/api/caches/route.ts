@@ -18,6 +18,9 @@ export async function POST(req: Request) {
     }
 
     const body = await parseJsonBody<CreateCacheInput>(req);
+    if (body.slug !== undefined && body.slug !== null && typeof body.slug !== "string") {
+      throw new ApiError(400, "INVALID_SLUG", "slug must be a string.");
+    }
     if (body.prompt !== undefined && typeof body.prompt !== "string") {
       throw new ApiError(400, "INVALID_PROMPT", "prompt must be a string.");
     }
@@ -39,6 +42,7 @@ export async function POST(req: Request) {
     const profile = user ? await getUserProfile(user.id) : null;
 
     const result = await createCache({
+      slug: typeof body.slug === "string" && body.slug.trim() ? body.slug : undefined,
       prompt: body.prompt,
       pollOptions: Array.isArray(body.pollOptions)
         ? body.pollOptions.filter((v): v is string => typeof v === "string")

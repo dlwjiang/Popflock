@@ -712,6 +712,177 @@ body {
   transition: opacity 190ms ease-in 0ms;
 }
 
+/* Tactile split-flap analog countdown clock */
+@keyframes flipFlapTop {
+  0% {
+    transform: rotateX(0deg);
+    filter: brightness(1);
+  }
+  100% {
+    transform: rotateX(-90deg);
+    filter: brightness(0.62);
+  }
+}
+
+@keyframes flipFlapBottom {
+  0% {
+    transform: rotateX(90deg);
+    filter: brightness(1.18);
+  }
+  100% {
+    transform: rotateX(0deg);
+    filter: brightness(1);
+  }
+}
+
+.flip-clock-digit {
+  --flip-top-bg: #262522;
+  --flip-bottom-bg: #1d1c19;
+  --flip-fg: #faf9f6;
+  --flip-border: rgba(24, 24, 27, 0.28);
+  --flip-crease: rgba(0, 0, 0, 0.56);
+  --flip-hinge: rgba(255, 255, 255, 0.24);
+  --flip-sheen: rgba(255, 255, 255, 0.09);
+
+  position: relative;
+  display: inline-block;
+  width: 15px;
+  height: 22px;
+  border-radius: 4px;
+  perspective: 140px;
+  background-color: var(--flip-bottom-bg);
+  box-shadow:
+    0 1px 1.5px rgba(0, 0, 0, 0.22),
+    inset 0 0 0 0.5px var(--flip-border);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+@media (min-width: 640px) {
+  .flip-clock-digit {
+    width: 17px;
+    height: 24px;
+  }
+}
+
+[data-theme="dark"] .flip-clock-digit {
+  --flip-top-bg: #2b2a26;
+  --flip-bottom-bg: #21201d;
+  --flip-fg: #f4f4f0;
+  --flip-border: rgba(255, 255, 255, 0.12);
+  --flip-crease: rgba(0, 0, 0, 0.7);
+  --flip-hinge: rgba(255, 255, 255, 0.2);
+  --flip-sheen: rgba(255, 255, 255, 0.08);
+}
+
+.flip-clock-digit[data-tone="urgent"] {
+  --flip-top-bg: #451d07;
+  --flip-bottom-bg: #361504;
+  --flip-fg: #fef3c7;
+  --flip-border: rgba(217, 119, 6, 0.45);
+  --flip-hinge: rgba(251, 191, 36, 0.45);
+}
+
+.flip-clock-digit[data-tone="critical"] {
+  --flip-top-bg: #540b21;
+  --flip-bottom-bg: #420718;
+  --flip-fg: #ffe4e6;
+  --flip-border: rgba(225, 29, 72, 0.5);
+  --flip-hinge: rgba(251, 113, 133, 0.48);
+}
+
+.flip-half {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 50%;
+  overflow: hidden;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.flip-half-top {
+  top: 0;
+  border-radius: 4px 4px 0 0;
+  background-color: var(--flip-top-bg);
+  box-shadow: inset 0 1px 0 var(--flip-sheen);
+}
+
+.flip-half-bottom {
+  bottom: 0;
+  border-radius: 0 0 4px 4px;
+  background-color: var(--flip-bottom-bg);
+}
+
+.flip-glyph {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 200%;
+  color: var(--flip-fg);
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+
+@media (min-width: 640px) {
+  .flip-glyph {
+    font-size: 13.5px;
+  }
+}
+
+.flip-half-bottom .flip-glyph {
+  transform: translateY(-50%);
+}
+
+.flip-flap-top {
+  z-index: 3;
+  transform-origin: center bottom;
+  will-change: transform, filter;
+  animation: flipFlapTop 185ms cubic-bezier(0.37, 0.01, 0.94, 0.35) forwards;
+}
+
+.flip-flap-bottom {
+  z-index: 4;
+  transform-origin: center top;
+  will-change: transform, filter;
+  animation: flipFlapBottom 195ms cubic-bezier(0.15, 0.45, 0.28, 1) 180ms both;
+}
+
+/* Horizontal mechanical split line and side hinge pins */
+.flip-hinge-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  margin-top: -0.5px;
+  background-color: var(--flip-crease);
+  z-index: 6;
+  pointer-events: none;
+}
+
+.flip-hinge-line::before,
+.flip-hinge-line::after {
+  content: "";
+  position: absolute;
+  top: -1px;
+  width: 1.5px;
+  height: 3px;
+  border-radius: 0.5px;
+  background-color: var(--flip-hinge);
+}
+
+.flip-hinge-line::before {
+  left: 0.5px;
+}
+
+.flip-hinge-line::after {
+  right: 0.5px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .hero-stage-hold {
     opacity: 1 !important;
@@ -721,6 +892,16 @@ body {
   .thread-drawer,
   .thread-drawer-content {
     transition: none !important;
+  }
+
+  .flip-flap-top {
+    display: none !important;
+  }
+
+  .flip-flap-bottom {
+    animation: none !important;
+    transform: none !important;
+    filter: none !important;
   }
 
   .animate-subtle-pulse,

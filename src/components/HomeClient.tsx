@@ -779,15 +779,17 @@ export function HomeClient() {
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                      <div className="flex items-center gap-1.5">
-                        <Clock className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
                         <span className="text-xs text-[var(--ink-muted)]">
                           {isZh ? "自动冻结：" : "Freezes after:"}
                         </span>
                         {[
+                          { hours: 0.25, label: isZh ? "15 分钟" : "15m" },
+                          { hours: 1, label: isZh ? "1 小时" : "1h" },
+                          { hours: 6, label: isZh ? "6 小时" : "6h" },
                           { hours: 24, label: isZh ? "24 小时" : "24h" },
                           { hours: 168, label: isZh ? "7 天" : "7d" },
-                          { hours: 720, label: isZh ? "30 天" : "30d" },
                         ].map((opt) => (
                           <button
                             key={opt.hours}

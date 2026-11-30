@@ -81,10 +81,12 @@ import {
 import type { HostPatchInput } from "@/lib/store";
 import {
   MAX_POST_LENGTH,
+  MAX_SLOT_VOTERS,
   type AiOrganizeMode,
   type PinnedAiSummary,
   type PublicCacheView,
   type PublicSlotView,
+  type PublicVoter,
 } from "@/lib/types";
 
 const AiOrganizePanel = dynamic(
@@ -1507,15 +1509,43 @@ function CacheRoomContent({ slug }: { slug: string }) {
                 )?.id ?? null
               : null;
           const netVotesDelta = siblingToClear ? 0 : delta;
+          const myVoter: PublicVoter | null = base.me
+            ? {
+                authorId: base.me.slotId,
+                displayName: base.me.displayName,
+                colorId: base.me.colorId,
+                avatarId: base.me.avatarId ?? null,
+                isAgent: base.me.isAgent,
+              }
+            : null;
+          const patchVoters = (existing: PublicVoter[] | undefined, add: boolean): PublicVoter[] => {
+            const filtered = myVoter
+              ? (existing ?? []).filter((v) => v.authorId !== myVoter.authorId)
+              : [...(existing ?? [])];
+            if (add && myVoter) {
+              return [myVoter, ...filtered].slice(0, MAX_SLOT_VOTERS);
+            }
+            return filtered;
+          };
           return {
             ...base,
             myVotesUsed: Math.max(0, base.myVotesUsed + netVotesDelta),
             slots: base.slots.map((item) => {
               if (item.id === targetSlotId) {
-                return { ...item, votedByMe, voteCount: Math.max(0, item.voteCount + delta) };
+                return {
+                  ...item,
+                  votedByMe,
+                  voteCount: Math.max(0, item.voteCount + delta),
+                  voters: patchVoters(item.voters, votedByMe),
+                };
               }
               if (siblingToClear && item.id === siblingToClear) {
-                return { ...item, votedByMe: false, voteCount: Math.max(0, item.voteCount - 1) };
+                return {
+                  ...item,
+                  votedByMe: false,
+                  voteCount: Math.max(0, item.voteCount - 1),
+                  voters: patchVoters(item.voters, false),
+                };
               }
               return item;
             }),
@@ -1706,13 +1736,19 @@ function CacheRoomContent({ slug }: { slug: string }) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          slug,
           displayName: preferredName || undefined,
           avatarId: preferredAvatar || undefined,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast(apiMessage(data, ["Could not create a new flock.", "未能创建新的快闪群。"]));
+        if (res.status === 409 && data?.code === "SLUG_TAKEN") {
+          setClaimingEmpty(false);
+          await syncViewFromServer({ autoJoin: true });
+          return;
+        }
+        showToast(apiMessage(data, ["Could not create flock.", "未能创建快闪群。"]));
         setClaimingEmpty(false);
         return;
       }
@@ -1720,9 +1756,16 @@ function CacheRoomContent({ slug }: { slug: string }) {
         hostToken: data.hostToken,
         authorToken: data.authorToken,
       });
+      if (data.slug === slug && data.view) {
+        lastSyncedJsonRef.current = JSON.stringify(data.view);
+        confirmRoomView(data.view as PublicCacheView, false);
+        setStatus("ready");
+        setClaimingEmpty(false);
+        return;
+      }
       router.push(`/${data.slug}`);
     } catch {
-      showToast(["Network error creating flock.", "网络连接失败，未能创建新的快闪群。"]);
+      showToast(["Network error creating flock.", "网络连接失败，未能创建快闪群。"]);
       setClaimingEmpty(false);
     }
   };
@@ -1981,9 +2024,9 @@ function CacheRoomContent({ slug }: { slug: string }) {
           </h1>
           <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-muted)]">
             {isZh ? (
-              <>未找到 <span className="font-mono-code">/{slug}</span> 对应的快闪群（可能尚未创建，或已被主持人删除）。</>
+              <>未找到 <span className="font-mono-code">/{slug}</span> 对应的快闪群（可能尚未创建，或已被主持人删除）。你可以直接使用这个地址开启新群。</>
             ) : (
-              <>No flock exists at <span className="font-mono-code">/{slug}</span> (it may have been deleted by its host or hasn&apos;t been started yet).</>
+              <>No flock exists at <span className="font-mono-code">/{slug}</span> yet (or its host deleted it). You can claim this address and start one here.</>
             )}
           </p>
           <div className="mt-5 flex flex-col gap-2">
@@ -1995,8 +2038,8 @@ function CacheRoomContent({ slug }: { slug: string }) {
             >
               <Plus className="h-4 w-4" />
               {claimingEmpty
-                ? (isZh ? "创建中…" : "Creating…")
-                : (isZh ? "创建新的快闪群" : "Start a new flock")}
+                ? (isZh ? "创建中…" : "Starting…")
+                : (isZh ? `使用 /${slug} 创建` : `Start /${slug}`)}
             </button>
             <button
               type="button"

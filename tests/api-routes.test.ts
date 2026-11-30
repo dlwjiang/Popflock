@@ -11,7 +11,12 @@ import { PUT as putSlot } from "@/app/api/caches/[slug]/slot/route";
 import { POST as postVote } from "@/app/api/caches/[slug]/vote/route";
 import { subscribeCacheEvents } from "@/lib/events";
 import type { CreateCacheInput, CreateCacheResult, CreatePostResult, UpdateSlotResult } from "@/lib/store";
-import { MAX_POST_LENGTH, type PinnedAiSummary, type PublicCacheView } from "@/lib/types";
+import {
+  MAX_POST_LENGTH,
+  MAX_SLOT_VOTERS,
+  type PinnedAiSummary,
+  type PublicCacheView,
+} from "@/lib/types";
 import { isValidSlug } from "@/lib/words";
 
 const collection = "https://geocache.test/api/caches";
@@ -314,14 +319,12 @@ describe("post and reply routes", () => {
 });
 
 describe("cache creation and exports", () => {
-  it("always generates a two-word location server-side and returns tokens in headers", async () => {
+  it("generates a two-word location when omitted and returns tokens in headers", async () => {
     const { response, cache } = await createRoom({
-      slug: "custom-attempt",
       prompt: "Pick a route",
       displayName: "Maya",
     });
     expect(isValidSlug(cache.slug)).toBe(true);
-    expect(cache.slug).not.toBe("custom-attempt");
     expect(cache).toMatchObject({
       slug: cache.slug,
       hostToken: expect.any(String),
@@ -335,6 +338,53 @@ describe("cache creation and exports", () => {
     expect(response.headers.get("x-author-token")).toBe(cache.authorToken);
     expect(response.headers.get("x-host-token")).toBe(cache.hostToken);
     expect(cache.hostToken).not.toBe(cache.authorToken);
+  });
+
+  it("allows claiming an empty two-word slug, blocks overwriting active or frozen flocks, and reuses deleted slugs", async () => {
+    const invalidRes = await postCache(
+      jsonRequest(collection, "POST", { slug: "not-a-valid-three-word-slug" })
+    );
+    expect(invalidRes.status).toBe(400);
+    expect(await invalidRes.json()).toMatchObject({ code: "INVALID_SLUG" });
+
+    const { cache } = await createRoom({
+      slug: "silver-lynx",
+      prompt: "Claimed address",
+      displayName: "Maya",
+    });
+    expect(cache.slug).toBe("silver-lynx");
+
+    // Active flock cannot be overwritten
+    const activeConflict = await postCache(
+      jsonRequest(collection, "POST", { slug: "silver lynx" })
+    );
+    expect(activeConflict.status).toBe(409);
+    expect(await activeConflict.json()).toMatchObject({ code: "SLUG_TAKEN" });
+
+    // Frozen flock also cannot be overwritten
+    await patchHost(
+      jsonRequest(`${location}/host`, "PATCH", { isFrozen: true }, { "X-Host-Token": cache.hostToken }),
+      context
+    );
+    const frozenConflict = await postCache(
+      jsonRequest(collection, "POST", { slug: "silver-lynx" })
+    );
+    expect(frozenConflict.status).toBe(409);
+    expect(await frozenConflict.json()).toMatchObject({ code: "SLUG_TAKEN" });
+
+    // Once deleted by host, the slug is empty again and can be reclaimed
+    const delRes = await deleteHost(
+      new Request(`${location}/host`, {
+        method: "DELETE",
+        headers: { "X-Host-Token": cache.hostToken },
+      }),
+      context
+    );
+    expect(delRes.status).toBe(200);
+
+    const reclaimed = await createRoom({ slug: "silver-lynx", prompt: "Fresh flock" });
+    expect(reclaimed.cache.slug).toBe("silver-lynx");
+    expect(reclaimed.cache.view.prompt).toBe("Fresh flock");
   });
 
   it("serves JSON, Markdown and plain text with the saved content and format headers", async () => {
@@ -669,5 +719,61 @@ describe("host controls and AI Organize", () => {
     );
     expect(jsonPreferredRes.status).toBe(200);
     expect(jsonPreferredRes.headers.get("content-type")).toContain("application/json");
+  });
+
+  it("returns voter avatar metadata per liked post capped at MAX_SLOT_VOTERS and removes on unlike", async () => {
+    const { cache } = await createRoom({ displayName: "Host", avatarId: "corgi" });
+    const hostHeaders = { "X-Author-Token": cache.authorToken };
+    const postRes = await publish({ content: "Ship overlapping like avatars! 🚀" }, hostHeaders);
+    expect(postRes.status).toBe(201);
+    const created: CreatePostResult = await postRes.json();
+
+    // Create MAX_SLOT_VOTERS + 2 distinct likers (including host)
+    const likerTokens: string[] = [cache.authorToken];
+    for (let i = 0; i < MAX_SLOT_VOTERS + 1; i++) {
+      const voterPost = await publish({
+        content: `Comment ${i}`,
+        displayName: `Liker ${i}`,
+        avatarId: i % 2 === 0 ? "compass-bot" : "capybara",
+        isAgent: i % 2 === 0,
+      });
+      const data: CreatePostResult = await voterPost.json();
+      likerTokens.push(data.authorToken);
+    }
+
+    let lastView: PublicCacheView | null = null;
+    for (const token of likerTokens) {
+      const res = await postVote(
+        jsonRequest(`${location}/vote`, "POST", { targetSlotId: created.postId }, { "X-Author-Token": token }),
+        context
+      );
+      expect(res.status).toBe(200);
+      lastView = (await res.json()).view as PublicCacheView;
+    }
+
+    const likedSlot = lastView!.slots.find((s) => s.id === created.postId)!;
+    expect(likedSlot.voteCount).toBe(MAX_SLOT_VOTERS + 2);
+    expect(likedSlot.voters).toHaveLength(MAX_SLOT_VOTERS);
+    // Most recent liker appears first
+    expect(likedSlot.voters![0]).toMatchObject({
+      displayName: `Liker ${MAX_SLOT_VOTERS}`,
+      isAgent: MAX_SLOT_VOTERS % 2 === 0,
+    });
+
+    // Unliking removes the voter from the list
+    const unlikeRes = await postVote(
+      jsonRequest(
+        `${location}/vote`,
+        "POST",
+        { targetSlotId: created.postId },
+        { "X-Author-Token": likerTokens[likerTokens.length - 1] }
+      ),
+      context
+    );
+    expect(unlikeRes.status).toBe(200);
+    const afterUnlike = (await unlikeRes.json()).view as PublicCacheView;
+    const unlikedSlot = afterUnlike.slots.find((s) => s.id === created.postId)!;
+    expect(unlikedSlot.voteCount).toBe(MAX_SLOT_VOTERS + 1);
+    expect(unlikedSlot.voters!.some((v) => v.displayName === `Liker ${MAX_SLOT_VOTERS}`)).toBe(false);
   });
 });

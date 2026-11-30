@@ -108,6 +108,16 @@ export interface VoteRecord {
 
 export type MaskedSizeBucket = "empty" | "short" | "medium" | "long";
 
+export const MAX_SLOT_VOTERS = 8;
+
+export interface PublicVoter {
+  authorId: string;
+  displayName: string;
+  colorId: AuthorColorId;
+  avatarId?: string | null;
+  isAgent: boolean;
+}
+
 export interface PublicAuthorIdentity {
   slotId: string;
   displayName: string;
@@ -137,6 +147,7 @@ export interface PublicSlotView {
   isHidden: boolean;
   voteCount: number;
   votedByMe: boolean;
+  voters?: PublicVoter[];
   createdAt: string;
   updatedAt: string;
 }

@@ -421,6 +421,37 @@ describe("host controls and store lifecycle", () => {
     expect(replacement.view.slots[0].id).not.toBe(oldCache.view.slots[0].id);
   });
 
+  it("supports quarter-hour lifespans down to 15m and clamps out-of-range TTLs", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-02-01T12:00:00Z"));
+    const startMs = Date.now();
+
+    const sprint = await createCache({ slug, ttlHours: 0.25, prompt: "15m sprint" });
+    expect(Date.parse(sprint.view.expiresAt)).toBe(startMs + 15 * 60_000);
+
+    const extended = await updateHostSettings(
+      slug,
+      { hostToken: sprint.hostToken },
+      { extendHours: 0.25 }
+    );
+    expect(Date.parse(extended.expiresAt)).toBe(startMs + 30 * 60_000);
+
+    // Values below 15m clamp up to 15m (0.25h); values above 30d clamp to 720h
+    const clampedMin = await updateHostSettings(
+      slug,
+      { hostToken: sprint.hostToken },
+      { ttlHours: 0.05 }
+    );
+    expect(Date.parse(clampedMin.expiresAt)).toBe(startMs + 15 * 60_000);
+
+    const clampedMax = await updateHostSettings(
+      slug,
+      { hostToken: sprint.hostToken },
+      { ttlHours: 999 }
+    );
+    expect(Date.parse(clampedMax.expiresAt)).toBe(startMs + 720 * 3_600_000);
+  });
+
   it("persists each author's update when multiple authors write concurrently", async () => {
     const host = await createCache({ slug, displayName: "Host" });
     const authors = [{ authorToken: host.authorToken, slotId: host.view.slots[0].id }];

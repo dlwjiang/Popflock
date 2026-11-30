@@ -3,7 +3,7 @@
 import React from "react";
 import { getAvatarById, getAvatarForAuthor, type AvatarSpec } from "@/lib/avatars";
 
-export type AvatarBadgeSize = "xs" | "sm" | "md" | "lg";
+export type AvatarBadgeSize = "2xs" | "xs" | "sm" | "md" | "lg";
 
 interface AvatarBadgeProps {
   /** Deterministic author seed (e.g. author anchor slotId). */
@@ -20,6 +20,7 @@ interface AvatarBadgeProps {
 }
 
 const SIZE_CLASSES: Record<AvatarBadgeSize, string> = {
+  "2xs": "size-4 rounded-full p-px",
   xs: "size-5 rounded-[6px] p-[1px]",
   sm: "size-6 sm:size-7 rounded-lg p-[1.5px]",
   md: "size-9 rounded-xl p-0.5",
