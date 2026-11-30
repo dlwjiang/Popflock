@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 :root {
   --bg-canvas: #faf9f6;
@@ -38,7 +39,8 @@ body {
   color: var(--ink-primary);
   font-family:
     "SF Pro Text", "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC",
-    "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+    "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto,
+    "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -105,21 +107,6 @@ body {
     transparent 1px
   );
   background-size: 22px 22px;
-}
-
-.room-field-canvas::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  opacity: 0.032;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
-  background-repeat: repeat;
-}
-
-[data-theme="dark"] .room-field-canvas::before {
-  opacity: 0.04;
 }
 
 /* Subtle diagonal draft-paper hatch for selected Twitter poll bars */
@@ -222,24 +209,22 @@ body {
   0% {
     opacity: 0;
     transform: translateY(4px);
-    filter: blur(4px);
   }
   100% {
     opacity: 1;
     transform: translateY(0);
-    filter: blur(0);
   }
 }
 
 @keyframes hubPing {
-  0% {
-    box-shadow: 0 0 0 0 rgba(24, 24, 27, 0.16);
-  }
-  70% {
-    box-shadow: 0 0 0 10px rgba(24, 24, 27, 0);
-  }
+  0%,
   100% {
-    box-shadow: 0 0 0 0 rgba(24, 24, 27, 0);
+    transform: scale(1);
+    opacity: 0.92;
+  }
+  50% {
+    transform: scale(1.03);
+    opacity: 1;
   }
 }
 
@@ -266,24 +251,8 @@ body {
   animation: softReveal 0.42s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-@keyframes hubPingDark {
-  0% {
-    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.28);
-  }
-  70% {
-    box-shadow: 0 0 0 10px rgba(16, 185, 129, 0);
-  }
-  100% {
-    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
-  }
-}
-
 .animate-hub-ping {
   animation: hubPing 2.4s ease-out infinite;
-}
-
-[data-theme="dark"] .animate-hub-ping {
-  animation: hubPingDark 2.4s ease-out infinite;
 }
 
 @keyframes panelEnter {
@@ -449,7 +418,245 @@ body {
   animation: liveBeaconFlash 2s ease-in-out infinite;
 }
 
+/* Tactile Like button spring & burst particles */
+@keyframes likeHeartPop {
+  0% {
+    transform: scale(0.72);
+  }
+  38% {
+    transform: scale(1.36) rotate(-9deg);
+  }
+  68% {
+    transform: scale(0.92) rotate(4deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes likeRingBurst {
+  0% {
+    transform: scale(0.35);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.95);
+    opacity: 0;
+  }
+}
+
+@keyframes likeSparkBurst {
+  0% {
+    transform: translate(-50%, -50%) translate(0, 0) scale(0.4);
+    opacity: 1;
+  }
+  65% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate(-50%, -50%) translate(var(--spark-x, 0px), var(--spark-y, -12px)) scale(0);
+    opacity: 0;
+  }
+}
+
+@keyframes likeCountPop {
+  0% {
+    transform: translateY(4px) scale(0.82);
+    opacity: 0.45;
+  }
+  60% {
+    transform: translateY(-2px) scale(1.1);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+.animate-like-heart {
+  animation: likeHeartPop 0.46s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-like-ring {
+  animation: likeRingBurst 0.48s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-like-spark {
+  animation: likeSparkBurst 0.52s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-like-count {
+  display: inline-block;
+  animation: likeCountPop 0.34s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* 3-Bird Flock Loader halo & Intro Badge crystallization */
+@keyframes flockHaloPulse {
+  0%,
+  100% {
+    transform: scale(0.92);
+    opacity: 0.32;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 0.65;
+  }
+}
+
+.animate-flock-halo {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: flockHaloPulse 2.2s ease-in-out infinite;
+}
+
+@keyframes introBadgeBloom {
+  0% {
+    transform: scale(0.72);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.05);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes introRippleOut {
+  0% {
+    transform: scale(0.86);
+    opacity: 0.45;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+.animate-intro-badge-bloom {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: introBadgeBloom 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-intro-ripple {
+  animation: introRippleOut 0.52s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Choreographed landing-page entrance (synced to FlockIntroReveal handoff) */
+@keyframes heroLineRise {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 108%, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes heroFloatIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes heroFeedRise {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 24px, 0) scale(0.978);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes heroChromeIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -8px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes heroWordmarkIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(-10px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes heroGridBloom {
+  0% {
+    opacity: 0;
+    transform: scale(1.035);
+  }
+  100% {
+    opacity: 0.3;
+    transform: scale(1);
+  }
+}
+
+.hero-stage-hold {
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.hero-line-clip {
+  display: block;
+  overflow: hidden;
+  padding-top: 0.04em;
+  margin-top: -0.04em;
+  padding-bottom: 0.18em;
+  margin-bottom: -0.18em;
+}
+
+.animate-hero-line {
+  display: block;
+  animation: heroLineRise 0.72s cubic-bezier(0.16, 1, 0.3, 1) var(--enter-delay, 0ms) both;
+}
+
+.animate-hero-float {
+  animation: heroFloatIn 0.62s cubic-bezier(0.16, 1, 0.3, 1) var(--enter-delay, 0ms) both;
+}
+
+.animate-hero-feed {
+  animation: heroFeedRise 0.76s cubic-bezier(0.16, 1, 0.3, 1) var(--enter-delay, 0ms) both;
+}
+
+.animate-hero-chrome {
+  animation: heroChromeIn 0.54s cubic-bezier(0.16, 1, 0.3, 1) var(--enter-delay, 0ms) both;
+}
+
+.animate-hero-wordmark {
+  animation: heroWordmarkIn 0.56s cubic-bezier(0.16, 1, 0.3, 1) var(--enter-delay, 0ms) both;
+}
+
+.animate-hero-grid {
+  animation: heroGridBloom 1.1s cubic-bezier(0.16, 1, 0.3, 1) var(--enter-delay, 0ms) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .hero-stage-hold {
+    opacity: 1 !important;
+  }
+
   .animate-subtle-pulse,
   .animate-packet-flow,
   .animate-packet-flow-delayed-1,
@@ -466,7 +673,20 @@ body {
   .animate-bubble-pop,
   .animate-participant-live,
   .animate-participant-live-fast,
-  .animate-live-beacon {
+  .animate-live-beacon,
+  .animate-like-heart,
+  .animate-like-ring,
+  .animate-like-spark,
+  .animate-like-count,
+  .animate-flock-halo,
+  .animate-intro-badge-bloom,
+  .animate-intro-ripple,
+  .animate-hero-line,
+  .animate-hero-float,
+  .animate-hero-feed,
+  .animate-hero-chrome,
+  .animate-hero-wordmark,
+  .animate-hero-grid {
     animation: none !important;
   }
 }

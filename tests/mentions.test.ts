@@ -92,4 +92,14 @@ describe("regex mention matching", () => {
       "cobalt-fox",
     ]);
   });
+
+  it("resets cached regex state cleanly across repeated calls with the same targets", () => {
+    const first = splitMentions("Ping @amber-otter and fox!", targets);
+    const second = splitMentions("Ping @amber-otter and fox!", targets);
+    expect(second).toEqual(first);
+    expect(second.filter((s) => s.type === "mention").map((m) => m.text)).toEqual([
+      "@amber-otter",
+      "fox",
+    ]);
+  });
 });

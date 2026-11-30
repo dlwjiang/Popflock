@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { emitCacheSync } from "@/lib/events";
-import { extractAuthFromRequest, handleApiError, parseJsonBody } from "@/lib/http";
-import { updateHostSettings, type HostPatchInput } from "@/lib/store";
+import { scheduleCacheSync } from "@/lib/events";
+import { handleApiError, parseJsonBody, resolveRequestAuth } from "@/lib/http";
+import { deleteCache, updateHostSettings, type HostPatchInput } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
@@ -12,13 +12,27 @@ interface RouteParams {
 export async function PATCH(req: Request, { params }: RouteParams) {
   try {
     const { slug } = await params;
-    const auth = extractAuthFromRequest(req);
+    const auth = await resolveRequestAuth(req);
     const body = await parseJsonBody<HostPatchInput>(req);
 
     const view = await updateHostSettings(slug, auth, body);
-    await emitCacheSync(view.slug);
+    scheduleCacheSync(view.slug);
 
     return NextResponse.json({ view }, { status: 200 });
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
+
+export async function DELETE(req: Request, { params }: RouteParams) {
+  try {
+    const { slug } = await params;
+    const auth = await resolveRequestAuth(req);
+
+    const result = await deleteCache(slug, auth);
+    scheduleCacheSync(result.slug);
+
+    return NextResponse.json({ deleted: true, slug: result.slug }, { status: 200 });
   } catch (err) {
     return handleApiError(err);
   }

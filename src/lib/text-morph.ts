@@ -96,9 +96,19 @@ export function stripMarkdownForMorph(text: string): string {
 }
 
 /**
- * Splits text into grapheme-safe characters (respecting surrogate pairs / emoji).
+ * Splits text into grapheme-safe characters (respecting surrogate pairs, ZWJ
+ * sequences, variation selectors, skin tones, and flag emoji).
  */
+const graphemeSegmenter =
+  typeof Intl !== "undefined" && "Segmenter" in Intl
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
+
 export function toChars(text: string): string[] {
+  if (!text) return [];
+  if (graphemeSegmenter) {
+    return Array.from(graphemeSegmenter.segment(text), (seg) => seg.segment);
+  }
   return Array.from(text);
 }
 

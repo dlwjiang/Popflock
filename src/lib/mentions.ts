@@ -113,6 +113,31 @@ export function buildMentionRegex(mentions: readonly MentionTarget[]): RegExp | 
   return new RegExp(`(${branches.join("|")})`, "gi");
 }
 
+interface CompiledMentions {
+  regex: RegExp | null;
+  lookup: Map<string, MentionTarget>;
+}
+
+const mentionCache = new WeakMap<readonly MentionTarget[], CompiledMentions>();
+
+function getCompiledMentions(mentions: readonly MentionTarget[]): CompiledMentions {
+  const cached = mentionCache.get(mentions);
+  if (cached) return cached;
+
+  const lookup = new Map<string, MentionTarget>();
+  for (const target of mentions) {
+    const key = target.name.trim().toLowerCase();
+    if (key && !lookup.has(key)) lookup.set(key, target);
+  }
+
+  const compiled: CompiledMentions = {
+    regex: buildMentionRegex(mentions),
+    lookup,
+  };
+  mentionCache.set(mentions, compiled);
+  return compiled;
+}
+
 /**
  * Splits a plain text string into plain runs and matched participant mentions.
  */
@@ -124,15 +149,10 @@ export function splitMentions(
     return text ? [{ type: "text", text }] : [];
   }
 
-  const regex = buildMentionRegex(mentions);
+  const { regex, lookup } = getCompiledMentions(mentions);
   if (!regex) return [{ type: "text", text }];
 
-  const lookup = new Map<string, MentionTarget>();
-  for (const target of mentions) {
-    const key = target.name.trim().toLowerCase();
-    if (key && !lookup.has(key)) lookup.set(key, target);
-  }
-
+  regex.lastIndex = 0;
   const segments: MentionSegment[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;

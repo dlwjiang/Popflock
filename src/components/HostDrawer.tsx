@@ -1,14 +1,13 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
+  BarChart3,
   Clock,
   Crown,
-  Eye,
-  EyeOff,
   Lock,
   Snowflake,
-  ThumbsUp,
+  Trash2,
   Unlock,
   X,
 } from "lucide-react";
@@ -52,11 +51,13 @@ export function HostDrawer({
   open,
   view,
   onPatch,
+  onDelete,
   onClose,
 }: {
   open: boolean;
   view: PublicCacheView;
   onPatch: (patch: HostPatchInput) => Promise<boolean>;
+  onDelete?: () => Promise<boolean>;
   onClose: () => void;
 }) {
   const { isZh } = useLocale();
@@ -65,18 +66,42 @@ export function HostDrawer({
   const [pinError, setPinError] = useState(false);
   const [pinPending, setPinPending] = useState(false);
   const [ttlPending, setTtlPending] = useState<number | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deletePending, setDeletePending] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const promptInput = promptDraft ?? view.prompt;
-  const blindLabel = isZh ? "盲写模式" : "Blind Mode";
-  const votingLabel = isZh ? "点赞与投票" : "Likes & Polls";
-  const freezeLabel = isZh ? "冻结社区" : "Freeze room";
+  const pollsLabel = isZh ? "允许投票" : "Allow polls";
+  const freezeLabel = isZh ? "冻结快闪群" : "Freeze flock";
 
   useEffect(() => {
     if (!open) {
       setPromptDraft(null);
       setPinInput("");
       setPinError(false);
+      setConfirmDelete(false);
+      setDeletePending(false);
+      return;
     }
-  }, [open]);
+
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    dialogRef.current?.focus({ preventScroll: true });
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      document.body.style.overflow = prevOverflow;
+      previouslyFocused?.focus?.({ preventScroll: true });
+    };
+  }, [open, onClose]);
 
   const handleSavePrompt = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,12 +132,21 @@ export function HostDrawer({
     void updatePin(pin);
   };
 
-  const extendExpiration = async (ttlHours: number) => {
-    setTtlPending(ttlHours);
+  const extendFreeze = async (extendHours: number) => {
+    setTtlPending(extendHours);
     try {
-      await onPatch({ ttlHours });
+      await onPatch({ extendHours });
     } finally {
       setTtlPending(null);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!onDelete || deletePending) return;
+    setDeletePending(true);
+    const ok = await onDelete();
+    if (!ok) {
+      setDeletePending(false);
     }
   };
 
@@ -133,11 +167,12 @@ export function HostDrawer({
         }`}
       />
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={isZh ? "主持人设置" : "Host controls"}
         tabIndex={-1}
-        className={`ease-spring safe-pb relative flex max-h-[90dvh] w-full flex-col overflow-y-auto overscroll-contain rounded-t-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-5 shadow-2xl transition-transform duration-300 motion-reduce:transition-none sm:max-h-dvh sm:max-w-sm sm:rounded-none ${
+        className={`ease-spring safe-pb relative flex max-h-[90dvh] w-full flex-col overflow-y-auto overscroll-contain rounded-t-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-5 shadow-2xl outline-none transition-transform duration-300 motion-reduce:transition-none sm:max-h-dvh sm:max-w-sm sm:rounded-none ${
           open ? "translate-y-0 sm:translate-x-0" : "translate-y-full sm:translate-x-full sm:translate-y-0"
         }`}
       >
@@ -152,17 +187,17 @@ export function HostDrawer({
             type="button"
             onClick={onClose}
             aria-label={isZh ? "关闭主持人设置" : "Close host controls"}
-            className="rounded-lg p-1.5 transition active:scale-[0.97] text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)]"
+            className="rounded-lg p-2 transition active:scale-[0.97] text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] sm:p-1.5"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="space-y-5 text-sm">
-          {/* Prompt */}
+        <div className="space-y-4 text-sm">
+          {/* Topic / Prompt */}
           <form onSubmit={handleSavePrompt} className="space-y-2">
             <label htmlFor="host-room-prompt" className="block text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-              {isZh ? "空间主题" : "Room Prompt"}
+              {isZh ? "快闪群话题" : "Flock Topic"}
             </label>
             <textarea
               id="host-room-prompt"
@@ -178,98 +213,30 @@ export function HostDrawer({
               disabled={promptInput.trim() === view.prompt}
               className="h-8 rounded-lg transition active:scale-[0.97] bg-[var(--accent-ink)] px-3 text-xs font-semibold text-[var(--accent-contrast)] disabled:opacity-40"
             >
-              {isZh ? "保存主题" : "Save prompt"}
+              {isZh ? "保存话题" : "Save topic"}
             </button>
           </form>
 
-          {/* Blind / Reveal */}
+          {/* Allow Polls (independent of Likes) */}
           <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="flex items-center gap-1.5 text-xs font-semibold">
-                  {view.isBlind ? (
-                    <EyeOff className="h-3.5 w-3.5 text-amber-600" />
-                  ) : (
-                    <Eye className="h-3.5 w-3.5 text-emerald-600" />
-                  )}
-                  {blindLabel}
+                  <BarChart3 className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                  {pollsLabel}
                 </div>
                 <p className="mt-1 text-[11px] leading-relaxed text-[var(--ink-muted)]">
                   {isZh
-                    ? "揭晓之前，每个人只能看到自己发的帖子。"
-                    : "Everyone posts privately until you reveal all posts together."}
+                    ? "点赞不受影响；关闭后暂停发起新投票及投票表态。"
+                    : "Likes stay on independently. Turning this off pauses new polls and poll votes."}
                 </p>
               </div>
               <HostSwitch
-                label={blindLabel}
-                checked={view.isBlind}
-                onToggle={() => onPatch({ isBlind: !view.isBlind })}
-              />
-            </div>
-          </div>
-
-          {/* Voting */}
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-xs font-semibold">
-                <ThumbsUp className="h-3.5 w-3.5" />
-                {votingLabel}
-              </span>
-              <HostSwitch
-                label={votingLabel}
+                label={pollsLabel}
                 checked={view.votingEnabled}
                 onToggle={() => onPatch({ votingEnabled: !view.votingEnabled })}
               />
             </div>
-
-            {view.votingEnabled && (
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-[var(--ink-muted)]">
-                  {isZh ? "点赞/投票上限" : "Vote cap"}
-                </span>
-                <div className="flex items-center gap-1">
-                  {[
-                    { value: 0, label: "∞" },
-                    { value: 1, label: "1" },
-                    { value: 3, label: "3" },
-                    { value: 5, label: "5" },
-                  ].map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      aria-pressed={view.maxVotesPerAuthor === opt.value}
-                      aria-label={opt.value === 0 ? (isZh ? "不限票数" : "Unlimited votes") : undefined}
-                      onClick={() => onPatch({ maxVotesPerAuthor: opt.value })}
-                      className={`h-7 min-w-[28px] transition active:scale-[0.97] rounded-md px-2 text-xs font-medium ${
-                        view.maxVotesPerAuthor === opt.value
-                          ? "bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
-                          : "border border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)]"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Freeze */}
-          <div className="flex items-center justify-between rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
-            <div>
-              <div className="flex items-center gap-1.5 text-xs font-semibold">
-                <Snowflake className="h-3.5 w-3.5 text-sky-600" />
-                {freezeLabel}
-              </div>
-              <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                {isZh ? "将整个时间线设为只读。" : "Lock the timeline read-only."}
-              </p>
-            </div>
-            <HostSwitch
-              label={freezeLabel}
-              checked={view.isFrozen}
-              onToggle={() => onPatch({ isFrozen: !view.isFrozen })}
-            />
           </div>
 
           {/* PIN */}
@@ -281,16 +248,16 @@ export function HostDrawer({
                 ) : (
                   <Unlock className="h-3.5 w-3.5" />
                 )}
-                {isZh ? "PIN 保护" : "PIN Protection"}
+                {isZh ? "访问口令" : "PIN Protection"}
               </span>
               {view.hasPin && (
                 <button
                   type="button"
                   disabled={pinPending}
                   onClick={() => updatePin(null)}
-                  className="text-[11px] font-medium text-red-600 hover:underline"
+                  className="text-[11px] font-medium text-red-600 hover:underline dark:text-red-400"
                 >
-                  {isZh ? "移除 PIN" : "Remove PIN"}
+                  {isZh ? "移除口令" : "Remove PIN"}
                 </button>
               )}
             </div>
@@ -299,12 +266,12 @@ export function HostDrawer({
                 type="password"
                 autoComplete="new-password"
                 aria-label={view.hasPin
-                  ? (isZh ? "更改 PIN" : "Change PIN")
-                  : (isZh ? "设置 PIN" : "Set PIN")}
+                  ? (isZh ? "更改口令" : "Change PIN")
+                  : (isZh ? "设置口令" : "Set PIN")}
                 maxLength={16}
                 placeholder={view.hasPin
-                  ? (isZh ? "更改 PIN…" : "Change PIN…")
-                  : (isZh ? "设置至少 4 个字符的 PIN" : "Set 4+ char PIN")}
+                  ? (isZh ? "更改口令…" : "Change PIN…")
+                  : (isZh ? "设置至少 4 个字符的口令" : "Set 4+ char PIN")}
                 value={pinInput}
                 onChange={(e) => {
                   setPinInput(e.target.value);
@@ -321,39 +288,111 @@ export function HostDrawer({
               </button>
             </form>
             <p className="text-[11px] text-[var(--ink-muted)]">
-              {isZh ? "已加入的参与者可以继续访问，新访客需要输入 PIN。" : "Existing joined participants keep access; new visitors need the PIN."}
+              {isZh ? "已加入的成员可继续访问，新访客需要输入口令。" : "Existing members keep access; new visitors need the PIN."}
             </p>
             {pinError && (
-              <p role="alert" className="text-[11px] text-red-600">
-                {isZh ? "PIN 至少需要 4 个字符。" : "PIN must be at least 4 characters."}
+              <p role="alert" className="text-[11px] text-red-600 dark:text-red-400">
+                {isZh ? "口令至少需要 4 个字符。" : "PIN must be at least 4 characters."}
               </p>
             )}
           </div>
 
-          {/* TTL */}
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
-            <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold">
-              <Clock className="h-3.5 w-3.5" />
-              {isZh ? "延长有效期" : "Extend expiration"}
+          {/* Lifespan (additive extend) */}
+          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5 space-y-2.5">
+            <div>
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
+                <Clock className="h-3.5 w-3.5" />
+                {isZh ? "延长冻结时间" : "Extend before freeze"}
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-[var(--ink-muted)]">
+                {isZh
+                  ? "在当前冻结时间基础上顺延；到期后快闪群会自动转为只读档案。"
+                  : "Adds time to the current freeze deadline. Expired flocks stay readable as a frozen archive."}
+              </p>
             </div>
             <div className="flex gap-1.5">
               {[
-                { hours: 24, label: isZh ? "24 小时" : "24 hours" },
-                { hours: 168, label: isZh ? "7 天" : "7 days" },
-                { hours: 720, label: isZh ? "30 天" : "30 days" },
+                { hours: 24, label: isZh ? "+24 小时" : "+24h" },
+                { hours: 72, label: isZh ? "+3 天" : "+3d" },
+                { hours: 168, label: isZh ? "+7 天" : "+7d" },
               ].map((opt) => (
                 <button
                   key={opt.hours}
                   type="button"
                   disabled={ttlPending !== null}
-                  onClick={() => extendExpiration(opt.hours)}
-                  className="min-w-0 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-50"
+                  onClick={() => extendFreeze(opt.hours)}
+                  className="min-w-0 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                 >
-                  {ttlPending === opt.hours ? (isZh ? "延长中…" : "Extending…") : opt.label}
+                  {ttlPending === opt.hours ? (isZh ? "延长中…" : "Adding…") : opt.label}
                 </button>
               ))}
             </div>
           </div>
+
+          {/* Freeze */}
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
+            <div>
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
+                <Snowflake className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                {freezeLabel}
+              </div>
+              <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                {isZh ? "冻结后全群只读，随时可解除。" : "Lock the flock read-only. You can unfreeze anytime."}
+              </p>
+            </div>
+            <HostSwitch
+              label={freezeLabel}
+              checked={view.isFrozen}
+              onToggle={() => onPatch({ isFrozen: !view.isFrozen })}
+            />
+          </div>
+
+          {/* Delete flock */}
+          {onDelete && (
+            <div className="rounded-xl border border-rose-200/80 bg-rose-50/50 p-3.5 dark:border-rose-900/50 dark:bg-rose-950/20">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                <Trash2 className="h-3.5 w-3.5" />
+                {isZh ? "删除快闪群" : "Delete flock"}
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-[var(--ink-muted)]">
+                {isZh
+                  ? "永久删除这个快闪群及其所有帖子与投票记录，操作不可撤销。"
+                  : "Permanently remove this flock, its posts, and its votes. This cannot be undone."}
+              </p>
+
+              {confirmDelete ? (
+                <div className="mt-3 flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={deletePending}
+                    onClick={() => void handleConfirmDelete()}
+                    className="inline-flex h-8 flex-1 items-center justify-center rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white transition hover:bg-rose-700 active:scale-[0.98] disabled:opacity-50"
+                  >
+                    {deletePending
+                      ? (isZh ? "正在删除…" : "Deleting…")
+                      : (isZh ? "确认永久删除" : "Delete permanently")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletePending}
+                    onClick={() => setConfirmDelete(false)}
+                    className="inline-flex h-8 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
+                  >
+                    {isZh ? "取消" : "Cancel"}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className="mt-2.5 inline-flex h-8 items-center gap-1.5 rounded-lg border border-rose-300/80 bg-[var(--bg-card)] px-3 text-xs font-semibold text-rose-700 transition hover:bg-rose-50 active:scale-[0.98] dark:border-rose-800/80 dark:text-rose-300 dark:hover:bg-rose-950/50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {isZh ? "删除此快闪群" : "Delete this flock"}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

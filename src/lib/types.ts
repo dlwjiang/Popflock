@@ -38,10 +38,37 @@ export interface PinnedAiSummary {
   isFallback?: boolean;
 }
 
+export type OAuthProviderId = "google" | "github";
+
+export interface AuthUserSummary {
+  id: string;
+  email: string | null;
+  displayName: string;
+  avatarUrl: string | null;
+  provider: OAuthProviderId | string | null;
+}
+
+export interface UserProfileRecord {
+  id: string;
+  displayName: string | null;
+  avatarId: string | null;
+  updatedAt: string;
+}
+
+export interface UserCacheSummary {
+  slug: string;
+  prompt: string;
+  isHost: boolean;
+  isFrozen: boolean;
+  expiresAt: string;
+  updatedAt: string;
+}
+
 export interface CacheRecord {
   slug: string;
   prompt: string;
   hostTokenHash: string;
+  ownerUserId?: string | null;
   pinHash: string | null;
   isBlind: boolean;
   isFrozen: boolean;
@@ -57,6 +84,7 @@ export interface SlotRecord {
   id: string;
   cacheSlug: string;
   authorTokenHash: string;
+  userId?: string | null;
   displayName: string;
   colorId: AuthorColorId;
   avatarId?: string | null;

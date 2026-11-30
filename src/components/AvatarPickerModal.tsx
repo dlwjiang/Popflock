@@ -32,14 +32,24 @@ export function AvatarPickerModal({
   const currentAvatar = getAvatarById(currentAvatarId);
 
   useEffect(() => {
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    dialogRef.current?.focus({ preventScroll: true });
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         onClose();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      document.body.style.overflow = prevOverflow;
+      previouslyFocused?.focus?.({ preventScroll: true });
+    };
   }, [onClose]);
 
   const handleRandom = () => {
@@ -120,8 +130,9 @@ export function AvatarPickerModal({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
+        tabIndex={-1}
         aria-label={isZh ? "选择头像" : "Choose your avatar"}
-        className="animate-panel-enter w-full max-w-[460px] overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-2xl"
+        className="animate-panel-enter w-full max-w-[460px] overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-2xl outline-none"
       >
         {/* Header with Live Preview + Shuffle */}
         <div className="flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-4 py-3.5">
@@ -159,7 +170,7 @@ export function AvatarPickerModal({
               type="button"
               onClick={onClose}
               aria-label={isZh ? "关闭头像选择器" : "Close avatar picker"}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] sm:h-8 sm:w-8"
             >
               <X className="h-4 w-4" />
             </button>

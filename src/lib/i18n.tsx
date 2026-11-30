@@ -1,6 +1,13 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 
 export type Locale = "en" | "zh";
 
@@ -58,15 +65,18 @@ export function LocaleProvider({ children }: { children: React.ReactNode }) {
     setLocale(locale === "en" ? "zh" : "en");
   }, [locale, setLocale]);
 
+  const value = useMemo<LocaleContextValue>(
+    () => ({
+      locale,
+      isZh: locale === "zh",
+      setLocale,
+      toggleLocale,
+    }),
+    [locale, setLocale, toggleLocale]
+  );
+
   return (
-    <LocaleContext.Provider
-      value={{
-        locale,
-        isZh: locale === "zh",
-        setLocale,
-        toggleLocale,
-      }}
-    >
+    <LocaleContext.Provider value={value}>
       {children}
     </LocaleContext.Provider>
   );
@@ -80,12 +90,12 @@ export function useLocale(): LocaleContextValue {
  * Compact segmented EN / 中 switcher designed for minimal chrome headers.
  */
 export function LocaleToggle({ className = "" }: { className?: string }) {
-  const { locale, setLocale } = useLocale();
+  const { locale, isZh, setLocale } = useLocale();
 
   return (
     <div
       role="group"
-      aria-label="Language"
+      aria-label={isZh ? "切换语言" : "Language"}
       className={`inline-flex h-8 items-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] p-0.5 text-[11px] font-medium ${className}`}
     >
       <button

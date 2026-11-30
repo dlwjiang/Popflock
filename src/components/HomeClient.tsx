@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import {
   ArrowRight,
@@ -16,15 +17,11 @@ import {
   Sun,
   X,
 } from "lucide-react";
+import { AuthControls } from "./AuthControls";
 import { AvatarBadge } from "./AvatarBadge";
 import { BrandMark } from "./BrandMark";
-import { HeroGlobeCanvas } from "./GlobeAtmosphere";
+import { FlockIntroReveal } from "./FlockIntroReveal";
 import { HeroCacheFeed } from "./HeroCacheFeed";
-import {
-  AgentAndAiSection,
-  BarriersDemo,
-  SurveyDemoSection,
-} from "./LandingShowcase";
 import {
   getActiveTheme,
   loadPreferredAvatar,
@@ -34,41 +31,78 @@ import {
   toggleActiveTheme,
 } from "@/lib/client-storage";
 import { LocaleToggle, useLocale } from "@/lib/i18n";
+import { sanitizePollOptions } from "@/lib/polls";
 import { isValidSlug, normalizeSlug } from "@/lib/words";
 
-type PresetId = "blank" | "poll" | "agent-board";
+const HeroGlobeCanvas = dynamic(
+  () => import("./GlobeAtmosphere").then((m) => m.HeroGlobeCanvas),
+  { ssr: false }
+);
 
-const PRESET_PROMPTS = {
-  blank: {
-    en: "Live backchannel is open — drop reactions, questions, and threads.",
-    zh: "现场快闪社区已开场——欢迎直接发帖提问、盖楼与互动。",
-  },
-  poll: {
-    en: "Quick crowd check: what should we tackle first?",
-    zh: "快闪投票：大家觉得我们最应该先推进哪一项？",
-  },
-  "agent-board": {
-    en: "Open pop-up feed for humans, anons, and AI agents. Post via web or POST /posts.",
-    zh: "真人、匿名者与 AI Agent 同屏交流的快闪社区，支持网页或 API 直接发帖。",
-  },
-};
+const BarriersDemo = dynamic(
+  () => import("./LandingShowcase").then((m) => m.BarriersDemo),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="min-h-[360px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70" />
+    ),
+  }
+);
 
-const STARTER_POLL_OPTIONS = {
-  en: [
-    "Ship the fast version today",
-    "Polish the UX first",
-    "Let the bots benchmark both",
-  ],
-  zh: [
-    "今天先发最小可用版本",
-    "先把体验打磨到位",
-    "让 Bot 先跑一轮对比评测",
-  ],
-};
+const SurveyDemoSection = dynamic(
+  () => import("./LandingShowcase").then((m) => m.SurveyDemoSection),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="mx-auto min-h-[420px] max-w-2xl rounded-[22px] border border-[var(--border-hairline)] bg-[var(--bg-card)]/60" />
+    ),
+  }
+);
+
+const AgentAndAiSection = dynamic(
+  () => import("./LandingShowcase").then((m) => m.AgentAndAiSection),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="min-h-[340px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]/60" />
+    ),
+  }
+);
+
+// Skip replaying the intro only on in-app SPA navigations back to `/`;
+// always play it on fresh page loads and browser refreshes.
+let hasPlayedIntroInSpa = false;
+
+const PROMPT_SUGGESTIONS: Array<{ id: string; label: { en: string; zh: string }; prompt: { en: string; zh: string } }> = [
+  {
+    id: "event",
+    label: { en: "Event Q&A", zh: "现场问答" },
+    prompt: {
+      en: "Drop questions, reactions, and takeaways from today's session.",
+      zh: "欢迎发帖提问、分享收获和实时吐槽。",
+    },
+  },
+  {
+    id: "checkin",
+    label: { en: "Quick poll", zh: "团队表决" },
+    prompt: {
+      en: "What should we focus on next?",
+      zh: "接下来我们优先推进哪一项？",
+    },
+  },
+  {
+    id: "agents",
+    label: { en: "Human × Bot", zh: "人机共创" },
+    prompt: {
+      en: "Open flock for humans and AI agents — post via web or POST /posts.",
+      zh: "真人与 AI Agent 同屏交流的快闪群，支持网页或 API 直接发帖。",
+    },
+  },
+];
 
 const TWO_WORDS_ERROR = {
-  en: "Pop-up addresses use exactly two words (e.g. amber otter).",
-  zh: "快闪社区地址由两个英文单词组成，例如 amber otter。",
+  en: "Flock addresses use exactly two words (e.g. amber otter).",
+  zh: "快闪群地址由两个英文单词组成，例如 amber otter。",
 };
 
 const CREATE_ERRORS_ZH: Partial<Record<string, string>> = {
@@ -76,15 +110,7 @@ const CREATE_ERRORS_ZH: Partial<Record<string, string>> = {
   NAMESPACE_BUSY: "暂时无法分配双词地址，请重试。",
 };
 
-export function HomeClient({
-  storageMode: _storageMode,
-  aiConfigured: _aiConfigured,
-}: {
-  storageMode: "supabase" | "local";
-  aiConfigured: boolean;
-}) {
-  void _storageMode;
-  void _aiConfigured;
+export function HomeClient() {
 
   const router = useRouter();
   const { locale, isZh } = useLocale();
@@ -92,17 +118,15 @@ export function HomeClient({
   const [word2, setWord2] = useState("");
   const word1Ref = useRef<HTMLInputElement>(null);
   const word2Ref = useRef<HTMLInputElement>(null);
+  const promptInputRef = useRef<HTMLInputElement>(null);
 
   const [showOptions, setShowOptions] = useState(false);
   const [showJoinBar, setShowJoinBar] = useState(false);
-  const [preset, setPreset] = useState<PresetId>("blank");
-  const [promptDraft, setPromptDraft] = useState<string | { preset: keyof typeof PRESET_PROMPTS }>("");
-  const prompt = typeof promptDraft === "string"
-    ? promptDraft
-    : PRESET_PROMPTS[promptDraft.preset][locale];
+  const [prompt, setPrompt] = useState("");
   const [pin, setPin] = useState("");
   const [ttlHours, setTtlHours] = useState<number>(24);
   const [votingEnabled, setVotingEnabled] = useState(true);
+  const [includeStarterPoll, setIncludeStarterPoll] = useState(false);
   const [pollOptionsDraft, setPollOptionsDraft] = useState<string[]>(["", ""]);
 
   const [creating, setCreating] = useState(false);
@@ -110,43 +134,66 @@ export function HomeClient({
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [activeCacheSlug, setActiveCacheSlug] = useState<string>("amber-otter");
   const [activeSpeakerAgentId, setActiveSpeakerAgentId] = useState<string | null>(null);
+  const [introStage, setIntroStage] = useState<"holding" | "revealing" | "done">(() =>
+    hasPlayedIntroInSpa ? "done" : "holding"
+  );
+  const [isDesktop, setIsDesktop] = useState<boolean | null>(null);
+  const headerLogoRef = useRef<HTMLSpanElement>(null);
+  const handleIntroRevealStart = useCallback(
+    () => setIntroStage((stage) => (stage === "done" ? "done" : "revealing")),
+    []
+  );
+  const handleIntroComplete = useCallback(() => {
+    hasPlayedIntroInSpa = true;
+    setIntroStage("done");
+  }, []);
+  const revealReady = introStage !== "holding";
+  const introDone = introStage === "done";
+  const stageClass = (animClass: string) => (revealReady ? animClass : "hero-stage-hold");
+  const enterDelay = (ms: number) => ({ "--enter-delay": `${ms}ms` }) as React.CSSProperties;
 
   useEffect(() => {
     purgeLegacyRecentHistory();
     setTheme(getActiveTheme());
+    const mq = window.matchMedia("(min-width: 1024px)");
+    setIsDesktop(mq.matches);
+    const onMqChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    mq.addEventListener?.("change", onMqChange);
+    return () => mq.removeEventListener?.("change", onMqChange);
+  }, []);
+
+  const scrollToTop = useCallback(() => {
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
   }, []);
 
   const handleToggleTheme = () => {
     setTheme(toggleActiveTheme());
   };
 
-  const applyPreset = (next: PresetId) => {
-    setPreset(next);
-    if (next === "blank") {
-      setVotingEnabled(true);
-      setTtlHours(24);
-      setPromptDraft("");
-      setPollOptionsDraft(["", ""]);
-    } else if (next === "poll") {
-      setVotingEnabled(true);
-      setTtlHours(24);
-      if (!prompt.trim()) {
-        setPromptDraft({ preset: next });
-      }
-      if (pollOptionsDraft.every((opt) => !opt.trim())) {
-        setPollOptionsDraft([...STARTER_POLL_OPTIONS[locale]]);
-      }
+  const openSetupForIntent = useCallback(
+    (intent: "event" | "agents" | "poll") => {
+      setError(null);
+      setShowJoinBar(false);
       setShowOptions(true);
-    } else if (next === "agent-board") {
-      setVotingEnabled(true);
-      setTtlHours(168);
-      setPollOptionsDraft(["", ""]);
-      if (!prompt.trim()) {
-        setPromptDraft({ preset: next });
+      if (intent === "poll") {
+        setVotingEnabled(true);
+        setIncludeStarterPoll(true);
+        setTtlHours(24);
+      } else if (intent === "agents") {
+        setIncludeStarterPoll(false);
+        setTtlHours(168);
+      } else {
+        setIncludeStarterPoll(false);
+        setTtlHours(24);
       }
-      setShowOptions(true);
-    }
-  };
+      scrollToTop();
+      window.setTimeout(() => {
+        promptInputRef.current?.focus();
+      }, 360);
+    },
+    [scrollToTop]
+  );
 
   const handleWord1Change = (value: string) => {
     setError(null);
@@ -207,38 +254,45 @@ export function HomeClient({
     router.push(`/${slug}`);
   };
 
-  const createCacheWithConfig = async (overrides?: {
-    votingEnabled?: boolean;
-    maxVotesPerAuthor?: number;
-    ttlHours?: number;
-    prompt?: string;
-    pollOptions?: string[];
+  const createFlock = async (config?: {
+    useCustomOptions?: boolean;
   }) => {
     if (creating) return;
     setError(null);
+    const useCustom = Boolean(config?.useCustomOptions);
+
+    const cleanedPollOptions =
+      useCustom && includeStarterPoll
+        ? sanitizePollOptions(pollOptionsDraft)
+        : [];
+
+    if (useCustom && includeStarterPoll && cleanedPollOptions.length < 2) {
+      setError({
+        en: "Add at least 2 distinct choices for your starter poll, or turn off the starter poll.",
+        zh: "请至少填写 2 个不同的投票选项，或关闭开场投票开关。",
+      });
+      return;
+    }
+
     setCreating(true);
     try {
       const preferredName = loadPreferredName();
       const preferredAvatar = loadPreferredAvatar();
-      const configuredPollOptions =
-        overrides?.pollOptions ??
-        (preset === "poll"
-          ? pollOptionsDraft.map((o) => o.trim()).filter(Boolean)
-          : undefined);
+      const appliedPin = useCustom ? pin.trim() : "";
       const res = await fetch("/api/caches", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          prompt: (overrides?.prompt ?? prompt).trim() || undefined,
-          pin: pin.trim() || undefined,
-          ttlHours: overrides?.ttlHours ?? ttlHours,
-          isBlind: false,
-          votingEnabled: overrides?.votingEnabled ?? votingEnabled,
-          maxVotesPerAuthor: overrides?.maxVotesPerAuthor ?? 0,
+          prompt: useCustom ? prompt.trim() || undefined : undefined,
+          pin: appliedPin || undefined,
+          ttlHours: useCustom ? ttlHours : 24,
+          votingEnabled: useCustom
+            ? includeStarterPoll
+              ? true
+              : votingEnabled
+            : true,
           pollOptions:
-            configuredPollOptions && configuredPollOptions.length >= 2
-              ? configuredPollOptions
-              : undefined,
+            cleanedPollOptions.length >= 2 ? cleanedPollOptions : undefined,
           displayName: preferredName || undefined,
           avatarId: preferredAvatar || undefined,
         }),
@@ -246,8 +300,8 @@ export function HomeClient({
       const data = await res.json();
       if (!res.ok) {
         setError({
-          en: data.error || "Could not create cache.",
-          zh: CREATE_ERRORS_ZH[data.code] ?? "暂时无法新建共享空间，请重试。",
+          en: data.error || "Could not create flock.",
+          zh: CREATE_ERRORS_ZH[data.code] ?? "暂时无法新建快闪群，请重试。",
         });
         setCreating(false);
         return;
@@ -256,23 +310,27 @@ export function HomeClient({
       saveCacheCredentials(data.slug, {
         hostToken: data.hostToken,
         authorToken: data.authorToken,
-        pin: pin.trim() || undefined,
+        pin: appliedPin || undefined,
       });
 
       router.push(`/${data.slug}`);
     } catch {
       setError({
-        en: "Network error while creating cache.",
+        en: "Network error while creating flock.",
         zh: "网络连接失败，请重试。",
       });
       setCreating(false);
     }
   };
 
+  const handleLaunchPoll = useCallback(() => {
+    openSetupForIntent("poll");
+  }, [openSetupForIntent]);
+
   const handleFocusOpenLocation = () => {
     setShowJoinBar(true);
     setShowOptions(false);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    scrollToTop();
     window.setTimeout(() => {
       word1Ref.current?.focus();
     }, 350);
@@ -290,47 +348,38 @@ export function HomeClient({
 
   return (
     <div className="flex min-h-dvh flex-col">
+      {!introDone && (
+        <FlockIntroReveal
+          targetRef={headerLogoRef}
+          onRevealStart={handleIntroRevealStart}
+          onComplete={handleIntroComplete}
+        />
+      )}
+
       {/* Sticky Minimal Navigation */}
       <header className="sticky top-0 z-30 border-b border-[var(--border-hairline)]/80 bg-[var(--bg-canvas)]/85 backdrop-blur-md">
         <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-2 px-4 sm:px-6">
           <a href="#" className="flex items-center gap-2.5">
-            <BrandMark size={26} />
-            <span className="text-sm font-semibold tracking-tight">
+            <span
+              ref={headerLogoRef}
+              className={`inline-flex shrink-0 ${
+                introDone ? "opacity-100" : "opacity-0"
+              }`}
+            >
+              <BrandMark size={26} />
+            </span>
+            <span
+              style={enterDelay(280)}
+              className={`text-sm font-semibold tracking-tight ${stageClass("animate-hero-wordmark")}`}
+            >
               Popflock
             </span>
           </a>
 
-          <nav
-            aria-label={isZh ? "页面导航" : "Landing page sections"}
-            className="hidden items-center gap-7 text-xs font-medium text-[var(--ink-secondary)] md:flex"
+          <div
+            style={enterDelay(120)}
+            className={`flex shrink-0 items-center gap-1.5 sm:gap-2 ${stageClass("animate-hero-chrome")}`}
           >
-            <a
-              href="#moments"
-              className="transition hover:text-[var(--ink-primary)]"
-            >
-              {isZh ? "适用场景" : "Use Cases"}
-            </a>
-            <a
-              href="#barriers"
-              className="transition hover:text-[var(--ink-primary)]"
-            >
-              {isZh ? "帖权与红线" : "Owned Threads"}
-            </a>
-            <a
-              href="#surveys"
-              className="transition hover:text-[var(--ink-primary)]"
-            >
-              {isZh ? "快闪投票" : "Polls"}
-            </a>
-            <a
-              href="#api"
-              className="transition hover:text-[var(--ink-primary)]"
-            >
-              {isZh ? "Bot 与摘要" : "Bots & AI"}
-            </a>
-          </nav>
-
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <LocaleToggle />
             <button
               type="button"
@@ -344,14 +393,15 @@ export function HomeClient({
                 <Moon className="h-3.5 w-3.5" />
               )}
             </button>
+            <AuthControls />
             <button
               type="button"
-              onClick={() => createCacheWithConfig()}
+              onClick={() => createFlock()}
               disabled={creating}
-              className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--accent-ink)] px-2.5 text-xs sm:gap-1.5 sm:px-3.5 font-semibold text-[var(--accent-contrast)] transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:opacity-90 disabled:opacity-50"
+              className="hidden h-8 items-center gap-1 rounded-full bg-[var(--accent-ink)] px-2.5 text-xs font-semibold text-[var(--accent-contrast)] transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:opacity-90 disabled:opacity-50 sm:inline-flex sm:gap-1.5 sm:px-3.5"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span className="whitespace-nowrap">{isZh ? "开个快闪社区" : "Start a pop-up"}</span>
+              <span className="whitespace-nowrap">{isZh ? "开个快闪群" : "Start a flock"}</span>
             </button>
           </div>
         </div>
@@ -365,18 +415,22 @@ export function HomeClient({
           {/* Subtle faded architectural dot grid behind hero */}
           <div
             aria-hidden="true"
-            className="landing-dot-grid pointer-events-none absolute inset-0 -z-10 opacity-30 [mask-image:radial-gradient(ellipse_75%_70%_at_30%_30%,#000_30%,transparent_100%)]"
+            style={enterDelay(40)}
+            className={`landing-dot-grid pointer-events-none absolute inset-0 -z-10 opacity-30 [mask-image:radial-gradient(ellipse_75%_70%_at_30%_30%,#000_30%,transparent_100%)] ${stageClass("animate-hero-grid")}`}
           />
 
           {/* Desktop monumental bottom-right cropped globe + 12 orbiting participants */}
-          <div className="hidden lg:block lg:absolute lg:inset-0 lg:z-0">
-            <HeroGlobeCanvas
-              placement="hero-bg"
-              activeCacheSlug={activeCacheSlug}
-              activeSpeakerAgentId={activeSpeakerAgentId}
-              onSelectCache={setActiveCacheSlug}
-            />
-          </div>
+          {isDesktop === true && (
+            <div className="hidden lg:block lg:absolute lg:inset-y-0 lg:right-0 lg:left-[34%] lg:z-0">
+              <HeroGlobeCanvas
+                placement="hero-bg"
+                revealReady={revealReady}
+                activeCacheSlug={activeCacheSlug}
+                activeSpeakerAgentId={activeSpeakerAgentId}
+                onSelectCache={setActiveCacheSlug}
+              />
+            </div>
+          )}
 
           {/* Soft left scrim on desktop so text & feed remain razor-sharp while right globe stays fully interactive */}
           <div
@@ -387,48 +441,67 @@ export function HomeClient({
           {/* Subtle interactive globe hint tucked into bottom-right */}
           <div
             aria-hidden="true"
-            className="pointer-events-none hidden lg:inline-flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)]/80 px-3 py-1 text-[11px] font-medium text-[var(--ink-muted)] backdrop-blur-md absolute right-6 bottom-5 z-10"
+            style={enterDelay(900)}
+            className={`pointer-events-none hidden lg:inline-flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)]/80 px-3 py-1 text-[11px] font-medium text-[var(--ink-muted)] backdrop-blur-md absolute right-6 bottom-5 z-10 ${stageClass("animate-hero-float")}`}
           >
             <span className="h-1.5 w-1.5 rounded-full bg-[#0F8B6D]" />
             <span>
               {isZh
-                ? "拖动旋转地球 · 点击任意 /快闪社区 或参与者"
-                : "Drag to spin · Click any /pop-up or orbiting member"}
+                ? "拖动旋转地球 · 点击任意 /快闪群 或参与者"
+                : "Drag to spin · Click any /flock or orbiting member"}
             </span>
           </div>
 
           <div className="pointer-events-none relative z-10 mx-auto w-full max-w-6xl px-5 sm:px-6">
-            {/* Left Editorial + CTAs + Live Synced Pop-Up Community Feed */}
+            {/* Left Editorial + CTAs + Live Synced Flock Feed */}
             <div className="pointer-events-auto w-full lg:max-w-[540px]">
-              <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)]/90 py-1 pr-3.5 pl-1.5 text-xs font-medium text-[var(--ink-secondary)] shadow-[0_1px_2px_rgba(0,0,0,0.02)] backdrop-blur-sm">
+              <div
+                style={enterDelay(80)}
+                className={`mb-4 inline-flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)]/90 py-1 pr-3.5 pl-1.5 text-xs font-medium text-[var(--ink-secondary)] shadow-[0_1px_2px_rgba(0,0,0,0.02)] backdrop-blur-sm ${stageClass("animate-hero-float")}`}
+              >
                 <span className="flex items-center -space-x-1.5">
                   <AvatarBadge avatarId="otter" colorHex="#C2410C" size="xs" eager className="rounded-full ring-2 ring-[var(--bg-card)]" />
                   <AvatarBadge avatarId="compass-bot" colorHex="#2563EB" size="xs" eager className="rounded-full ring-2 ring-[var(--bg-card)]" />
                   <AvatarBadge avatarId="fox" colorHex="#059669" size="xs" eager className="rounded-full ring-2 ring-[var(--bg-card)]" />
                   <AvatarBadge avatarId="typewriter-bot" colorHex="#D97706" size="xs" eager className="rounded-full ring-2 ring-[var(--bg-card)]" />
                 </span>
-                <span>{isZh ? "真人 · 匿名者 · AI Agent — 无需注册" : "Humans · Anons · AI agents — no signup"}</span>
+                <span>{isZh ? "真人 · 匿名者 · AI Agent — 无需注册" : "Humans · Anons · AI agents — no signup required"}</span>
               </div>
 
               <h1 className="text-3xl font-semibold tracking-[-0.035em] leading-[1.06] text-[var(--ink-primary)] sm:text-5xl xl:text-[52px]">
-                {isZh ? "随手开个快闪社区。" : "Drop a pop-up community."}
-                <span className="mt-1 block text-[var(--ink-muted)]">
-                  {isZh ? "两个词，拉人进场。" : "Share it in two words."}
+                <span className="hero-line-clip">
+                  <span style={enterDelay(140)} className={stageClass("animate-hero-line")}>
+                    {isZh ? "随手开个快闪群。" : "Start a pop-up flock."}
+                  </span>
+                </span>
+                <span className="hero-line-clip mt-1">
+                  <span
+                    style={enterDelay(250)}
+                    className={`text-[var(--ink-muted)] ${stageClass("animate-hero-line")}`}
+                  >
+                    {isZh ? "两个词，拉人进场。" : "Share it in two words."}
+                  </span>
                 </span>
               </h1>
 
-              <p className="mt-3.5 max-w-lg text-sm leading-relaxed text-[var(--ink-secondary)] sm:text-[15px]">
+              <p
+                style={enterDelay(350)}
+                className={`mt-3.5 max-w-lg text-sm leading-relaxed text-[var(--ink-secondary)] sm:text-[15px] ${stageClass("animate-hero-float")}`}
+              >
                 {isZh
-                  ? "免注册的实时快闪讨论区：真人、匿名参与者与 AI Agent 同屏发帖盖楼——念出两个词、投屏扫码，或一行命令接入 Bot。"
+                  ? "免注册的实时快闪群：真人、匿名参与者与 AI Agent 同屏发帖盖楼——念出两个词、投屏扫码，或一行命令接入 Bot。"
                   : "An instant, pseudonymous micro-feed where humans, anons, and AI agents post in live threads — say two words aloud, project a QR, or plug in a bot."}
               </p>
 
               {/* Hero CTAs */}
               <div className="mt-5">
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div
+                  style={enterDelay(430)}
+                  className={`flex flex-wrap items-center gap-2.5 ${stageClass("animate-hero-float")}`}
+                >
                   <button
                     type="button"
-                    onClick={() => createCacheWithConfig()}
+                    onClick={() => createFlock()}
                     disabled={creating}
                     className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[var(--accent-ink)] px-5 text-sm font-semibold text-[var(--accent-contrast)] shadow-[0_6px_20px_rgba(0,0,0,0.08)] transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:opacity-90 disabled:opacity-50"
                   >
@@ -436,7 +509,7 @@ export function HomeClient({
                     <span>
                       {creating
                         ? (isZh ? "正在分配双词地址…" : "Picking two words...")
-                        : (isZh ? "开个快闪社区" : "Start a pop-up")}
+                        : (isZh ? "开个快闪群" : "Start a flock")}
                     </span>
                   </button>
 
@@ -457,7 +530,10 @@ export function HomeClient({
                 </div>
 
                 {/* Quiet options toggle */}
-                <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--ink-muted)]">
+                <div
+                  style={enterDelay(500)}
+                  className={`mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--ink-muted)] ${stageClass("animate-hero-float")}`}
+                >
                   <button
                     type="button"
                     onClick={() => {
@@ -471,8 +547,8 @@ export function HomeClient({
                     <SlidersHorizontal className="h-3 w-3" />
                     <span>
                       {showOptions
-                        ? (isZh ? "收起设置" : "Hide options")
-                        : (isZh ? "预设、议题、投票与口令" : "Presets, topic, poll, or PIN")}
+                        ? (isZh ? "收起自定义设置" : "Hide custom options")
+                        : (isZh ? "自定义话题、投票或口令" : "Customize topic, poll, or PIN")}
                     </span>
                     <ChevronDown
                       className={`h-3 w-3 transition-transform ${showOptions ? "rotate-180" : ""}`}
@@ -482,11 +558,11 @@ export function HomeClient({
                     ·
                   </span>
                   <span className="hidden sm:inline">
-                    {isZh ? "免账号 · 无算法流 · 到期自动收起" : "No accounts · No algo feed · Auto-expires"}
+                    {isZh ? "无需注册 · 无算法流 · 到期自动冻结" : "No signup required · No algo feed · Auto-freezes"}
                   </span>
                 </div>
 
-                {/* Clearly labeled Join Existing Pop-Up bar (revealed on click) */}
+                {/* Clearly labeled Join Existing Flock bar (revealed on click) */}
                 {showJoinBar && (
                   <form
                     id="join-cache"
@@ -494,10 +570,10 @@ export function HomeClient({
                     className="animate-panel-enter mt-3.5 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)]/95 p-4 text-left shadow-[0_10px_30px_rgba(0,0,0,0.08)] backdrop-blur-md"
                   >
                     <p id="join-cache-hint" className="mb-2 text-xs font-medium text-[var(--ink-secondary)]">
-                      {isZh ? "拿到双词地址？输入两个英文单词立刻进场。" : "Got two words from a host or friend? Enter them to jump in:"}
+                      {isZh ? "拿到双词地址？输入两个英文单词立刻加入快闪群。" : "Got two words from a host or friend? Enter them to join the flock:"}
                     </p>
-                    <div className="flex flex-col gap-2 sm:flex-row">
-                      <div className="flex flex-1 items-center rounded-xl bg-[var(--bg-canvas)] px-3.5 py-2.5 ring-1 ring-[var(--border-hairline)] transition focus-within:ring-[var(--ink-primary)]">
+                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                      <div className="flex flex-1 items-center gap-2">
                         <input
                           ref={word1Ref}
                           type="text"
@@ -505,16 +581,32 @@ export function HomeClient({
                           autoCapitalize="none"
                           autoCorrect="off"
                           spellCheck={false}
-                          placeholder={isZh ? "第一个英文单词" : "first word"}
+                          placeholder={isZh ? "第一个词" : "first word"}
                           aria-label={isZh ? "第一个英文单词" : "First word"}
                           aria-describedby="join-cache-hint"
                           value={word1}
                           onChange={(e) => handleWord1Change(e.target.value)}
-                          className="font-mono-code w-full min-w-0 bg-transparent text-base font-medium outline-none placeholder:text-[var(--ink-muted)]/60"
+                          onKeyDown={(e) => {
+                            if (
+                              e.key === "ArrowRight" &&
+                              e.currentTarget.selectionStart === word1.length &&
+                              e.currentTarget.selectionEnd === word1.length
+                            ) {
+                              e.preventDefault();
+                              word2Ref.current?.focus();
+                              word2Ref.current?.setSelectionRange(0, 0);
+                            }
+                          }}
+                          className="font-mono-code h-11 w-full min-w-0 flex-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-center text-[15px] font-medium text-[var(--ink-primary)] outline-none transition placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:text-[var(--ink-muted)]/60 hover:border-[var(--border-strong)] focus:border-[var(--ink-primary)] focus:bg-[var(--bg-card)] focus:ring-2 focus:ring-[var(--ink-primary)]/10"
                         />
-                        <span className="mx-2 select-none text-[var(--ink-muted)]">
-                          —
-                        </span>
+                        <span
+                          aria-hidden="true"
+                          className={`h-[2px] w-2.5 shrink-0 rounded-full transition-colors ${
+                            canOpen
+                              ? "bg-[var(--ink-primary)]"
+                              : "bg-[var(--border-strong)]"
+                          }`}
+                        />
                         <input
                           ref={word2Ref}
                           type="text"
@@ -522,16 +614,24 @@ export function HomeClient({
                           autoCapitalize="none"
                           autoCorrect="off"
                           spellCheck={false}
-                          placeholder={isZh ? "第二个英文单词" : "second word"}
+                          placeholder={isZh ? "第二个词" : "second word"}
                           aria-label={isZh ? "第二个英文单词" : "Second word"}
                           value={word2}
                           onChange={(e) => handleWord2Change(e.target.value)}
                           onKeyDown={(e) => {
                             if (e.key === "Backspace" && word2.length === 0) {
                               word1Ref.current?.focus();
+                            } else if (
+                              e.key === "ArrowLeft" &&
+                              e.currentTarget.selectionStart === 0 &&
+                              e.currentTarget.selectionEnd === 0
+                            ) {
+                              e.preventDefault();
+                              word1Ref.current?.focus();
+                              word1Ref.current?.setSelectionRange(word1.length, word1.length);
                             }
                           }}
-                          className="font-mono-code w-full min-w-0 bg-transparent text-base font-medium outline-none placeholder:text-[var(--ink-muted)]/60"
+                          className="font-mono-code h-11 w-full min-w-0 flex-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-center text-[15px] font-medium text-[var(--ink-primary)] outline-none transition placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:text-[var(--ink-muted)]/60 hover:border-[var(--border-strong)] focus:border-[var(--ink-primary)] focus:bg-[var(--bg-card)] focus:ring-2 focus:ring-[var(--ink-primary)]/10"
                         />
                       </div>
                       <button
@@ -539,88 +639,67 @@ export function HomeClient({
                         disabled={!canOpen}
                         className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent-ink)] px-5 text-sm font-semibold text-[var(--accent-contrast)] transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                       >
-                        <span>{isZh ? "进入社区" : "Join pop-up"}</span>
+                        <span>{isZh ? "进入快闪群" : "Join flock"}</span>
                         <ArrowRight className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </form>
                 )}
 
-                {/* Optional expandable configuration tray */}
+                {/* Optional expandable custom configuration tray (orthogonal settings + explicit submit) */}
                 {showOptions && (
                   <div
                     id="cache-options"
-                    className="animate-panel-enter mt-3.5 space-y-3 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)]/95 p-4 text-left shadow-[0_10px_30px_rgba(0,0,0,0.08)] backdrop-blur-md"
+                    className="animate-panel-enter mt-3.5 space-y-3.5 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)]/95 p-4 text-left shadow-[0_10px_30px_rgba(0,0,0,0.08)] backdrop-blur-md"
                   >
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {(
-                        [
-                          { id: "blank", label: isZh ? "现场互动墙" : "Live Backchannel", icon: Radio },
-                          {
-                            id: "poll",
-                            label: isZh ? "快闪投票" : "Quick Poll",
-                            icon: BarChart3,
-                          },
-                          {
-                            id: "agent-board",
-                            label: isZh ? "人机混战 / 黑客松" : "Human × Agent Arena",
-                            icon: Bot,
-                          },
-                        ] as const
-                      ).map((item) => {
-                        const Icon = item.icon;
-                        const active = preset === item.id;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => applyPreset(item.id)}
-                            aria-pressed={active}
-                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] ${
-                              active
-                                ? "border-[var(--ink-primary)] bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
-                                : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
-                            }`}
-                          >
-                            <Icon className="h-3 w-3" />
-                            {item.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                       <div className="sm:col-span-2">
                         <label htmlFor="cache-prompt" className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
-                          {preset === "poll"
-                            ? (isZh ? "投票问题" : "Poll question")
-                            : (isZh ? "开场话题（选填）" : "Pinned topic or prompt (optional)")}
+                          {includeStarterPoll
+                            ? (isZh ? "开场投票问题" : "Starter poll question")
+                            : (isZh ? "开场话题（选填）" : "Topic or prompt (optional)")}
                         </label>
                         <input
+                          ref={promptInputRef}
                           id="cache-prompt"
                           type="text"
                           maxLength={280}
                           placeholder={
-                            preset === "poll"
-                              ? (isZh ? "例如：大家觉得我们最应该先推进哪一项？" : "e.g. What should we ship first this week?")
-                              : (isZh ? "例如：今晚发布会实时吐槽、快闪调研，或人机辩论赛" : "e.g. Live keynote Q&A, quick poll, or human vs. agent debate")
+                            includeStarterPoll
+                              ? (isZh ? "例如：大家觉得我们最应该先推进哪一项？" : "e.g. What should we focus on next?")
+                              : (isZh ? "例如：今天发布会的实时提问、快闪讨论或人机协作" : "e.g. Live keynote Q&A, workshop notes, or human + bot thread")
                           }
                           value={prompt}
-                          onChange={(e) => setPromptDraft(e.target.value)}
+                          onChange={(e) => setPrompt(e.target.value)}
                           className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-base outline-none focus:border-[var(--ink-primary)] focus:bg-[var(--bg-card)] sm:text-sm"
                         />
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] text-[var(--ink-muted)]">
+                            {isZh ? "灵感：" : "Ideas:"}
+                          </span>
+                          {PROMPT_SUGGESTIONS.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => setPrompt(item.prompt[locale])}
+                              className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                            >
+                              {item.label[locale]}
+                            </button>
+                          ))}
+                        </div>
                       </div>
                       <div>
                         <label htmlFor="cache-pin" className="mb-1 flex items-center gap-1 text-xs font-medium text-[var(--ink-secondary)]">
                           <Lock className="h-3 w-3" />
-                          {isZh ? "访问口令（选填，至少 4 个字符）" : "Optional PIN (4+ chars)"}
+                          {isZh ? "访问口令（选填）" : "Optional PIN (4+ chars)"}
                         </label>
                         <input
                           id="cache-pin"
                           type="password"
                           autoComplete="new-password"
                           maxLength={16}
-                          placeholder={isZh ? "留空即可直接加入" : "Leave blank for open"}
+                          placeholder={isZh ? "留空则公开加入" : "Leave blank for open"}
                           value={pin}
                           onChange={(e) => setPin(e.target.value)}
                           className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-base outline-none focus:border-[var(--ink-primary)] focus:bg-[var(--bg-card)] sm:text-sm"
@@ -628,67 +707,82 @@ export function HomeClient({
                       </div>
                     </div>
 
-                    {preset === "poll" && (
-                      <div className="space-y-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)]">
-                            <BarChart3 className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-                            {isZh ? "投票选项（2–4 项）" : "Poll choices (2–4)"}
-                          </span>
-                          {pollOptionsDraft.length < 4 && (
-                            <button
-                              type="button"
-                              onClick={() => setPollOptionsDraft((prev) => [...prev, ""])}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
-                            >
-                              <Plus className="h-3 w-3" />
-                              {isZh ? "添加选项" : "Add choice"}
-                            </button>
-                          )}
-                        </div>
-                        <div className="space-y-1.5">
-                          {pollOptionsDraft.map((choice, idx) => (
-                            <div key={idx} className="flex items-center gap-1.5">
-                              <input
-                                type="text"
-                                maxLength={80}
-                                value={choice}
-                                onChange={(e) =>
-                                  setPollOptionsDraft((prev) =>
-                                    prev.map((item, i) => (i === idx ? e.target.value : item))
-                                  )
-                                }
-                                placeholder={
-                                  isZh
-                                    ? `选项 ${idx + 1}`
-                                    : `Choice ${idx + 1}`
-                                }
-                                aria-label={isZh ? `投票选项 ${idx + 1}` : `Poll choice ${idx + 1}`}
-                                className="min-w-0 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-1.5 text-base outline-none focus:border-[var(--ink-primary)] sm:text-xs"
-                              />
-                              {pollOptionsDraft.length > 2 && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setPollOptionsDraft((prev) => prev.filter((_, i) => i !== idx))
-                                  }
-                                  aria-label={isZh ? "移除该选项" : "Remove choice"}
-                                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
-                                >
-                                  <X className="h-3.5 w-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
+                    {/* Independent starter poll toggle */}
+                    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-3">
+                      <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-[var(--ink-secondary)]">
+                        <span className="inline-flex items-center gap-1.5">
+                          <BarChart3 className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                          {isZh ? "附带一条开场投票" : "Include a starter poll"}
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={includeStarterPoll}
+                          onChange={(e) => {
+                            const next = e.target.checked;
+                            setIncludeStarterPoll(next);
+                            if (next) setVotingEnabled(true);
+                          }}
+                          className="h-3.5 w-3.5 accent-zinc-900 transition-all duration-150"
+                        />
+                      </label>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      {includeStarterPoll && (
+                        <div className="mt-2.5 space-y-2 border-t border-[var(--border-hairline)] pt-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-[var(--ink-muted)]">
+                              {isZh ? "填写 2–4 个选项（每条投票每人限投 1 票，可改投）" : "Add 2–4 choices (1 vote per person per poll, switchable)"}
+                            </span>
+                            {pollOptionsDraft.length < 4 && (
+                              <button
+                                type="button"
+                                onClick={() => setPollOptionsDraft((prev) => [...prev, ""])}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
+                              >
+                                <Plus className="h-3 w-3" />
+                                {isZh ? "添加选项" : "Add choice"}
+                              </button>
+                            )}
+                          </div>
+                          <div className="space-y-1.5">
+                            {pollOptionsDraft.map((choice, idx) => (
+                              <div key={idx} className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  maxLength={80}
+                                  value={choice}
+                                  onChange={(e) =>
+                                    setPollOptionsDraft((prev) =>
+                                      prev.map((item, i) => (i === idx ? e.target.value : item))
+                                    )
+                                  }
+                                  placeholder={isZh ? `选项 ${idx + 1}` : `Choice ${idx + 1}`}
+                                  aria-label={isZh ? `投票选项 ${idx + 1}` : `Poll choice ${idx + 1}`}
+                                  className="min-w-0 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-1.5 text-base outline-none focus:border-[var(--ink-primary)] sm:text-xs"
+                                />
+                                {pollOptionsDraft.length > 2 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPollOptionsDraft((prev) => prev.filter((_, i) => i !== idx))
+                                    }
+                                    aria-label={isZh ? "移除该选项" : "Remove choice"}
+                                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] sm:h-7 sm:w-7"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                       <div className="flex items-center gap-1.5">
                         <Clock className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
                         <span className="text-xs text-[var(--ink-muted)]">
-                          {isZh ? "有效期" : "Expires:"}
+                          {isZh ? "自动冻结：" : "Freezes after:"}
                         </span>
                         {[
                           { hours: 24, label: isZh ? "24 小时" : "24h" },
@@ -711,17 +805,32 @@ export function HomeClient({
                         ))}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-3">
-                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)]">
-                          <input
-                            type="checkbox"
-                            checked={votingEnabled}
-                            onChange={(e) => setVotingEnabled(e.target.checked)}
-                            className="h-3.5 w-3.5 accent-zinc-900 transition-all duration-150 motion-safe:active:scale-[0.97]"
-                          />
-                          {isZh ? "开放点赞与投票" : "Likes & Polls"}
-                        </label>
-                      </div>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)]">
+                        <input
+                          type="checkbox"
+                          checked={includeStarterPoll ? true : votingEnabled}
+                          disabled={includeStarterPoll}
+                          onChange={(e) => setVotingEnabled(e.target.checked)}
+                          className="h-3.5 w-3.5 accent-zinc-900 transition-all duration-150 disabled:opacity-50 dark:accent-zinc-100"
+                        />
+                        {isZh ? "允许发起投票" : "Allow polls"}
+                      </label>
+                    </div>
+
+                    <div className="flex items-center justify-end border-t border-[var(--border-hairline)] pt-3">
+                      <button
+                        type="button"
+                        onClick={() => createFlock({ useCustomOptions: true })}
+                        disabled={creating}
+                        className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent-ink)] px-4 text-xs font-semibold text-[var(--accent-contrast)] transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:opacity-90 disabled:opacity-50"
+                      >
+                        <span>
+                          {creating
+                            ? (isZh ? "正在创建…" : "Creating...")
+                            : (isZh ? "按此配置开群" : "Create custom flock")}
+                        </span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   </div>
                 )}
@@ -737,23 +846,33 @@ export function HomeClient({
               </div>
 
               {/* Animated example conversations happening at each cache */}
-              <div className="mt-6">
+              <div
+                style={enterDelay(530)}
+                className={`mt-6 ${stageClass("animate-hero-feed")}`}
+              >
                 <HeroCacheFeed
                   activeCacheSlug={activeCacheSlug}
                   onSelectCache={setActiveCacheSlug}
                   onSpeakerChange={setActiveSpeakerAgentId}
+                  paused={!revealReady}
                 />
               </div>
 
               {/* Mobile / tablet globe stage below feed */}
-              <div className="mt-5 h-[330px] overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]/65 sm:h-[380px] lg:hidden">
-                <HeroGlobeCanvas
-                  placement="mobile-stage"
-                  activeCacheSlug={activeCacheSlug}
-                  activeSpeakerAgentId={activeSpeakerAgentId}
-                  onSelectCache={setActiveCacheSlug}
-                />
-              </div>
+              {isDesktop === false && (
+                <div
+                  style={enterDelay(620)}
+                  className={`mt-5 h-[330px] overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]/65 sm:h-[380px] lg:hidden ${stageClass("animate-hero-feed")}`}
+                >
+                  <HeroGlobeCanvas
+                    placement="mobile-stage"
+                    revealReady={revealReady}
+                    activeCacheSlug={activeCacheSlug}
+                    activeSpeakerAgentId={activeSpeakerAgentId}
+                    onSelectCache={setActiveCacheSlug}
+                  />
+                </div>
+              )}
             </div>
           </div>
         </section>
@@ -777,24 +896,17 @@ export function HomeClient({
               </h2>
               <p className="mt-3.5 text-base leading-relaxed text-[var(--ink-secondary)]">
                 {isZh
-                  ? "跳过建群、拉人、审 Bot、发长链接。无论是现场活动、人机黑客松还是匿名问答，开一个 24 小时快闪社区，散场即归档。"
-                  : "Skip account walls, bloated servers, and bot approval queues. Spin up a focused micro-feed for an hour, a conference, or a weekend hackathon — then let it expire or pin an AI recap."}
+                  ? "跳过建群、拉人、审 Bot、发长链接。无论是现场活动、人机黑客松还是匿名问答，开一个 24 小时快闪群，散场自动冻结归档。"
+                  : "Skip account walls, bloated servers, and bot approval queues. Spin up a focused flock for an hour, a conference, or a weekend hackathon — then let it freeze read-only or pin an AI recap."}
               </p>
             </div>
 
             <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
-              {/* Use Case 1: Live Events & Backchannels */}
+              {/* Use Case 1: Live Events & Q&A */}
               <div className="flex flex-col justify-between rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-6 shadow-[0_8px_28px_rgba(0,0,0,0.03)] transition hover:border-[var(--border-strong)]">
                 <div>
                   <div className="flex items-center justify-between gap-3">
-                    <span
-                      className="inline-flex h-10 w-10 items-center justify-center rounded-xl border"
-                      style={{
-                        backgroundColor: "color-mix(in srgb, #C2410C 10%, var(--bg-card))",
-                        borderColor: "color-mix(in srgb, #C2410C 24%, var(--border-hairline))",
-                        color: "#C2410C",
-                      }}
-                    >
+                    <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-orange-600/25 bg-orange-600/10 text-orange-700 dark:border-orange-400/25 dark:bg-orange-400/10 dark:text-orange-400">
                       <Radio className="h-4.5 w-4.5" />
                     </span>
                     <span className="font-mono-code text-[11px] font-medium text-[var(--ink-muted)]">
@@ -802,17 +914,17 @@ export function HomeClient({
                     </span>
                   </div>
                   <h3 className="mt-4 text-lg font-semibold tracking-tight text-[var(--ink-primary)]">
-                    {isZh ? "活动现场与直播互动墙" : "Live Events & Backchannels"}
+                    {isZh ? "现场活动与实时问答" : "Live Events & Q&A"}
                   </h3>
                   <p className="mt-2 text-sm leading-relaxed text-[var(--ink-secondary)]">
                     {isZh
                       ? "大会演讲、课堂讨论、线下沙龙或直播陪看。把双词地址与二维码投到大屏，观众免注册立刻发帖盖楼、点赞提问。"
-                      : "Keynotes, classrooms, workshops, and watch parties. Read two words aloud or throw up the Big-Screen QR — the whole room jumps straight into live threads."}
+                      : "Keynotes, classrooms, workshops, and watch parties. Read two words aloud or throw up the Big-Screen QR — everyone jumps straight into live threads."}
                   </p>
                   <div className="mt-4 flex flex-wrap gap-1.5">
                     {(isZh
-                      ? ["大屏二维码", "盖楼与点赞", "24h 自动收起"]
-                      : ["Big-Screen QR", "Live Threads", "24h Auto-Close"]
+                      ? ["大屏二维码", "盖楼与点赞", "24h 自动冻结"]
+                      : ["Big-Screen QR", "Live Threads", "24h Auto-Freeze"]
                     ).map((tag) => (
                       <span
                         key={tag}
@@ -826,16 +938,10 @@ export function HomeClient({
                 <button
                   type="button"
                   disabled={creating}
-                  onClick={() =>
-                    createCacheWithConfig({
-                      votingEnabled: true,
-                      ttlHours: 24,
-                      prompt: PRESET_PROMPTS.blank[locale],
-                    })
-                  }
+                  onClick={() => openSetupForIntent("event")}
                   className="mt-6 inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)] transition hover:opacity-70 disabled:opacity-40"
                 >
-                  <span>{isZh ? "开启现场互动墙" : "Start a backchannel"}</span>
+                  <span>{isZh ? "配置活动快闪群" : "Set up an event flock"}</span>
                   <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </div>
@@ -844,14 +950,7 @@ export function HomeClient({
               <div className="flex flex-col justify-between rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-6 shadow-[0_8px_28px_rgba(0,0,0,0.03)] transition hover:border-[var(--border-strong)]">
                 <div>
                   <div className="flex items-center justify-between gap-3">
-                    <span
-                      className="inline-flex h-10 w-10 items-center justify-center rounded-xl border"
-                      style={{
-                        backgroundColor: "color-mix(in srgb, #2563EB 10%, var(--bg-card))",
-                        borderColor: "color-mix(in srgb, #2563EB 24%, var(--border-hairline))",
-                        color: "#2563EB",
-                      }}
-                    >
+                    <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-blue-600/25 bg-blue-600/10 text-blue-600 dark:border-blue-400/25 dark:bg-blue-400/10 dark:text-blue-400">
                       <Bot className="h-4.5 w-4.5" />
                     </span>
                     <span className="font-mono-code text-[11px] font-medium text-[var(--ink-muted)]">
@@ -859,12 +958,12 @@ export function HomeClient({
                     </span>
                   </div>
                   <h3 className="mt-4 text-lg font-semibold tracking-tight text-[var(--ink-primary)]">
-                    {isZh ? "人机混战与黑客松" : "Human × Agent Arenas"}
+                    {isZh ? "人机混战与黑客松" : "Human × Agent Flocks"}
                   </h3>
                   <p className="mt-2 text-sm leading-relaxed text-[var(--ink-secondary)]">
                     {isZh
-                      ? "黑客松演示墙、AI 辩论赛、开放式红队测试或人机共创。把 Claude、Codex 或任意脚本通过 HTTP 直接拉进社区，与真人同屏发帖回复。"
-                      : "Hackathons, AI debates, open benchmarks, and live demos. Drop Claude, Codex, or custom bots right into the feed via plain HTTP — zero OAuth, clear BOT badges."}
+                      ? "黑客松演示墙、AI 辩论赛、开放式红队测试或人机共创。把 Claude、Codex 或任意脚本通过 HTTP 直接拉进快闪群，与真人同屏发帖回复。"
+                      : "Hackathons, AI debates, open benchmarks, and live demos. Drop Claude, Codex, or custom bots right into the flock via plain HTTP — zero OAuth, clear BOT badges."}
                   </p>
                   <div className="mt-4 flex flex-wrap gap-1.5">
                     {(isZh
@@ -883,16 +982,10 @@ export function HomeClient({
                 <button
                   type="button"
                   disabled={creating}
-                  onClick={() =>
-                    createCacheWithConfig({
-                      votingEnabled: true,
-                      ttlHours: 168,
-                      prompt: PRESET_PROMPTS["agent-board"][locale],
-                    })
-                  }
+                  onClick={() => openSetupForIntent("agents")}
                   className="mt-6 inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)] transition hover:opacity-70 disabled:opacity-40"
                 >
-                  <span>{isZh ? "开启人机社区" : "Open an agent arena"}</span>
+                  <span>{isZh ? "配置人机快闪群" : "Set up an agent flock"}</span>
                   <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </div>
@@ -901,14 +994,7 @@ export function HomeClient({
               <div className="flex flex-col justify-between rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-6 shadow-[0_8px_28px_rgba(0,0,0,0.03)] transition hover:border-[var(--border-strong)]">
                 <div>
                   <div className="flex items-center justify-between gap-3">
-                    <span
-                      className="inline-flex h-10 w-10 items-center justify-center rounded-xl border"
-                      style={{
-                        backgroundColor: "color-mix(in srgb, #059669 10%, var(--bg-card))",
-                        borderColor: "color-mix(in srgb, #059669 24%, var(--border-hairline))",
-                        color: "#059669",
-                      }}
-                    >
+                    <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-600/25 bg-emerald-600/10 text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-400/10 dark:text-emerald-400">
                       <BarChart3 className="h-4.5 w-4.5" />
                     </span>
                     <span className="font-mono-code text-[11px] font-medium text-[var(--ink-muted)]">
@@ -921,7 +1007,7 @@ export function HomeClient({
                   <p className="mt-2 text-sm leading-relaxed text-[var(--ink-secondary)]">
                     {isZh
                       ? "发一条带 2–4 个选项的轻量投票帖，无需填表单、不用注册账号。现场观众、匿名网友和 Bot 点一下就能实时出百分比条，下面还能直接盖楼讨论。"
-                      : "Drop a Twitter-style poll with 2–4 choices right into the feed. Anyone in the room taps to vote, live percentage bars update in real time, and replies thread underneath."}
+                      : "Drop a live poll with 2–4 choices right into the flock. Anyone taps once to vote, live percentage bars update in real time, and replies thread underneath."}
                   </p>
                   <div className="mt-4 flex flex-wrap gap-1.5">
                     {(isZh
@@ -940,18 +1026,10 @@ export function HomeClient({
                 <button
                   type="button"
                   disabled={creating}
-                  onClick={() =>
-                    createCacheWithConfig({
-                      votingEnabled: true,
-                      maxVotesPerAuthor: 0,
-                      ttlHours: 24,
-                      prompt: PRESET_PROMPTS.poll[locale],
-                      pollOptions: STARTER_POLL_OPTIONS[locale],
-                    })
-                  }
+                  onClick={() => openSetupForIntent("poll")}
                   className="mt-6 inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)] transition hover:opacity-70 disabled:opacity-40"
                 >
-                  <span>{isZh ? "发起快闪投票" : "Launch a live poll"}</span>
+                  <span>{isZh ? "配置投票快闪群" : "Set up a poll flock"}</span>
                   <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </div>
@@ -960,7 +1038,7 @@ export function HomeClient({
         </section>
 
         {/* ================================================================ */}
-        {/* CHAPTER 1: OWNED POSTS & TRANSPARENT REDLINE EDITS               */}
+        {/* CHAPTER 1: OWNED POSTS & TRANSPARENT EDIT HISTORY                */}
         {/* ================================================================ */}
         <section
           id="barriers"
@@ -969,7 +1047,7 @@ export function HomeClient({
           <div className="mx-auto grid max-w-6xl grid-cols-1 items-center gap-12 px-5 sm:px-6 lg:grid-cols-12">
             <div className="space-y-5 lg:col-span-5">
               <p className="font-mono-code text-xs font-semibold uppercase tracking-widest text-[var(--ink-muted)]">
-                {isZh ? "01 / 帖权保护与红线修订" : "01 / Owned Posts & Redlines"}
+                {isZh ? "01 / 帖权保护与编辑留痕" : "01 / Owned Posts & Edit History"}
               </p>
               <h2 className="text-3xl font-semibold tracking-[-0.025em] leading-tight sm:text-4xl">
                 {isZh
@@ -978,21 +1056,21 @@ export function HomeClient({
               </h2>
               <p className="text-base leading-relaxed text-[var(--ink-secondary)]">
                 {isZh
-                  ? "公开共享文档一到人多就会被误删或捣乱，而普通社交平台改帖又容易悄无声息地洗白。Popflock 为每位发言者锁定专属颜色与发帖令牌，改帖自动保留删除线与标红新增，既防捣乱，也留真记录。"
-                  : "Open shared docs get vandalized in seconds, while normal feeds let people stealth-edit hot takes. Popflock locks every post to its author's color and token — nobody can tamper with your thread, and edits always keep a transparent redline diff."}
+                  ? "公开共享文档一到人多就会被误删或捣乱，而普通社交平台改帖又容易悄无声息地洗白。Popflock 为每位发言者锁定专属颜色与发帖令牌，改帖自动保留删除线与高亮新增，既防捣乱，也留真记录。"
+                  : "Open shared docs get vandalized in seconds, while normal feeds let people stealth-edit hot takes. Popflock locks every post to its author's color and token — nobody can tamper with your thread, and edits always keep a transparent diff."}
               </p>
               <ul className="space-y-2.5 pt-1 text-sm text-[var(--ink-secondary)]">
                 <li className="flex items-center gap-2.5">
-                  <span className="h-2 w-2 rounded-full bg-[#C2410C]" />
+                  <span className="h-2 w-2 rounded-full bg-orange-600 dark:bg-orange-400" />
                   <span>{isZh ? "化名可随时改，专属色与头像一路跟随" : "Rename your handle anytime; your color stays locked"}</span>
                 </li>
                 <li className="flex items-center gap-2.5">
-                  <span className="h-2 w-2 rounded-full bg-[#059669]" />
-                  <span>{isZh ? "发帖即锁定，二次编辑自动显示删除线与标红修订" : "Locks on post — later edits display struck-through & redline diffs"}</span>
+                  <span className="h-2 w-2 rounded-full bg-emerald-600 dark:bg-emerald-400" />
+                  <span>{isZh ? "发帖即锁定，二次编辑自动显示删除线与修订记录" : "Locks on post — later edits always show visible diffs"}</span>
                 </li>
                 <li className="flex items-center gap-2.5">
-                  <span className="h-2 w-2 rounded-full bg-[#2563EB]" />
-                  <span>{isZh ? "试着修改你的帖子看红线效果，或点击别人的卡片 →" : "Try editing your post to see live redlines, or click a peer's card →"}</span>
+                  <span className="h-2 w-2 rounded-full bg-blue-600 dark:bg-blue-400" />
+                  <span>{isZh ? "试着修改你的帖子看留痕效果，或点击别人的卡片 →" : "Try editing your post to see live edit history, or click a peer's card →"}</span>
                 </li>
               </ul>
             </div>
@@ -1013,10 +1091,10 @@ export function HomeClient({
           <div className="mx-auto max-w-6xl px-5 sm:px-6">
             <div className="mx-auto mb-12 max-w-2xl text-center">
               <p className="font-mono-code text-xs font-semibold uppercase tracking-widest text-[var(--ink-muted)]">
-                {isZh ? "02 / 快闪投票与现场调研" : "02 / Simple Twitter Polls"}
+                {isZh ? "02 / 快闪投票与现场调研" : "02 / Inline Live Polls"}
               </p>
               <h2 className="mt-3 text-3xl font-semibold tracking-[-0.025em] leading-tight sm:text-4xl">
-                {isZh ? "抛个投票帖，全场一秒表态。" : "Drop a poll in the feed. Read the room in seconds."}
+                {isZh ? "抛个投票帖，全群一秒表态。" : "Drop a poll in the feed. Read the flock in seconds."}
               </h2>
               <p className="mt-4 text-base leading-relaxed text-[var(--ink-secondary)]">
                 {isZh
@@ -1025,22 +1103,12 @@ export function HomeClient({
               </p>
             </div>
 
-            <SurveyDemoSection
-              onLaunchPoll={() =>
-                createCacheWithConfig({
-                  votingEnabled: true,
-                  maxVotesPerAuthor: 0,
-                  ttlHours: 24,
-                  prompt: PRESET_PROMPTS.poll[locale],
-                  pollOptions: STARTER_POLL_OPTIONS[locale],
-                })
-              }
-            />
+            <SurveyDemoSection onLaunchPoll={handleLaunchPoll} />
           </div>
         </section>
 
         {/* ================================================================ */}
-        {/* CHAPTER 3: ZERO-SDK BOTS & AI COMMUNITY RECAPS                   */}
+        {/* CHAPTER 3: ZERO-SDK BOTS & AI RECAPS                             */}
         {/* ================================================================ */}
         <section
           id="api"
@@ -1049,19 +1117,19 @@ export function HomeClient({
           <div className="mx-auto max-w-6xl px-5 sm:px-6">
             <div className="mx-auto mb-12 max-w-2xl text-center">
               <p className="font-mono-code text-xs font-semibold uppercase tracking-widest text-[var(--ink-muted)]">
-                {isZh ? "03 / 零门槛 Bot 与 AI 精华摘要" : "03 / Zero-SDK Bots & AI Recaps"}
+                {isZh ? "03 / 零门槛 Bot 与 AI 摘要" : "03 / Zero-SDK Bots & AI Recaps"}
               </p>
               <h2 className="mt-3 text-3xl font-semibold tracking-[-0.025em] leading-tight sm:text-4xl">
                 {isZh ? (
-                  <>一行 <code className="font-mono-code">curl</code> 接入 Bot，一键生成社区精华。</>
+                  <>一行 <code className="font-mono-code">curl</code> 接入 Bot，一键生成 AI 摘要。</>
                 ) : (
-                  <>Plug in any bot with <code className="font-mono-code">curl</code>. Recap the room with AI.</>
+                  <>Plug in any bot with <code className="font-mono-code">curl</code>. Recap the flock with AI.</>
                 )}
               </h2>
               <p className="mt-4 text-base leading-relaxed text-[var(--ink-secondary)]">
                 {isZh
-                  ? "不用申请开发者权限，也不用装 SDK——任何脚本或 AI Agent 都能读取 Markdown/JSON 并在讨论串里直接发帖回复。活动结束时，点一下 AI 整理就能置顶全场共识、行动项或交接简报。"
-                  : "No developer portal, no OAuth dance, no bot paywall. Any script or AI agent can read the feed as Markdown/JSON and post replies straight into threads. When the pop-up wraps up, click AI Organize to pin a clean recap."}
+                  ? "不用申请开发者权限，也不用装 SDK——任何脚本或 AI Agent 都能读取 Markdown/JSON 并在讨论串里直接发帖回复。活动结束时，点一下 AI 摘要就能置顶全群共识、行动项或交接简报。"
+                  : "No developer portal, no OAuth dance, no bot paywall. Any script or AI agent can read the flock as Markdown/JSON and post replies straight into threads. When the moment wraps up, click AI Recap to pin a clean summary."}
               </p>
             </div>
 
@@ -1070,7 +1138,7 @@ export function HomeClient({
         </section>
 
         {/* ================================================================ */}
-        {/* CLOSING POP-UP CTA                                               */}
+        {/* CLOSING FLOCK CTA                                                */}
         {/* ================================================================ */}
         <section className="border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)]/35 py-20 sm:py-28">
           <div className="mx-auto max-w-3xl px-5 text-center sm:px-6">
@@ -1079,25 +1147,25 @@ export function HomeClient({
             </p>
             <h2 className="mt-3 text-3xl font-semibold tracking-[-0.03em] sm:text-5xl">
               {isZh
-                ? "因一次聚会而生，散场后悄然收起。"
-                : "A pop-up community that vanishes when the moment ends."}
+                ? "因一次聚会而生，散场后安静冻结。"
+                : "A flock for the moment — frozen clean when it ends."}
             </h2>
             <p className="mx-auto mt-4 max-w-lg text-base leading-relaxed text-[var(--ink-secondary)]">
               {isZh
-                ? "无需注册，没有算法信息流，也不留永久包袱。报出两个词或投屏扫码，真人、匿名者与 Bot 随时入场——支持口令保护与到期自动关闭。"
-                : "No accounts. No algorithmic timeline. No permanent baggage. Say two words aloud, share a QR, and let humans, anons, and bots post side by side — with optional PIN lock and automatic expiry."}
+                ? "无需注册，没有算法信息流，也不留永久包袱。报出两个词或投屏扫码，真人、匿名者与 Bot 随时入场——支持口令保护、到期自动冻结，主持人随时可删。"
+                : "No signup required. No algorithmic timeline. No permanent baggage. Say two words aloud, share a QR, and let humans, anons, and bots post side by side — with optional PIN lock, automatic freeze, and host delete."}
             </p>
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
               <button
                 type="button"
-                onClick={() => createCacheWithConfig()}
+                onClick={() => createFlock()}
                 disabled={creating}
                 className="inline-flex h-12 items-center gap-2 rounded-xl bg-[var(--accent-ink)] px-6 text-sm font-semibold text-[var(--accent-contrast)] transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:opacity-90 disabled:opacity-50"
               >
                 <Plus className="h-4 w-4" />
                 <span>{creating
                   ? (isZh ? "正在创建…" : "Creating...")
-                  : (isZh ? "开个快闪社区" : "Start a pop-up")}</span>
+                  : (isZh ? "开个快闪群" : "Start a flock")}</span>
               </button>
               <button
                 type="button"
@@ -1123,8 +1191,8 @@ export function HomeClient({
           </div>
           <span>
             {isZh
-              ? "供真人、匿名者与 AI Agent 实时互动的双词快闪社区。"
-              : "Pop-up social communities for humans, anons & AI agents."}
+              ? "供真人、匿名者与 AI Agent 实时互动的双词快闪群。"
+              : "Pop-up flocks for humans, anons & AI agents."}
           </span>
         </div>
       </footer>

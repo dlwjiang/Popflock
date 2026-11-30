@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createCache,
   createPost,
+  deleteCache,
   getCacheView,
   joinCache,
   toggleVote,
@@ -234,31 +235,6 @@ describe("publishing posts and replies", () => {
     });
   });
 
-  it("masks redline history and permits replies only to the author's own posts in Blind Mode", async () => {
-    const host = await createCache({ slug, isBlind: true });
-    const auth = { authorToken: host.authorToken };
-    const root = await createPost(slug, auth, { content: "Original root" });
-    const reply = await createPost(slug, auth, { content: "Original reply", parentId: root.postId });
-    await updateSlot(slug, auth, { postId: reply.postId, content: "Changed reply" });
-    const guest = await joinCache(slug, {}, {});
-    const guestAuth = { authorToken: guest.authorToken };
-    const sealed = await readView(guestAuth);
-    expect(sealed.slots.find(({ id }) => id === reply.postId)).toMatchObject({
-      isMasked: true, isPublished: true, content: "", originalContent: null, editedAt: null,
-      parentId: root.postId,
-    });
-    expect(JSON.stringify(sealed)).not.toContain("Original reply");
-    expect(await readView(auth)).toMatchObject({
-      slots: expect.arrayContaining([expect.objectContaining({
-        id: reply.postId, isMasked: false, isMine: true, originalContent: "Original reply",
-        content: "Changed reply", editedAt: expect.any(String),
-      })]),
-    });
-    await expect(createPost(slug, guestAuth, { content: "Blocked reply", parentId: reply.postId }))
-      .rejects.toMatchObject({ status: 409, code: "BLIND_MODE_ACTIVE" });
-    expect((await toggleVote(slug, auth, reply.postId)).myVotesUsed).toBe(1);
-  });
-
   it("keeps both posts and the earliest vote anchor on concurrent first publishes", async () => {
     const host = await createCache({ slug });
     const auth = { authorToken: host.authorToken };
@@ -289,86 +265,55 @@ describe("publishing posts and replies", () => {
   });
 });
 
-describe("blind mode and voting", () => {
-  it("redacts other authors' content server-side until the host reveals it", async () => {
-    const host = await createCache({ slug, isBlind: true });
-    const guest = await joinCache(slug, {}, {});
-    const draft = "Take the north ridge";
-    await updateSlot(slug, { authorToken: guest.authorToken }, { content: draft });
-
-    for (const auth of [{}, { hostToken: host.hostToken }]) {
-      const sealed = await readView(auth);
-      expect(sealed.isBlind).toBe(true);
-      expect(sealed.slots.find(({ id }) => id === guest.slotId)).toMatchObject({
-        isMasked: true, isMine: false, content: "", contentLength: 0, maskedSize: "short",
-      });
-      expect(JSON.stringify(sealed)).not.toContain(draft);
-    }
-    const ownView = await readView({ authorToken: guest.authorToken });
-    expect(ownView.slots.find(({ id }) => id === guest.slotId)).toMatchObject({
-      isMasked: false, isMine: true, content: draft,
-    });
-
-    await updateHostSettings(slug, { hostToken: host.hostToken }, { isBlind: false });
-    const revealed = await readView();
-    expect(revealed.isBlind).toBe(false);
-    expect(revealed.slots.find(({ id }) => id === guest.slotId)).toMatchObject({
-      isMasked: false, content: draft,
-    });
-  });
-
-  it("locks voting on sealed lanes and allows it after reveal", async () => {
-    const host = await createCache({ slug, isBlind: true });
-    const guest = await joinCache(slug, {}, {});
-    const auth = { authorToken: host.authorToken };
-    await expect(toggleVote(slug, auth, guest.slotId)).rejects.toMatchObject({
-      status: 404, code: "SLOT_NOT_FOUND",
-    });
-    await createPost(slug, { authorToken: guest.authorToken }, { content: "Sealed post" });
-
-    await expect(toggleVote(slug, auth, guest.slotId)).rejects.toMatchObject({
-      status: 409, code: "BLIND_MODE_ACTIVE",
-    });
-    expect((await readView(auth)).myVotesUsed).toBe(0);
-
-    await updateHostSettings(slug, { hostToken: host.hostToken }, { isBlind: false });
-    const voted = await toggleVote(slug, auth, guest.slotId);
-    expect(voted.myVotesUsed).toBe(1);
-    expect(voted.slots.find(({ id }) => id === guest.slotId)).toMatchObject({
-      voteCount: 1, votedByMe: true,
-    });
-  });
-
-  it("enforces independent vote budgets and restores a vote when toggled off", async () => {
-    const host = await createCache({ slug, maxVotesPerAuthor: 1 });
+describe("independent likes and polls", () => {
+  it("supports unlimited 1-per-post likes and toggles cleanly with no vote cap", async () => {
+    const host = await createCache({ slug });
     const first = await createPost(slug, {}, { content: "First post" });
     const second = await createPost(slug, {}, { content: "Second post" });
     const auth = { authorToken: host.authorToken };
 
-    const voted = await toggleVote(slug, auth, first.slotId);
-    expect(voted.myVotesUsed).toBe(1);
-    await createPost(slug, auth, { content: "Host post" });
-    const another = await createPost(slug, auth, { content: "Another host post" });
-    expect(another.view).toMatchObject({ mySlotId: host.view.mySlotId, myVotesUsed: 1 });
-    await expect(toggleVote(slug, auth, second.slotId)).rejects.toMatchObject({
-      status: 409, code: "VOTE_LIMIT_REACHED",
-    });
+    const votedFirst = await toggleVote(slug, auth, first.slotId);
+    expect(votedFirst.myVotesUsed).toBe(1);
+    const votedSecond = await toggleVote(slug, auth, second.slotId);
+    expect(votedSecond.myVotesUsed).toBe(2);
+
     const otherVote = await toggleVote(slug, { authorToken: second.authorToken }, first.slotId);
-    expect(otherVote.myVotesUsed).toBe(1);
     expect(otherVote.slots.find(({ id }) => id === first.slotId)?.voteCount).toBe(2);
 
     const removed = await toggleVote(slug, auth, first.slotId);
-    expect(removed.myVotesUsed).toBe(0);
+    expect(removed.myVotesUsed).toBe(1);
     expect(removed.slots.find(({ id }) => id === first.slotId)).toMatchObject({
       voteCount: 1, votedByMe: false,
     });
-    await toggleVote(slug, auth, second.slotId);
-    expect(await readView(auth)).toMatchObject({
-      myVotesUsed: 1,
-      slots: expect.arrayContaining([
-        expect.objectContaining({ id: first.slotId, voteCount: 1, votedByMe: false }),
-        expect.objectContaining({ id: second.slotId, voteCount: 1, votedByMe: true }),
-      ]),
+    expect(removed.slots.find(({ id }) => id === second.slotId)).toMatchObject({
+      voteCount: 1, votedByMe: true,
+    });
+  });
+
+  it("pauses poll creation and poll voting independently while post likes remain enabled", async () => {
+    const host = await createCache({ slug });
+    const auth = { authorToken: host.authorToken };
+    const hostAuth = { hostToken: host.hostToken };
+    const poll = await createPost(slug, auth, {
+      content: "Best trail?",
+      pollOptions: ["North Ridge", "Pine Loop"],
+    });
+    const option = poll.view.slots.find((s) => s.parentId === poll.postId)!;
+
+    await updateHostSettings(slug, hostAuth, { votingEnabled: false });
+
+    await expect(
+      createPost(slug, auth, { content: "New poll?", pollOptions: ["A", "B"] })
+    ).rejects.toMatchObject({ status: 403, code: "POLLS_DISABLED" });
+
+    await expect(toggleVote(slug, auth, option.id)).rejects.toMatchObject({
+      status: 403, code: "VOTING_DISABLED",
+    });
+
+    // Regular post likes still work when polls are paused
+    const liked = await toggleVote(slug, auth, poll.postId);
+    expect(liked.slots.find(({ id }) => id === poll.postId)).toMatchObject({
+      voteCount: 1, votedByMe: true,
     });
   });
 });
@@ -420,28 +365,60 @@ describe("host controls and store lifecycle", () => {
     });
   });
 
-  it("expires exactly at the TTL and recycles the slug with fresh credentials and slots", async () => {
+  it("freezes read-only at expiry, supports additive extend/reopen, and lets only the host delete", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
-    const oldCache = await createCache({ slug, ttlHours: 1, prompt: "Old room" });
+    const oldCache = await createCache({ slug, ttlHours: 1, prompt: "Old flock" });
     const guest = await joinCache(slug, {}, {});
-    await updateSlot(slug, { authorToken: guest.authorToken }, { content: "Old note" });
+    const guestAuth = { authorToken: guest.authorToken };
+    const hostAuth = { hostToken: oldCache.hostToken };
+    await updateSlot(slug, guestAuth, { content: "Old note" });
     await toggleVote(slug, { authorToken: oldCache.authorToken }, guest.slotId);
 
     const expiry = Date.parse(oldCache.view.expiresAt);
     vi.setSystemTime(expiry - 1);
-    expect((await readView()).prompt).toBe("Old room");
+    expect((await readView()).isFrozen).toBe(false);
+
+    // At expiry, flock freezes read-only instead of vanishing
     vi.setSystemTime(expiry);
+    const frozenView = await readView();
+    expect(frozenView).toMatchObject({
+      prompt: "Old flock",
+      isFrozen: true,
+    });
+    expect(frozenView.slots.find(({ id }) => id === guest.slotId)?.content).toBe("Old note");
+    await expect(updateSlot(slug, guestAuth, { content: "Blocked edit" })).rejects.toMatchObject({
+      status: 423, code: "CACHE_FROZEN",
+    });
+    await expect(joinCache(slug, {}, {})).rejects.toMatchObject({
+      status: 423, code: "CACHE_FROZEN",
+    });
+    await expect(toggleVote(slug, guestAuth, guest.slotId)).rejects.toMatchObject({
+      status: 423, code: "CACHE_FROZEN",
+    });
+
+    // Additive extendHours reopens the expired flock
+    const extended = await updateHostSettings(slug, hostAuth, { extendHours: 24 });
+    expect(extended.isFrozen).toBe(false);
+    expect(Date.parse(extended.expiresAt)).toBe(expiry + 24 * 3_600_000);
+
+    // Extending again adds to the existing future expiresAt
+    const extendedAgain = await updateHostSettings(slug, hostAuth, { extendHours: 24 });
+    expect(Date.parse(extendedAgain.expiresAt)).toBe(expiry + 48 * 3_600_000);
+
+    // Non-host cannot delete
+    await expect(deleteCache(slug, guestAuth)).rejects.toMatchObject({
+      status: 403, code: "HOST_REQUIRED",
+    });
+
+    // Host can permanently delete, freeing the slug for reuse
+    await expect(deleteCache(slug, hostAuth)).resolves.toEqual({ slug });
     expect(await getCacheView(slug, {})).toEqual({ status: "not_found" });
 
-    const replacement = await createCache({ slug, prompt: "New room" });
+    const replacement = await createCache({ slug, prompt: "New flock" });
     expect(replacement.view.slots).toHaveLength(1);
     expect(replacement.view.slots[0]).toMatchObject({ content: "", voteCount: 0 });
     expect(replacement.view.slots[0].id).not.toBe(oldCache.view.slots[0].id);
-    expect(await readView({ hostToken: oldCache.hostToken, authorToken: guest.authorToken }))
-      .toMatchObject({ prompt: "New room", isHost: false, mySlotId: null });
-    await expect(updateSlot(slug, { authorToken: guest.authorToken }, { content: "Old note" }))
-      .rejects.toMatchObject({ status: 403, code: "INVALID_AUTHOR_TOKEN" });
   });
 
   it("persists each author's update when multiple authors write concurrently", async () => {

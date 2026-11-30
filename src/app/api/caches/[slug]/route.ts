@@ -1,8 +1,15 @@
 import { NextResponse } from "next/server";
-import { emitCacheSync } from "@/lib/events";
+import { scheduleCacheSync } from "@/lib/events";
 import { formatCacheAsMarkdown, formatCacheAsPlainText } from "@/lib/formatters";
-import { extractAuthFromRequest, handleApiError, parseJsonBody } from "@/lib/http";
-import { getCacheView, updateSlot, type UpdateSlotInput } from "@/lib/store";
+import {
+  enforceRateLimit,
+  getClientIp,
+  handleApiError,
+  parseJsonBody,
+  resolveAuthenticatedIdentityDefaults,
+  resolveRequestAuth,
+} from "@/lib/http";
+import { ApiError, deleteCache, getCacheView, updateSlot, type UpdateSlotInput } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
@@ -13,12 +20,22 @@ interface RouteParams {
 export async function GET(req: Request, { params }: RouteParams) {
   try {
     const { slug } = await params;
-    const auth = extractAuthFromRequest(req);
+    const auth = await resolveRequestAuth(req);
+    if (auth.pin && process.env.NODE_ENV !== "test") {
+      enforceRateLimit(
+        `pin:${getClientIp(req)}:${slug.toLowerCase()}`,
+        12,
+        60_000,
+        "PIN_RATE_LIMITED",
+        "Too many PIN attempts. Please wait a minute and try again."
+      );
+    }
+
     const result = await getCacheView(slug, auth);
 
     if (result.status === "not_found") {
       return NextResponse.json(
-        { error: "Cache not found or expired.", code: "NOT_FOUND" },
+        { error: "Flock not found.", code: "NOT_FOUND" },
         { status: 404 }
       );
     }
@@ -26,7 +43,7 @@ export async function GET(req: Request, { params }: RouteParams) {
     if (result.status === "pin_required") {
       return NextResponse.json(
         {
-          error: "This cache is protected by a PIN.",
+          error: "This flock is protected by a PIN.",
           code: "PIN_REQUIRED",
           slug: result.slug,
           hasPin: true,
@@ -38,8 +55,12 @@ export async function GET(req: Request, { params }: RouteParams) {
     const url = new URL(req.url);
     const formatParam = url.searchParams.get("format")?.toLowerCase();
     const accept = req.headers.get("accept")?.toLowerCase() ?? "";
+    const acceptsJson = accept.includes("application/json");
 
-    if (formatParam === "md" || (!formatParam && accept.includes("text/markdown"))) {
+    if (
+      formatParam === "md" ||
+      (!formatParam && !acceptsJson && accept.includes("text/markdown"))
+    ) {
       return new NextResponse(formatCacheAsMarkdown(result.view), {
         status: 200,
         headers: {
@@ -49,7 +70,10 @@ export async function GET(req: Request, { params }: RouteParams) {
       });
     }
 
-    if (formatParam === "txt" || (!formatParam && accept.includes("text/plain"))) {
+    if (
+      formatParam === "txt" ||
+      (!formatParam && !acceptsJson && accept.includes("text/plain"))
+    ) {
       return new NextResponse(formatCacheAsPlainText(result.view), {
         status: 200,
         headers: {
@@ -75,26 +99,58 @@ export async function GET(req: Request, { params }: RouteParams) {
 export async function PUT(req: Request, { params }: RouteParams) {
   try {
     const { slug } = await params;
-    const auth = extractAuthFromRequest(req);
+    const auth = await resolveRequestAuth(req);
     const body = await parseJsonBody<UpdateSlotInput & { name?: string }>(req);
 
+    const rawDisplayName = body.displayName ?? body.name;
+    if (rawDisplayName !== undefined && typeof rawDisplayName !== "string") {
+      throw new ApiError(400, "INVALID_NAME", "displayName must be a string.");
+    }
+    if (body.content !== undefined && typeof body.content !== "string") {
+      throw new ApiError(400, "INVALID_CONTENT", "content must be a string.");
+    }
+    if (body.postId !== undefined && typeof body.postId !== "string") {
+      throw new ApiError(400, "INVALID_POST_ID", "postId must be a string.");
+    }
+    if (
+      body.avatarId !== undefined &&
+      body.avatarId !== null &&
+      typeof body.avatarId !== "string"
+    ) {
+      throw new ApiError(400, "INVALID_AVATAR", "avatarId must be a string or null.");
+    }
+
+    const defaults =
+      !auth.authorToken
+        ? await resolveAuthenticatedIdentityDefaults(auth, rawDisplayName, body.avatarId)
+        : { displayName: rawDisplayName, avatarId: body.avatarId };
+
     const result = await updateSlot(slug, auth, {
-      displayName: body.displayName ?? body.name,
-      avatarId:
-        body.avatarId === null || typeof body.avatarId === "string"
-          ? body.avatarId
-          : undefined,
+      displayName: defaults.displayName,
+      avatarId: defaults.avatarId,
       content: body.content,
-      isAgent: body.isAgent,
-      append: body.append,
+      isAgent: typeof body.isAgent === "boolean" ? body.isAgent : undefined,
+      append: body.append === true,
       postId: body.postId,
     });
 
-    await emitCacheSync(result.view.slug);
+    scheduleCacheSync(result.view.slug);
 
     const res = NextResponse.json(result, { status: result.created ? 201 : 200 });
     res.headers.set("X-Author-Token", result.authorToken);
     return res;
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
+
+export async function DELETE(req: Request, { params }: RouteParams) {
+  try {
+    const { slug } = await params;
+    const auth = await resolveRequestAuth(req);
+    const result = await deleteCache(slug, auth);
+    scheduleCacheSync(result.slug);
+    return NextResponse.json({ deleted: true, slug: result.slug }, { status: 200 });
   } catch (err) {
     return handleApiError(err);
   }

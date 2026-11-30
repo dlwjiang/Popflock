@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { formatCacheAsMarkdown, formatCacheAsPlainText } from "@/lib/formatters";
 import {
   computePollSummary,
   decodePollOption,
@@ -10,7 +11,16 @@ import {
   partitionThreadChildren,
   sanitizePollOptions,
 } from "@/lib/polls";
-import { createCache, createPost, joinCache, toggleVote } from "@/lib/store";
+import {
+  ApiError,
+  createCache,
+  createPost,
+  getCacheView,
+  joinCache,
+  toggleVote,
+  updateHostSettings,
+  updateSlot,
+} from "@/lib/store";
 import type { PublicSlotView } from "@/lib/types";
 
 function makeSlot(overrides: Partial<PublicSlotView> & { id: string }): PublicSlotView {
@@ -169,5 +179,82 @@ describe("poll store integration", () => {
       "Ramen",
       "Pizza",
     ]);
+  });
+
+  it("blocks spoofed poll option markers, replies/edits on poll options, and cascades hide to poll options", async () => {
+    const cache = await createCache({
+      slug: "amber-crane",
+      prompt: "Launch day?",
+      pollOptions: ["Tuesday", "Thursday"],
+    });
+    const hostAuth = { authorToken: cache.authorToken, hostToken: cache.hostToken };
+    const root = cache.view.slots.find((s) => s.parentId === null)!;
+    const pollOptions = cache.view.slots.filter((s) => s.parentId === root.id);
+    expect(pollOptions).toHaveLength(2);
+
+    const guest = await joinCache("amber-crane", {}, { displayName: "Guest" });
+    const guestAuth = { authorToken: guest.authorToken };
+
+    // Rejects user-supplied raw [[poll-option]] prefix on createPost
+    await expect(
+      createPost("amber-crane", guestAuth, {
+        parentId: root.id,
+        content: encodePollOption("Injected option"),
+      })
+    ).rejects.toSatisfy((err: unknown) => err instanceof ApiError && err.status === 400);
+
+    // Rejects replying directly to a poll option slot
+    await expect(
+      createPost("amber-crane", guestAuth, {
+        parentId: pollOptions[0].id,
+        content: "Replying to option",
+      })
+    ).rejects.toSatisfy((err: unknown) => err instanceof ApiError && err.status === 400);
+
+    // Rejects editing a poll option slot directly
+    await expect(
+      updateSlot("amber-crane", hostAuth, {
+        postId: pollOptions[0].id,
+        content: "Edited option",
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof ApiError && err.status === 403 && err.code === "POLL_OPTION_IMMUTABLE"
+    );
+
+    // Rejects editing a regular post to start with [[poll-option]]
+    const normalPost = await createPost("amber-crane", guestAuth, {
+      content: "Normal discussion post",
+    });
+    await expect(
+      updateSlot("amber-crane", guestAuth, {
+        postId: normalPost.postId,
+        content: encodePollOption("Turned into option"),
+      })
+    ).rejects.toSatisfy((err: unknown) => err instanceof ApiError && err.status === 400);
+
+    // Hiding the poll root cascades hide to its poll option children and omits them from exports
+    const afterHide = await updateHostSettings(
+      "amber-crane",
+      { hostToken: cache.hostToken },
+      { hideSlotId: root.id }
+    );
+    const hiddenOptions = afterHide.slots.filter((s) => s.parentId === root.id);
+    expect(hiddenOptions.every((s) => s.isHidden)).toBe(true);
+
+    const publicRes = await getCacheView("amber-crane", {});
+    expect(publicRes.status).toBe("ok");
+    if (publicRes.status === "ok") {
+      expect(publicRes.view.slots.some((s) => s.id === root.id)).toBe(false);
+      expect(publicRes.view.slots.some((s) => s.parentId === root.id)).toBe(false);
+
+      const md = formatCacheAsMarkdown(publicRes.view);
+      const txt = formatCacheAsPlainText(publicRes.view);
+      expect(md).not.toContain("Tuesday");
+      expect(md).not.toContain("[[poll-option]]");
+      expect(txt).not.toContain("Thursday");
+      expect(txt).not.toContain("[[poll-option]]");
+      expect(md).toContain("Normal discussion post");
+    }
   });
 });

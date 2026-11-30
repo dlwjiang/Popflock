@@ -3,19 +3,38 @@ export interface RedlineSegment {
   text: string;
 }
 
+const EMOJI_GRAPHEME_RE = /\p{Extended_Pictographic}/u;
+const redlineSegmenter =
+  typeof Intl !== "undefined" && "Segmenter" in Intl
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
+
 /**
  * Tokenizes text for crisp bilingual redline diffs:
  * - Preserves newlines and runs of spaces
  * - Treats Latin/alphanumeric words as whole tokens
- * - Treats CJK characters individually so Chinese/Japanese/Korean edits
- *   highlight only the exact changed characters instead of whole sentences.
+ * - Treats CJK characters and emoji graphemes individually so Chinese/Japanese/Korean
+ *   and emoji edits highlight only the exact changed character or emoji.
  */
 export function tokenizeForRedline(text: string): string[] {
   const normalized = text.replace(/\r\n/g, "\n");
   if (!normalized) return [];
   const regex =
     /\n|[^\S\n]+|[\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af]|[A-Za-z0-9_'-]+|[^\sA-Za-z0-9_'\-\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af]+/g;
-  return normalized.match(regex) ?? [];
+  const raw = normalized.match(regex) ?? [];
+  if (!redlineSegmenter) return raw;
+
+  const tokens: string[] = [];
+  for (const chunk of raw) {
+    if (chunk.length > 1 && EMOJI_GRAPHEME_RE.test(chunk)) {
+      for (const { segment } of redlineSegmenter.segment(chunk)) {
+        tokens.push(segment);
+      }
+    } else {
+      tokens.push(chunk);
+    }
+  }
+  return tokens;
 }
 
 function coalesceSegments(raw: RedlineSegment[]): RedlineSegment[] {

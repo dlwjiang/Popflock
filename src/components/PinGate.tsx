@@ -20,7 +20,7 @@ export function PinGate({
   const { isZh } = useLocale();
   const [pin, setPin] = useState("");
   const errorMessage =
-    error || (isZh ? "暂时无法解锁，请重试。" : "Could not unlock this cache. Try again.");
+    error || (isZh ? "暂时无法解锁，请重试。" : "Could not unlock this flock. Try again.");
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -50,15 +50,15 @@ export function PinGate({
             <Lock className="h-5 w-5 text-[var(--ink-secondary)]" />
           </div>
           <p className="font-mono-code rounded-full bg-[var(--bg-subtle)] px-3 py-1 text-sm font-medium">
-            {slug}
+            /{slug}
           </p>
           <h1 className="mt-3 text-lg font-semibold tracking-tight">
             {isZh ? "需要访问口令" : "PIN required"}
           </h1>
           <p className="mt-1 text-xs text-[var(--ink-muted)]">
             {isZh
-              ? "输入访问口令，即可查看并加入这个空间。"
-              : "Enter the cache passcode to view and join this location."}
+              ? "输入访问口令，即可查看并加入这个快闪群。"
+              : "Enter the flock PIN to view and join."}
           </p>
         </div>
 
@@ -67,7 +67,7 @@ export function PinGate({
             type="password"
             autoComplete="off"
             autoFocus
-            aria-label={isZh ? "访问口令" : "Cache PIN"}
+            aria-label={isZh ? "访问口令" : "Flock PIN"}
             aria-invalid={error !== null}
             aria-describedby={error !== null ? "pin-error" : undefined}
             placeholder={isZh ? "输入访问口令" : "Enter PIN"}
@@ -93,7 +93,7 @@ export function PinGate({
           >
             {loading
               ? (isZh ? "正在解锁…" : "Unlocking...")
-              : (isZh ? "解锁并加入" : "Unlock cache")}
+              : (isZh ? "解锁并加入" : "Unlock flock")}
           </button>
         </form>
       </div>

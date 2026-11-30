@@ -1,4 +1,4 @@
-import { formatPostText, orderPostsByThread } from "./formatters";
+import { formatPostText, isVisibleExportSlot, orderPostsByThread } from "./formatters";
 import { ApiError } from "./store";
 import type { AiOrganizeMode, PinnedAiSummary, PublicCacheView } from "./types";
 
@@ -45,16 +45,33 @@ const AI_MODEL = "gpt-6-luna";
 const MAX_PER_POST_CHARS = 4_000;
 const MAX_TOTAL_INPUT_CHARS = 24_000;
 const AI_COOLDOWN_MS = 5_000;
+const MAX_COOLDOWN_ENTRIES = 1_024;
 
 const lastRoomCallMs = new Map<string, number>();
+
+function recordRoomAiCall(slug: string, timestamp: number): void {
+  if (lastRoomCallMs.size >= MAX_COOLDOWN_ENTRIES) {
+    for (const [key, prev] of lastRoomCallMs) {
+      if (timestamp - prev >= AI_COOLDOWN_MS) lastRoomCallMs.delete(key);
+    }
+    if (lastRoomCallMs.size >= MAX_COOLDOWN_ENTRIES) {
+      const oldest = lastRoomCallMs.keys().next().value;
+      if (oldest) lastRoomCallMs.delete(oldest);
+    }
+  }
+  lastRoomCallMs.set(slug, timestamp);
+}
 
 export function isAiConfigured(): boolean {
   return Boolean(process.env.OPENAI_API_KEY?.trim());
 }
 
 function getAiPosts(view: PublicCacheView) {
+  const slotById = new Map(view.slots.map((slot) => [slot.id, slot]));
   return orderPostsByThread(
-    view.slots.filter((slot) => !slot.isHidden && !slot.isMasked && slot.isPublished)
+    view.slots.filter(
+      (slot) => !slot.isMasked && isVisibleExportSlot(slot, slotById)
+    )
   );
 }
 
@@ -72,11 +89,11 @@ function buildFallbackOutline(
 
   const lines: string[] = [
     isZh
-      ? `> **本地预览** — 在 \`.env.local\` 中配置 \`OPENAI_API_KEY\` 后可启用 AI 智能整理。`
-      : `> **Local preview** — add \`OPENAI_API_KEY\` to \`.env.local\` to enable GPT-powered synthesis.`,
+      ? `> **快速大纲** — 基于当前快闪群帖子自动整理的本地概览。`
+      : `> **Quick outline** — structured summary generated locally from this flock's posts.`,
     "",
     isZh
-      ? `### 概览（${visible.length} 条有效记录）`
+      ? `### 概览（${visible.length} 条帖子）`
       : `### Snapshot (${visible.length} published ${visible.length === 1 ? "post" : "posts"})`,
   ];
 
@@ -119,32 +136,25 @@ export async function runAiOrganize(
   view: PublicCacheView,
   mode: AiOrganizeMode,
   customPrompt?: string,
-  locale: "en" | "zh" = "en"
+  locale: "en" | "zh" = "en",
+  options?: { forceFallback?: boolean }
 ): Promise<PinnedAiSummary> {
-  if (view.isBlind) {
-    throw new ApiError(
-      400,
-      "AI_UNAVAILABLE",
-      "Reveal the cache before running AI Organize."
-    );
-  }
-
   const visible = getAiPosts(view);
 
   if (visible.length === 0) {
     throw new ApiError(
       400,
       "AI_UNAVAILABLE",
-      "Publish at least one post before running AI Organize."
+      "Publish at least one post before running AI Recap."
     );
   }
 
   const apiKey = process.env.OPENAI_API_KEY?.trim();
-  if (!apiKey) {
+  if (!apiKey || options?.forceFallback) {
     return buildFallbackOutline(visible, mode, locale);
   }
 
-  // Per-room cooldown to protect GPT credits from accidental rapid double-runs
+  // Per-flock cooldown to protect GPT credits from accidental rapid double-runs
   const now = Date.now();
   const prevCall = lastRoomCallMs.get(view.slug) ?? 0;
   if (now - prevCall < AI_COOLDOWN_MS) {
@@ -152,10 +162,9 @@ export async function runAiOrganize(
     throw new ApiError(
       429,
       "AI_RATE_LIMITED",
-      `Please wait ${waitSec}s before running AI Organize again.`
+      `Please wait ${waitSec}s before running AI Recap again.`
     );
   }
-  lastRoomCallMs.set(view.slug, now);
 
   const baseUrl = (
     process.env.OPENAI_BASE_URL?.trim() || "https://api.openai.com/v1"
@@ -228,16 +237,22 @@ export async function runAiOrganize(
     modeSpec.instruction,
   ].join(" ");
 
+  const safeCustomPrompt =
+    typeof customPrompt === "string" ? customPrompt.trim().slice(0, 300) || null : null;
+
   const payload = {
     cacheCoordinate: view.slug,
     roomPrompt: view.prompt.trim() || null,
-    additionalFocus: customPrompt?.trim().slice(0, 300) || null,
+    additionalFocus: safeCustomPrompt,
     entries: structuredEntries,
   };
 
-  let response: Response;
+  let data: {
+    choices?: Array<{ message?: { content?: string } }>;
+    model?: string;
+  };
   try {
-    response = await fetch(`${baseUrl}/chat/completions`, {
+    const response = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -258,12 +273,33 @@ export async function runAiOrganize(
       }),
       signal: AbortSignal.timeout(25000),
     });
+
+    if (!response.ok) {
+      if (response.status === 429) {
+        throw new ApiError(
+          429,
+          "AI_RATE_LIMITED",
+          "AI provider rate limit reached. Please wait a moment and try again."
+        );
+      }
+      throw new ApiError(
+        502,
+        "AI_UPSTREAM_ERROR",
+        "AI Recap is temporarily unavailable. Please try again."
+      );
+    }
+
+    data = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      model?: string;
+    };
   } catch (err) {
+    if (err instanceof ApiError) throw err;
     if (err instanceof Error && err.name === "TimeoutError") {
       throw new ApiError(
         504,
         "AI_TIMEOUT",
-        "AI Organize timed out. Please try again in a moment."
+        "AI Recap timed out. Please try again in a moment."
       );
     }
     throw new ApiError(
@@ -273,29 +309,12 @@ export async function runAiOrganize(
     );
   }
 
-  if (!response.ok) {
-    if (response.status === 429) {
-      throw new ApiError(
-        429,
-        "AI_RATE_LIMITED",
-        "AI provider rate limit reached. Please wait a moment and try again."
-      );
-    }
-    throw new ApiError(
-      502,
-      "AI_UPSTREAM_ERROR",
-      "AI provider returned an error. Check your OPENAI_API_KEY and model configuration."
-    );
-  }
-
-  const data = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-    model?: string;
-  };
   const content = data.choices?.[0]?.message?.content?.trim();
   if (!content) {
     throw new ApiError(502, "AI_EMPTY_RESPONSE", "AI returned an empty synthesis.");
   }
+
+  recordRoomAiCall(view.slug, Date.now());
 
   return {
     mode,

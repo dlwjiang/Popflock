@@ -2,6 +2,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { SimpleMarkdown } from "@/lib/markdown";
+import { mentionTargetFromColorId } from "@/lib/mentions";
 
 describe("SimpleMarkdown", () => {
   it("terminates and renders unfinished headings, quotes, and list markers safely", () => {
@@ -44,5 +45,20 @@ describe("SimpleMarkdown", () => {
     expect(html).toContain('href="https://example.com"');
     expect(html).toContain(">npm test</code>");
     expect(html).toContain("const ok = true;");
+  });
+
+  it("renders styled mentions inside ordered list items", () => {
+    const mentions = [
+      mentionTargetFromColorId("amber-otter", "terracotta"),
+      mentionTargetFromColorId("fox", "emerald"),
+    ];
+    const sample = "1. Ask @amber-otter to review\n2. Loop in fox";
+    const html = renderToStaticMarkup(
+      React.createElement(SimpleMarkdown, { content: sample, mentions })
+    );
+    expect(html).toContain("<ol");
+    expect(html).toContain('class="mention-chip"');
+    expect(html).toContain(">@amber-otter</span>");
+    expect(html).toContain(">fox</span>");
   });
 });

@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
-import { emitCacheSync } from "@/lib/events";
-import { extractAuthFromRequest, handleApiError, parseJsonBody } from "@/lib/http";
+import { scheduleCacheSync } from "@/lib/events";
+import {
+  handleApiError,
+  parseJsonBody,
+  resolveAuthenticatedIdentityDefaults,
+  resolveRequestAuth,
+} from "@/lib/http";
 import { ApiError, createPost, type CreatePostInput } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
@@ -12,27 +17,43 @@ interface RouteParams {
 export async function POST(req: Request, { params }: RouteParams) {
   try {
     const { slug } = await params;
-    const auth = extractAuthFromRequest(req);
-    const body = await parseJsonBody<Partial<CreatePostInput> | null>(req);
+    const auth = await resolveRequestAuth(req);
+    const body = await parseJsonBody<Partial<CreatePostInput>>(req);
     if (
-      body?.parentId !== undefined &&
+      body.parentId !== undefined &&
       body.parentId !== null &&
       typeof body.parentId !== "string"
     ) {
       throw new ApiError(400, "INVALID_PARENT_ID", "parentId must be a string or null.");
     }
+    if (body.content !== undefined && typeof body.content !== "string") {
+      throw new ApiError(400, "INVALID_CONTENT", "content must be a string.");
+    }
+    if (body.displayName !== undefined && typeof body.displayName !== "string") {
+      throw new ApiError(400, "INVALID_NAME", "displayName must be a string.");
+    }
+    if (body.avatarId !== undefined && typeof body.avatarId !== "string") {
+      throw new ApiError(400, "INVALID_AVATAR", "avatarId must be a string.");
+    }
+
+    const defaults = await resolveAuthenticatedIdentityDefaults(
+      auth,
+      body.displayName,
+      body.avatarId
+    );
+
     const result = await createPost(slug, auth, {
-      content: typeof body?.content === "string" ? body.content : "",
-      parentId: typeof body?.parentId === "string" ? body.parentId : null,
-      pollOptions: Array.isArray(body?.pollOptions)
+      content: typeof body.content === "string" ? body.content : "",
+      parentId: typeof body.parentId === "string" ? body.parentId : null,
+      pollOptions: Array.isArray(body.pollOptions)
         ? body.pollOptions.filter((v): v is string => typeof v === "string")
         : undefined,
-      displayName: typeof body?.displayName === "string" ? body.displayName : undefined,
-      avatarId: typeof body?.avatarId === "string" ? body.avatarId : undefined,
-      isAgent: body?.isAgent === true,
+      displayName: defaults.displayName,
+      avatarId: typeof defaults.avatarId === "string" ? defaults.avatarId : undefined,
+      isAgent: body.isAgent === true,
     });
 
-    await emitCacheSync(result.view.slug);
+    scheduleCacheSync(result.view.slug);
 
     const res = NextResponse.json(result, { status: 201 });
     res.headers.set("X-Author-Token", result.authorToken);

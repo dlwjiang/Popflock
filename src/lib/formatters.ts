@@ -36,10 +36,26 @@ export function formatPostText(slot: PublicSlotView): string {
     : content;
 }
 
+export function isVisibleExportSlot(
+  slot: PublicSlotView,
+  slotById: Map<string, PublicSlotView>
+): boolean {
+  if (slot.isHidden || !slot.isPublished) return false;
+  if (isPollOptionContent(slot.content)) {
+    if (!slot.parentId) return false;
+    const parent = slotById.get(slot.parentId);
+    if (!parent || parent.isHidden || !parent.isPublished || parent.authorId !== slot.authorId) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function getExportPosts(view: PublicCacheView) {
-  return orderPostsByThread(view.slots.filter(
-    (slot) => !slot.isHidden && slot.isPublished
-  ));
+  const slotById = new Map(view.slots.map((slot) => [slot.id, slot]));
+  return orderPostsByThread(
+    view.slots.filter((slot) => isVisibleExportSlot(slot, slotById))
+  );
 }
 
 export function formatCacheAsMarkdown(view: PublicCacheView): string {
@@ -51,16 +67,15 @@ export function formatCacheAsMarkdown(view: PublicCacheView): string {
 
   const meta: string[] = [
     `Participants: ${view.participantCount}`,
-    view.isBlind ? "Mode: Blind (unrevealed)" : "Mode: Live",
     view.isFrozen ? "Status: Frozen (read-only)" : "Status: Active",
-    `Expires: ${view.expiresAt}`,
+    `Freezes: ${view.expiresAt}`,
   ];
   lines.push("", `_${meta.join(" · ")}_`);
 
   if (view.pinnedAiSummary) {
     lines.push(
       "",
-      `## AI Synthesis (${view.pinnedAiSummary.title})`,
+      `## AI Recap (${view.pinnedAiSummary.title})`,
       "",
       view.pinnedAiSummary.content.trim()
     );
@@ -70,7 +85,7 @@ export function formatCacheAsMarkdown(view: PublicCacheView): string {
 
   const posts = getExportPosts(view);
   if (posts.length === 0) {
-    lines.push("", "_No entries yet._");
+    lines.push("", "_No posts yet._");
   } else {
     for (const { slot, depth } of posts) {
       const badges: string[] = [];
@@ -79,7 +94,7 @@ export function formatCacheAsMarkdown(view: PublicCacheView): string {
       if (slot.voteCount > 0) badges.push(`+${slot.voteCount}`);
       const suffix = badges.length > 0 ? ` (${badges.join(", ")})` : "";
       const heading = `${depth ? "###" : "##"} ${slot.displayName}${suffix}`;
-      const content = slot.isMasked ? "_[Hidden until host reveals]_" : formatPostText(slot);
+      const content = formatPostText(slot);
       const quote = "> ".repeat(depth);
       const post = `${heading}\n\n${content}`;
       lines.push("", depth
@@ -145,23 +160,93 @@ export function formatTimeRemaining(
 ): string {
   const diffMs = new Date(expiresAt).getTime() - nowMs;
   if (locale === "zh") {
-    if (diffMs <= 0) return "已过期";
+    if (diffMs <= 0) return "已冻结";
     const hours = Math.floor(diffMs / (1000 * 60 * 60));
     if (hours < 1) {
       const mins = Math.max(1, Math.ceil(diffMs / (1000 * 60)));
-      return `剩余 ${mins} 分钟`;
+      return `${mins} 分钟后冻结`;
     }
-    if (hours < 48) return `剩余 ${hours} 小时`;
+    if (hours < 48) return `${hours} 小时后冻结`;
     const days = Math.ceil(hours / 24);
-    return `剩余 ${days} 天`;
+    return `${days} 天后冻结`;
   }
-  if (diffMs <= 0) return "Expired";
+  if (diffMs <= 0) return "Frozen";
   const hours = Math.floor(diffMs / (1000 * 60 * 60));
   if (hours < 1) {
     const mins = Math.max(1, Math.ceil(diffMs / (1000 * 60)));
-    return `${mins}m left`;
+    return `Freezes in ${mins}m`;
   }
-  if (hours < 48) return `${hours}h left`;
+  if (hours < 48) return `Freezes in ${hours}h`;
   const days = Math.ceil(hours / 24);
-  return `${days}d left`;
+  return `Freezes in ${days}d`;
+}
+
+export interface FreezeCountdown {
+  remainingMs: number;
+  totalSeconds: number;
+  days: number;
+  hours: number;
+  minutes: number;
+  seconds: number;
+  formatted: string;
+  isExpired: boolean;
+  isUrgent: boolean;
+  isCritical: boolean;
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+const TEN_MINUTES_MS = 10 * 60 * 1000;
+
+export function formatFreezeCountdown(
+  expiresAt: string,
+  nowMs = Date.now(),
+  locale: "en" | "zh" = "en"
+): FreezeCountdown {
+  const expiresMs = Date.parse(expiresAt);
+  const diffMs = Number.isFinite(expiresMs) ? expiresMs - nowMs : 0;
+
+  if (diffMs <= 0) {
+    return {
+      remainingMs: 0,
+      totalSeconds: 0,
+      days: 0,
+      hours: 0,
+      minutes: 0,
+      seconds: 0,
+      formatted: "00:00",
+      isExpired: true,
+      isUrgent: false,
+      isCritical: false,
+    };
+  }
+
+  const totalSeconds = Math.ceil(diffMs / 1000);
+  const days = Math.floor(totalSeconds / 86_400);
+  const hours = Math.floor((totalSeconds % 86_400) / 3_600);
+  const minutes = Math.floor((totalSeconds % 3_600) / 60);
+  const seconds = totalSeconds % 60;
+  const pad = (value: number) => String(value).padStart(2, "0");
+
+  let formatted: string;
+  if (days > 0) {
+    const daySuffix = locale === "zh" ? "天" : "d";
+    formatted = `${days}${daySuffix} ${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+  } else if (hours > 0) {
+    formatted = `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+  } else {
+    formatted = `${pad(minutes)}:${pad(seconds)}`;
+  }
+
+  return {
+    remainingMs: diffMs,
+    totalSeconds,
+    days,
+    hours,
+    minutes,
+    seconds,
+    formatted,
+    isExpired: false,
+    isUrgent: diffMs < HOUR_MS,
+    isCritical: diffMs < TEN_MINUTES_MS,
+  };
 }

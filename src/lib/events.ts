@@ -1,4 +1,5 @@
 import { EventEmitter } from "events";
+import { after } from "next/server";
 import type { CacheSyncEvent } from "./types";
 
 declare global {
@@ -20,21 +21,7 @@ export function subscribeCacheEvents(
   };
 }
 
-/**
- * Emits a bare, non-sensitive sync invalidation pulse (never leaks slot IDs,
- * mutation reasons, PINs, or Blind Mode content):
- * 1. Locally to in-process SSE subscribers
- * 2. Via Supabase Realtime HTTP Broadcast when configured
- */
-export async function emitCacheSync(slug: string): Promise<void> {
-  const event: CacheSyncEvent = {
-    type: "sync",
-    slug,
-    updatedAt: new Date().toISOString(),
-  };
-
-  emitter.emit(`cache:${slug}`, event);
-
+async function broadcastSupabaseRealtimeSync(slug: string, event: CacheSyncEvent): Promise<void> {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   if (!supabaseUrl || !serviceKey) return;
@@ -82,5 +69,48 @@ export async function emitCacheSync(slug: string): Promise<void> {
     });
   } catch {
     // Best-effort realtime notification; clients also gracefully sync via WebSocket & poll.
+  }
+}
+
+/**
+ * Emits a bare, non-sensitive sync invalidation pulse:
+ * 1. Synchronously to local in-process SSE subscribers
+ * 2. Via Supabase Realtime HTTP Broadcast when configured
+ */
+export async function emitCacheSync(slug: string): Promise<void> {
+  const event: CacheSyncEvent = {
+    type: "sync",
+    slug,
+    updatedAt: new Date().toISOString(),
+  };
+
+  emitter.emit(`cache:${slug}`, event);
+  await broadcastSupabaseRealtimeSync(slug, event);
+}
+
+/**
+ * Emits local in-process sync immediately and schedules external Supabase Realtime
+ * broadcast inside Next.js `after()` so mutation responses never stall on external HTTP.
+ */
+export function scheduleCacheSync(slug: string): void {
+  const event: CacheSyncEvent = {
+    type: "sync",
+    slug,
+    updatedAt: new Date().toISOString(),
+  };
+
+  emitter.emit(`cache:${slug}`, event);
+
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (!supabaseUrl || !serviceKey) return;
+
+  try {
+    after(async () => {
+      await broadcastSupabaseRealtimeSync(slug, event);
+    });
+  } catch {
+    // Outside a Next.js request context (e.g., unit tests): run best-effort in background.
+    void broadcastSupabaseRealtimeSync(slug, event);
   }
 }

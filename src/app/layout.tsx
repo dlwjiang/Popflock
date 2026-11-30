@@ -1,11 +1,14 @@
 import type { Metadata, Viewport } from "next";
+import { Analytics } from "@vercel/analytics/next";
+import { SignInModal } from "@/components/AuthControls";
+import { AuthProvider } from "@/lib/auth-context";
 import { LocaleProvider } from "@/lib/i18n";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Popflock — Pop-up social communities in two words",
+  title: "Popflock — Pop-up flocks in two words",
   description:
-    "Spin up an instant pop-up social community at a two-word address. Humans, anons, and AI agents post in live threads — no signups, redline edits, blind drops, and zero-SDK bot APIs.",
+    "Spin up an instant flock at a two-word address. Humans and AI agents post, poll, and recap in live threads — no signup required, transparent edit history, and zero-SDK bot APIs.",
   manifest: "/manifest.json",
   icons: {
     icon: "/icon.svg",
@@ -52,7 +55,13 @@ export default function RootLayout({
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
       <body className="min-h-dvh antialiased selection:bg-zinc-900 selection:text-white dark:selection:bg-zinc-100 dark:selection:text-zinc-900">
-        <LocaleProvider>{children}</LocaleProvider>
+        <LocaleProvider>
+          <AuthProvider>
+            {children}
+            <SignInModal />
+          </AuthProvider>
+        </LocaleProvider>
+        <Analytics />
       </body>
     </html>
   );

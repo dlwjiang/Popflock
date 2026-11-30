@@ -1,6 +1,15 @@
 "use client";
 
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -10,10 +19,7 @@ import {
   Clock,
   Copy,
   Crown,
-  Eye,
-  EyeOff,
   Feather,
-  Flame,
   Home,
   Lock,
   Moon,
@@ -25,21 +31,23 @@ import {
   Sparkles,
   Sun,
   Trash2,
-  User,
   X,
 } from "lucide-react";
-import { AiOrganizePanel } from "./AiOrganizePanel";
+import { AuthControls } from "./AuthControls";
 import { AuthorCard } from "./AuthorCard";
 import { AvatarBadge } from "./AvatarBadge";
-import { AvatarPickerModal } from "./AvatarPickerModal";
 import { BrandMark } from "./BrandMark";
 import { CharLimitIndicator } from "./CharLimitIndicator";
-import { HostDrawer } from "./HostDrawer";
+import { EmojiPickerButton } from "./EmojiPickerButton";
+import { FlockLoader } from "./FlockLoader";
+import { FreezeCountdownBar } from "./FreezeCountdownBar";
 import { MentionText } from "./MentionText";
 import { PinGate } from "./PinGate";
-import { ShareModal } from "./ShareModal";
+import { useAuth } from "@/lib/auth-context";
 import { getAvatarForAuthor } from "@/lib/avatars";
 import {
+  clearCacheCredentialField,
+  clearCacheCredentials,
   clearCachePin,
   getActiveTheme,
   loadCacheCredentials,
@@ -51,6 +59,7 @@ import {
   toggleActiveTheme,
 } from "@/lib/client-storage";
 import { getAuthorColor, getSlugAccentColor } from "@/lib/colors";
+import { findShortcodeTrigger, saveRecentEmoji } from "@/lib/emojis";
 import { formatTimeRemaining } from "@/lib/formatters";
 import { LocaleToggle, useLocale } from "@/lib/i18n";
 import { buildRoomMentions } from "@/lib/mentions";
@@ -64,8 +73,12 @@ import {
   partitionThreadChildren,
   sanitizePollOptions,
 } from "@/lib/polls";
+import {
+  buildReplyBranches,
+  countDescendantReplies,
+  type ReplyBranch,
+} from "@/lib/threads";
 import type { HostPatchInput } from "@/lib/store";
-import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 import {
   MAX_POST_LENGTH,
   type AiOrganizeMode,
@@ -74,48 +87,63 @@ import {
   type PublicSlotView,
 } from "@/lib/types";
 
+const AiOrganizePanel = dynamic(
+  () => import("./AiOrganizePanel").then((m) => m.AiOrganizePanel),
+  { ssr: false }
+);
+const AvatarPickerModal = dynamic(
+  () => import("./AvatarPickerModal").then((m) => m.AvatarPickerModal),
+  { ssr: false }
+);
+const HostDrawer = dynamic(
+  () => import("./HostDrawer").then((m) => m.HostDrawer),
+  { ssr: false }
+);
+const ShareModal = dynamic(
+  () => import("./ShareModal").then((m) => m.ShareModal),
+  { ssr: false }
+);
+
+function scrollToTopSmooth() {
+  if (typeof window === "undefined") return;
+  const prefersReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  window.scrollTo({ top: 0, behavior: prefersReduced ? "auto" : "smooth" });
+}
+
 type SortMode = "mine" | "recent" | "votes";
 type RoomOverlay = "share" | "host" | "compose";
 type RoomUpdate = (view: PublicCacheView) => PublicCacheView;
 type Message = [en: string, zh: string];
 
 const ZH_API_ERRORS: Record<string, string> = {
-  NOT_FOUND: "此空间不存在或已过期。",
-  PIN_REQUIRED: "请输入正确的 PIN。",
-  INVALID_PIN: "PIN 必须为 4 至 16 个字符。",
-  CACHE_FROZEN: "空间已冻结，暂时无法执行此操作。",
-  JOIN_REQUIRED: "请先加入空间再试。",
-  HOST_REQUIRED: "只有主持人可以更改空间设置。",
-  VOTING_DISABLED: "主持人已关闭点赞投票。",
-  VOTE_LIMIT_REACHED: "票数已用完。撤回一票后再试。",
+  NOT_FOUND: "找不到此快闪群，可能尚未创建或已被删除。",
+  PIN_REQUIRED: "请输入正确的访问口令。",
+  INVALID_PIN: "访问口令必须为 4 至 16 个字符。",
+  CACHE_FROZEN: "此快闪群已冻结，当前为只读模式。",
+  JOIN_REQUIRED: "请先加入快闪群再试。",
+  HOST_REQUIRED: "只有主持人可以更改快闪群设置。",
+  VOTING_DISABLED: "主持人已暂停投票。",
+  POLLS_DISABLED: "主持人已暂停发起新投票。",
   SLOT_NOT_FOUND: "找不到此帖子。",
   POST_NOT_FOUND: "找不到此帖子。",
   PARENT_NOT_FOUND: "找不到要回复的帖子。",
   FORBIDDEN_POST: "只能编辑自己的帖子。",
   EMPTY_POST: "请先输入帖子内容。",
   POST_TOO_LONG: "帖子最多 500 字，请精简后再发布。",
-  INVALID_AUTHOR_TOKEN: "此空间的作者令牌无效。",
+  INVALID_AUTHOR_TOKEN: "此快闪群的作者令牌无效。",
   INVALID_AVATAR: "无效的头像选择。",
-  BLIND_MODE_ACTIVE: "盲写模式下，揭晓后才能对此帖进行投票或回复。",
-  AI_UNAVAILABLE: "请先添加可见的帖子，再运行 AI 整理。",
-  AI_RATE_LIMITED: "AI 整理请求过于频繁，请稍后重试。",
-  AI_TIMEOUT: "AI 整理超时，请稍后重试。",
+  AI_UNAVAILABLE: "请先添加帖子，再生成 AI 摘要。",
+  AI_RATE_LIMITED: "AI 摘要请求过于频繁，请稍后重试。",
+  AI_TIMEOUT: "AI 摘要超时，请稍后重试。",
   AI_UPSTREAM_ERROR: "AI 服务暂时不可用，请稍后重试。",
-  AI_EMPTY_RESPONSE: "AI 未返回整理结果，请重试。",
+  AI_EMPTY_RESPONSE: "AI 未返回摘要结果，请重试。",
 };
 
 function apiMessage(data: { error?: string; code?: string }, fallback: Message): Message {
-  if (data.code === "AI_UNAVAILABLE" && data.error?.toLowerCase().includes("blind")) {
-    return [
-      data.error,
-      "盲写模式下无法运行 AI 整理，请先由主持人揭晓所有帖子。",
-    ];
-  }
   return [data.error || fallback[0], (data.code && ZH_API_ERRORS[data.code]) || fallback[1]];
 }
 
 function applyHostPatch(view: PublicCacheView, patch: HostPatchInput): PublicCacheView {
-  const isBlind = patch.isBlind ?? view.isBlind;
   let pinnedAiSummary = patch.pinnedAiSummary === undefined
     ? view.pinnedAiSummary
     : patch.pinnedAiSummary;
@@ -136,34 +164,14 @@ function applyHostPatch(view: PublicCacheView, patch: HostPatchInput): PublicCac
 
   return {
     ...view,
-    isBlind,
-    pinnedAiSummary: isBlind ? null : pinnedAiSummary,
+    isBlind: false,
+    pinnedAiSummary,
     isFrozen: patch.isFrozen ?? view.isFrozen,
     votingEnabled: patch.votingEnabled ?? view.votingEnabled,
-    maxVotesPerAuthor: patch.maxVotesPerAuthor ?? view.maxVotesPerAuthor,
+    maxVotesPerAuthor: 0,
     prompt: patch.prompt?.trim() ?? view.prompt,
     slots,
     hiddenCount,
-  };
-}
-
-function maskBlindSlots(view: PublicCacheView): PublicCacheView {
-  if (!view.isBlind) return view;
-  return {
-    ...view,
-    slots: view.slots.map((slot) => {
-      if (slot.isMine || slot.isMasked) return slot;
-      const length = slot.contentLength;
-      return {
-        ...slot,
-        content: "",
-        originalContent: null,
-        editedAt: null,
-        contentLength: 0,
-        isMasked: true,
-        maskedSize: length === 0 ? "empty" : length <= 60 ? "short" : length <= 240 ? "medium" : "long",
-      };
-    }),
   };
 }
 
@@ -179,6 +187,7 @@ interface Thread {
   root: PublicSlotView;
   pollOptions: PublicSlotView[];
   replies: PublicSlotView[];
+  branches: ReplyBranch[];
   latestActivity: number;
   topVotes: number;
   isMine: boolean;
@@ -193,6 +202,10 @@ function groupThreads(posts: PublicSlotView[], byId: Map<string, PublicSlotView>
   const byCreation = [...posts].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
 
   for (const start of byCreation) {
+    if (isPollOptionContent(start.content)) {
+      const parent = start.parentId ? byId.get(start.parentId) : undefined;
+      if (!parent || parent.isHidden) continue;
+    }
     const path = new Set<string>();
     let post = start;
     while (!rootById.has(post.id)) {
@@ -213,7 +226,11 @@ function groupThreads(posts: PublicSlotView[], byId: Map<string, PublicSlotView>
 
   const threads: Thread[] = [];
   for (const [rootId, root] of roots) {
-    const { pollOptions, replies } = partitionThreadChildren(rootId, rawChildren.get(rootId) ?? []);
+    const { pollOptions, replies } = partitionThreadChildren(
+      rootId,
+      rawChildren.get(rootId) ?? [],
+      root.authorId
+    );
     const allEntries = [root, ...replies];
     const pollVotes = pollOptions.reduce((sum, opt) => sum + opt.voteCount, 0);
     let latestActivity = Date.parse(root.editedAt ?? root.createdAt);
@@ -230,6 +247,7 @@ function groupThreads(posts: PublicSlotView[], byId: Map<string, PublicSlotView>
       root,
       pollOptions,
       replies,
+      branches: buildReplyBranches(rootId, replies),
       latestActivity,
       topVotes,
       isMine,
@@ -273,6 +291,9 @@ function PostComposer({
   const { isZh } = useLocale();
   const ownRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = textareaRef ?? ownRef;
+  const [caretPos, setCaretPos] = useState(0);
+  const [dismissedShortcodeKey, setDismissedShortcodeKey] = useState<string | null>(null);
+  const [selectedShortcodeIdx, setSelectedShortcodeIdx] = useState(0);
   const isReply = Boolean(onCancel);
   const label =
     placeholder ??
@@ -289,17 +310,52 @@ function PostComposer({
     Boolean(value.trim()) &&
     (!pollOpen || validPollCount >= MIN_POLL_OPTIONS);
 
+  const rawTrigger = useMemo(
+    () => findShortcodeTrigger(value, caretPos, 6),
+    [value, caretPos]
+  );
+  const shortcodeKey = rawTrigger ? `${rawTrigger.start}:${rawTrigger.query}` : null;
+  const shortcodeTrigger =
+    rawTrigger && shortcodeKey !== dismissedShortcodeKey ? rawTrigger : null;
+  const safeShortcodeIdx = shortcodeTrigger
+    ? Math.min(selectedShortcodeIdx, shortcodeTrigger.matches.length - 1)
+    : 0;
+
+  const insertEmojiAtCursor = (emoji: string, replaceRange?: { start: number; end: number }) => {
+    const input = inputRef.current;
+    const start = replaceRange?.start ?? input?.selectionStart ?? value.length;
+    const end = replaceRange?.end ?? input?.selectionEnd ?? value.length;
+    const nextValue = `${value.slice(0, start)}${emoji}${value.slice(end)}`;
+    const nextCaret = start + emoji.length;
+    onChange(nextValue);
+    setCaretPos(nextCaret);
+    setDismissedShortcodeKey(null);
+    setSelectedShortcodeIdx(0);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(nextCaret, nextCaret);
+    });
+  };
+
   useLayoutEffect(() => {
     const input = inputRef.current;
     if (!input) return;
-    const resize = () => {
+    input.style.height = "auto";
+    input.style.height = `${input.scrollHeight}px`;
+  }, [value, inputRef]);
+
+  useEffect(() => {
+    const onResize = () => {
+      const input = inputRef.current;
+      if (!input) return;
       input.style.height = "auto";
       input.style.height = `${input.scrollHeight}px`;
     };
-    resize();
-    window.addEventListener("resize", resize);
-    return () => window.removeEventListener("resize", resize);
-  }, [value, inputRef]);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [inputRef]);
 
   return (
     <form
@@ -309,6 +365,37 @@ function PostComposer({
       }}
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) return;
+        if (shortcodeTrigger) {
+          if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+            event.preventDefault();
+            setSelectedShortcodeIdx((i) => (i + 1) % shortcodeTrigger.matches.length);
+            return;
+          }
+          if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+            event.preventDefault();
+            setSelectedShortcodeIdx(
+              (i) => (i - 1 + shortcodeTrigger.matches.length) % shortcodeTrigger.matches.length
+            );
+            return;
+          }
+          if (event.key === "Tab" || (event.key === "Enter" && !event.metaKey && !event.ctrlKey)) {
+            event.preventDefault();
+            const picked = shortcodeTrigger.matches[safeShortcodeIdx];
+            if (picked) {
+              saveRecentEmoji(picked.emoji);
+              insertEmojiAtCursor(picked.emoji, {
+                start: shortcodeTrigger.start,
+                end: shortcodeTrigger.end,
+              });
+            }
+            return;
+          }
+          if (event.key === "Escape") {
+            event.preventDefault();
+            setDismissedShortcodeKey(shortcodeKey);
+            return;
+          }
+        }
         if (onCancel && event.key === "Escape") {
           event.preventDefault();
           onCancel();
@@ -326,11 +413,54 @@ function PostComposer({
         rows={isReply ? 2 : 2}
         maxLength={4_000}
         value={value}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={(event) => {
+          onChange(event.target.value);
+          setCaretPos(event.target.selectionStart ?? event.target.value.length);
+          setSelectedShortcodeIdx(0);
+        }}
+        onClick={(event) => setCaretPos(event.currentTarget.selectionStart ?? value.length)}
+        onKeyUp={(event) => setCaretPos(event.currentTarget.selectionStart ?? value.length)}
         aria-label={label}
         placeholder={label}
         className="block max-h-56 w-full resize-none bg-transparent text-base leading-relaxed text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)]/85 disabled:opacity-60 sm:text-[15px]"
       />
+
+      {/* Lightweight :shortcode emoji suggestion strip */}
+      {shortcodeTrigger && (
+        <div
+          role="listbox"
+          aria-label={isZh ? "表情快捷补全" : "Emoji suggestions"}
+          className="animate-panel-enter mt-1.5 flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/95 px-2 py-1.5 shadow-sm"
+        >
+          {shortcodeTrigger.matches.map((item, idx) => {
+            const active = idx === safeShortcodeIdx;
+            return (
+              <button
+                key={`${item.shortcode}-${item.emoji}`}
+                type="button"
+                role="option"
+                aria-selected={active}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  saveRecentEmoji(item.emoji);
+                  insertEmojiAtCursor(item.emoji, {
+                    start: shortcodeTrigger.start,
+                    end: shortcodeTrigger.end,
+                  });
+                }}
+                className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs transition ${
+                  active
+                    ? "bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
+                    : "text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
+                }`}
+              >
+                <span className="text-sm leading-none">{item.emoji}</span>
+                <span className="font-mono-code text-[11px]">:{item.shortcode}:</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Inline Twitter-style Poll Builder */}
       {pollOpen && !isReply && onChangePollChoice && (
@@ -395,8 +525,13 @@ function PostComposer({
       )}
 
       {/* Composer Action Toolbar */}
-      <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)]/70 pt-2.5">
-        <div className="flex min-w-0 items-center gap-1.5">
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)]/70 pt-2.5">
+        <div className="flex min-w-0 items-center gap-1">
+          <EmojiPickerButton
+            disabled={pending}
+            compact={isReply}
+            onSelect={(emoji) => insertEmojiAtCursor(emoji)}
+          />
           {!isReply && onTogglePoll && (
             <button
               type="button"
@@ -404,7 +539,7 @@ function PostComposer({
               aria-pressed={pollOpen}
               aria-label={isZh ? "添加投票" : "Add poll"}
               title={isZh ? "添加投票" : "Add poll"}
-              className={`inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition active:scale-95 ${
+              className={`inline-flex h-9 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition active:scale-95 sm:h-8 ${
                 pollOpen
                   ? "bg-sky-500/15 text-sky-600 dark:text-sky-400"
                   : "text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
@@ -418,11 +553,11 @@ function PostComposer({
           <span className="hidden truncate text-[11px] text-[var(--ink-muted)] sm:inline">
             {pollOpen && validPollCount < MIN_POLL_OPTIONS
               ? (isZh ? "至少填写 2 个选项" : "Add at least 2 choices")
-              : (isZh ? "修改自动标红留痕" : "Edits show in redline")}
+              : (isZh ? "修改会保留记录" : "Edits show history")}
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-2">
           <CharLimitIndicator length={normalizedLength} />
           {onCancel && (
             <button
@@ -446,64 +581,176 @@ function PostComposer({
   );
 }
 
+const RoomComposer = React.memo(function RoomComposer({
+  slug,
+  votingEnabled,
+  pending,
+  textareaRef,
+  onSubmitPost,
+}: {
+  slug: string;
+  votingEnabled: boolean;
+  pending: boolean;
+  textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
+  onSubmitPost: (content: string, pollOptions?: string[]) => Promise<boolean>;
+}) {
+  const { isZh } = useLocale();
+  const [content, setContent] = useState("");
+  const [pollOpen, setPollOpen] = useState(false);
+  const [pollChoices, setPollChoices] = useState<string[]>(["", ""]);
+  const effectivePollOpen = pollOpen && votingEnabled;
+
+  useEffect(() => {
+    if (!votingEnabled) {
+      setPollOpen(false);
+      setPollChoices(["", ""]);
+    }
+  }, [votingEnabled]);
+
+  const handleTogglePoll = () => {
+    if (!votingEnabled) return;
+    setPollOpen((open) => {
+      if (open) {
+        setPollChoices(["", ""]);
+        return false;
+      }
+      return true;
+    });
+  };
+
+  const handleSubmit = () => {
+    const draftContent = content;
+    const activePollOptions = effectivePollOpen ? pollChoices : undefined;
+    setContent("");
+    if (pollOpen) {
+      setPollOpen(false);
+      setPollChoices(["", ""]);
+    }
+    void onSubmitPost(draftContent, activePollOptions).then((ok) => {
+      if (!ok) {
+        setContent((current) => current || draftContent);
+        if (activePollOptions) {
+          setPollOpen(true);
+          setPollChoices(activePollOptions);
+        }
+      }
+    });
+  };
+
+  return (
+    <PostComposer
+      value={content}
+      onChange={setContent}
+      onSubmit={handleSubmit}
+      pending={pending}
+      textareaRef={textareaRef}
+      placeholder={
+        effectivePollOpen
+          ? (isZh ? "问大家一个问题…" : "Ask a question…")
+          : (isZh ? `在 /${slug} 说点什么…` : `What's happening in /${slug}?`)
+      }
+      pollOpen={effectivePollOpen}
+      pollChoices={pollChoices}
+      onTogglePoll={votingEnabled ? handleTogglePoll : undefined}
+      onChangePollChoice={(idx, next) =>
+        setPollChoices((prev) => prev.map((v, i) => (i === idx ? next : v)))
+      }
+      onAddPollChoice={() =>
+        setPollChoices((prev) =>
+          prev.length < MAX_POLL_OPTIONS ? [...prev, ""] : prev
+        )
+      }
+      onRemovePollChoice={(idx) =>
+        setPollChoices((prev) =>
+          prev.length > MIN_POLL_OPTIONS ? prev.filter((_, i) => i !== idx) : prev
+        )
+      }
+    />
+  );
+});
+
 function useCacheRealtime(
   slug: string,
   storageMode: PublicCacheView["storageMode"] | null,
   hasPin: boolean,
   refresh: () => Promise<PublicCacheView | null>
 ) {
-  const channelRef = useRef<ReturnType<NonNullable<ReturnType<typeof getSupabaseBrowserClient>>["channel"]> | null>(null);
-
   useEffect(() => {
     if (!storageMode) return;
+    let disposed = false;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastVisibleRefreshAt = 0;
+
     const scheduleRefresh = () => {
-      if (refreshTimer) return;
+      if (disposed || refreshTimer) return;
       refreshTimer = setTimeout(() => {
         refreshTimer = null;
         void refresh();
       }, 140);
     };
     const refreshWhenVisible = () => {
-      if (document.visibilityState === "visible") scheduleRefresh();
+      if (document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (now - lastVisibleRefreshAt < 1_000) return;
+      lastVisibleRefreshAt = now;
+      scheduleRefresh();
     };
 
-    const supabase = storageMode === "supabase" ? getSupabaseBrowserClient() : null;
-    const channel = supabase?.channel(`geocache:${slug}`, { config: { broadcast: { self: false } } });
     let events: EventSource | null = null;
-    if (channel) {
-      channelRef.current = channel;
-      channel.on("broadcast", { event: "sync" }, scheduleRefresh).subscribe((status) => {
-        if (status === "SUBSCRIBED") scheduleRefresh();
+    let pushConnected = false;
+    let lastPollAt = Date.now();
+    let cleanupSupabase: (() => void) | null = null;
+
+    if (storageMode === "supabase") {
+      void import("@/lib/supabase-browser").then(({ getSupabaseBrowserClient }) => {
+        if (disposed) return;
+        const supabase = getSupabaseBrowserClient();
+        if (!supabase) return;
+        const channel = supabase.channel(`geocache:${slug}`, {
+          config: { broadcast: { self: false } },
+        });
+        channel.on("broadcast", { event: "sync" }, scheduleRefresh).subscribe((status) => {
+          pushConnected = status === "SUBSCRIBED";
+          if (status === "SUBSCRIBED") scheduleRefresh();
+        });
+        cleanupSupabase = () => {
+          void supabase.removeChannel(channel);
+        };
       });
     } else if (!hasPin) {
       events = new EventSource(`/api/caches/${slug}/events`);
+      events.addEventListener("open", () => {
+        pushConnected = true;
+      });
+      events.addEventListener("error", () => {
+        pushConnected = false;
+      });
       events.addEventListener("sync", scheduleRefresh);
     }
 
+    const pollIfDue = () => {
+      if (document.visibilityState !== "visible") return;
+      const now = Date.now();
+      // When a live push channel (Supabase Realtime / SSE) is connected, back off safety polling to 15s
+      const minIntervalMs = pushConnected ? 15_000 : 4_000;
+      if (now - lastPollAt < minIntervalMs) return;
+      lastPollAt = now;
+      scheduleRefresh();
+    };
+
     document.addEventListener("visibilitychange", refreshWhenVisible);
     window.addEventListener("focus", refreshWhenVisible);
-    const poll = setInterval(refreshWhenVisible, 4_000);
+    const poll = setInterval(pollIfDue, 4_000);
     return () => {
+      disposed = true;
       clearInterval(poll);
       if (refreshTimer) clearTimeout(refreshTimer);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
       window.removeEventListener("focus", refreshWhenVisible);
       events?.close();
-      if (channel) {
-        channelRef.current = null;
-        void supabase?.removeChannel(channel);
-      }
+      cleanupSupabase?.();
     };
   }, [slug, storageMode, hasPin, refresh]);
-
-  return useCallback(() => {
-    void channelRef.current?.send({
-      type: "broadcast",
-      event: "sync",
-      payload: { type: "sync", slug, updatedAt: new Date().toISOString() },
-    });
-  }, [slug]);
 }
 
 export function CacheRoom({ slug }: { slug: string }) {
@@ -513,6 +760,7 @@ export function CacheRoom({ slug }: { slug: string }) {
 function CacheRoomContent({ slug }: { slug: string }) {
   const router = useRouter();
   const { locale, isZh } = useLocale();
+  const auth = useAuth();
   const [view, setView] = useState<PublicCacheView | null>(null);
   const confirmedViewRef = useRef<PublicCacheView | null>(null);
   const currentViewRef = useRef<PublicCacheView | null>(null);
@@ -529,14 +777,12 @@ function CacheRoomContent({ slug }: { slug: string }) {
   const [pinLoading, setPinLoading] = useState(false);
   const [claimingEmpty, setClaimingEmpty] = useState(false);
 
-  const [composerContent, setComposerContent] = useState("");
-  const [pollOpen, setPollOpen] = useState(false);
-  const [pollChoices, setPollChoices] = useState<string[]>(["", ""]);
   const [replyingTo, setReplyingTo] = useState<ReplyDraft | null>(null);
   const [nameInput, setNameInput] = useState<string | null>(null);
   const [preferredName, setPreferredName] = useState("");
   const [preferredAvatar, setPreferredAvatar] = useState("");
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
+  const [mobileIdentityOpen, setMobileIdentityOpen] = useState(false);
   const [posting, setPosting] = useState(false);
   const postingRef = useRef(false);
   const nextLocalPostId = useRef(0);
@@ -549,17 +795,16 @@ function CacheRoomContent({ slug }: { slug: string }) {
   const popTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
   const [sortMode, setSortMode] = useState<SortMode>("recent");
   const [searchQuery, setSearchQuery] = useState("");
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [selectedAuthorId, setSelectedAuthorId] = useState<string | null>(null);
   const [overlay, setOverlay] = useState<RoomOverlay | null>(null);
   const roomRef = useRef<HTMLDivElement>(null);
   const overlayTriggerRef = useRef<HTMLElement | null>(null);
+  const sortTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [showAiPanel, setShowAiPanel] = useState(false);
   const [editingPromptInline, setEditingPromptInline] = useState(false);
   const [inlinePromptDraft, setInlinePromptDraft] = useState("");
-  const [localAiResult, setLocalAiResult] = useState<{
-    summary: PinnedAiSummary;
-    isBlind: boolean;
-  } | null>(null);
+  const [localAiResult, setLocalAiResult] = useState<PinnedAiSummary | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<Message | null>(null);
   const [copiedSlug, setCopiedSlug] = useState(false);
@@ -569,6 +814,9 @@ function CacheRoomContent({ slug }: { slug: string }) {
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [clockMs, setClockMs] = useState<number>(() => Date.now());
   const lastPinnedKeyRef = useRef<string | null>(null);
+  const lastSyncedJsonRef = useRef<string | null>(null);
+  const joinPromiseRef = useRef<Promise<boolean> | null>(null);
+  const wasFrozenRef = useRef<boolean | null>(null);
 
   const showToast = useCallback((message: Message) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -580,15 +828,51 @@ function CacheRoomContent({ slug }: { slug: string }) {
     setTheme(getActiveTheme());
     setPreferredName(loadPreferredName());
     setPreferredAvatar(loadPreferredAvatar());
-    const clockInterval = setInterval(() => setClockMs(Date.now()), 60_000);
+
+    let clockInterval: ReturnType<typeof setInterval> | null = null;
+    const startClock = () => {
+      if (clockInterval !== null) return;
+      clockInterval = setInterval(() => setClockMs(Date.now()), 30_000);
+    };
+    const stopClock = () => {
+      if (clockInterval !== null) {
+        clearInterval(clockInterval);
+        clockInterval = null;
+      }
+    };
+    const onVis = () => {
+      if (document.visibilityState === "hidden") {
+        stopClock();
+      } else {
+        setClockMs(Date.now());
+        startClock();
+      }
+    };
+    if (document.visibilityState !== "hidden") startClock();
+    document.addEventListener("visibilitychange", onVis);
+
     const timers = popTimers.current;
     return () => {
-      clearInterval(clockInterval);
+      stopClock();
+      document.removeEventListener("visibilitychange", onVis);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
     };
   }, []);
+
+  // Sync preferred name & avatar from signed-in account profile
+  useEffect(() => {
+    if (!auth.user) return;
+    if (auth.effectiveDisplayName) {
+      setPreferredName(auth.effectiveDisplayName);
+      savePreferredName(auth.effectiveDisplayName);
+    }
+    if (auth.effectiveAvatarId) {
+      setPreferredAvatar(auth.effectiveAvatarId);
+      savePreferredAvatar(auth.effectiveAvatarId);
+    }
+  }, [auth.user, auth.effectiveDisplayName, auth.effectiveAvatarId]);
 
   const publishRoomView = useCallback(() => {
     const confirmed = confirmedViewRef.current;
@@ -616,13 +900,16 @@ function CacheRoomContent({ slug }: { slug: string }) {
         popTimers.current.add(timer);
       }
     }
-    currentViewRef.current = maskBlindSlots(next);
+    currentViewRef.current = next;
     setView(currentViewRef.current);
   }, []);
 
   const confirmRoomView = useCallback((next: PublicCacheView, bumpMutation = true) => {
     confirmedViewRef.current = next;
-    if (bumpMutation) roomRevisionRef.current++;
+    if (bumpMutation) {
+      roomRevisionRef.current++;
+      lastSyncedJsonRef.current = JSON.stringify(next);
+    }
     publishRoomView();
   }, [publishRoomView]);
 
@@ -637,6 +924,58 @@ function CacheRoomContent({ slug }: { slug: string }) {
       return headers;
     },
     [slug]
+  );
+
+  const ensureJoined = useCallback(
+    async (overridePin?: string): Promise<boolean> => {
+      const curr = currentViewRef.current;
+      if (curr?.mySlotId) return true;
+      if (curr?.isFrozen) return false;
+      if (joinPromiseRef.current) return joinPromiseRef.current;
+
+      const task = (async () => {
+        try {
+          const prefName = loadPreferredName();
+          const prefAvatar = loadPreferredAvatar();
+          const joinRes = await fetch(`/api/caches/${slug}/join`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              ...buildAuthHeaders(overridePin),
+            },
+            body: JSON.stringify({
+              displayName: prefName || undefined,
+              avatarId: prefAvatar || undefined,
+            }),
+          });
+          if (!joinRes.ok) return false;
+          const joined = (await joinRes.json()) as {
+            authorToken?: string;
+            slotId?: string;
+            view?: PublicCacheView;
+          };
+          if (joined.authorToken) {
+            saveCacheCredentials(slug, { authorToken: joined.authorToken });
+          }
+          if (joined.view) {
+            confirmedViewRef.current = joined.view;
+            if (!pendingRoomUpdatesRef.current.length) {
+              lastSyncedJsonRef.current = JSON.stringify(joined.view);
+            }
+            publishRoomView();
+          }
+          return true;
+        } catch {
+          return false;
+        } finally {
+          joinPromiseRef.current = null;
+        }
+      })();
+
+      joinPromiseRef.current = task;
+      return task;
+    },
+    [slug, buildAuthHeaders, publishRoomView]
   );
 
   const syncViewFromServer = useCallback(
@@ -656,11 +995,14 @@ function CacheRoomContent({ slug }: { slug: string }) {
         if (isStaleRead()) return null;
 
         if (res.status === 404) {
+          lastSyncedJsonRef.current = null;
+          clearCacheCredentials(slug);
           setStatus("not_found");
           return null;
         }
 
         if (res.status === 401) {
+          lastSyncedJsonRef.current = null;
           if (opts?.overridePin) {
             setPinError(true);
           } else {
@@ -673,12 +1015,25 @@ function CacheRoomContent({ slug }: { slug: string }) {
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
           if (isStaleRead()) return null;
-          setErrorMsg(apiMessage(errData, ["Could not load cache.", "无法加载空间。"]));
+          setErrorMsg(apiMessage(errData, ["Could not load flock.", "无法加载此快闪群。"]));
           setStatus("error");
           return null;
         }
 
-        let data = (await res.json()) as PublicCacheView;
+        const rawJson = await res.text();
+        if (isStaleRead()) return null;
+
+        // Skip JSON parsing, state cloning, and full-feed re-render when background poll returns identical data
+        if (
+          !opts?.overridePin &&
+          !opts?.autoJoin &&
+          rawJson === lastSyncedJsonRef.current &&
+          confirmedViewRef.current
+        ) {
+          return confirmedViewRef.current;
+        }
+
+        const data = JSON.parse(rawJson) as PublicCacheView;
         if (isStaleRead()) return null;
 
         if (opts?.overridePin) {
@@ -686,34 +1041,16 @@ function CacheRoomContent({ slug }: { slug: string }) {
           setPinError(false);
         }
 
-        // Establish the session identity and its room color before composing.
-        if (opts?.autoJoin && !data.me && !data.isFrozen) {
-          const preferredName = loadPreferredName();
-          const preferredAvatar = loadPreferredAvatar();
-          const joinRes = await fetch(`/api/caches/${slug}/join`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              ...buildAuthHeaders(opts?.overridePin),
-            },
-            body: JSON.stringify({
-              displayName: preferredName || undefined,
-              avatarId: preferredAvatar || undefined,
-            }),
-          });
-          if (joinRes.ok) {
-            const joined = (await joinRes.json()) as {
-              authorToken: string;
-              slotId: string;
-              view: PublicCacheView;
-            };
-            if (isStaleRead()) return null;
-            saveCacheCredentials(slug, { authorToken: joined.authorToken });
-            data = joined.view;
-          }
+        // Clear stale local credentials if the server rejected them
+        const storedCreds = loadCacheCredentials(slug);
+        if (storedCreds.authorToken && !data.me) {
+          clearCacheCredentialField(slug, "authorToken");
+        }
+        if (storedCreds.hostToken && !data.isHost) {
+          clearCacheCredentialField(slug, "hostToken");
         }
 
-        if (isStaleRead()) return null;
+        lastSyncedJsonRef.current = rawJson;
         const prevHiddenCount = confirmedViewRef.current?.hiddenCount ?? 0;
         confirmRoomView(data, false);
         setStatus("ready");
@@ -730,97 +1067,114 @@ function CacheRoomContent({ slug }: { slug: string }) {
             setShowAiPanel(true);
           } else if (prevPinnedKey) {
             setLocalAiResult((curr) =>
-              curr?.summary.generatedAt === prevPinnedKey ? null : curr
+              curr?.generatedAt === prevPinnedKey ? null : curr
             );
           }
+        }
+
+        // Establish session identity asynchronously in the background without blocking initial render
+        if (opts?.autoJoin && !data.me && !data.isFrozen) {
+          void ensureJoined(opts?.overridePin);
         }
 
         return data;
       } catch {
         if (isStaleRead()) return null;
-        setErrorMsg(["Network error loading cache.", "网络连接失败，无法加载空间。"]);
+        setErrorMsg(["Network error loading flock.", "网络连接失败，无法加载此快闪群。"]);
         setStatus((curr) => (curr === "ready" ? curr : "error"));
         return null;
       }
     },
-    [slug, buildAuthHeaders, confirmRoomView]
+    [slug, buildAuthHeaders, confirmRoomView, ensureJoined]
   );
 
-  const broadcastRoomSync = useCacheRealtime(
+  useCacheRealtime(
     slug,
     status === "ready" ? view?.storageMode ?? null : null,
     view?.hasPin ?? false,
     syncViewFromServer
   );
 
-  // Initial load + auto-join
+  // Initial load + non-blocking background auto-join
   useEffect(() => {
     setStatus("loading");
-    syncViewFromServer({ autoJoin: true });
+    void syncViewFromServer({ autoJoin: true });
   }, [syncViewFromServer]);
 
-  const overlayOpen = status === "ready" && overlay !== null;
+  // If the flock transitions from frozen -> unfrozen while viewer hasn't joined yet, auto-join in background
   useEffect(() => {
-    if (!overlayOpen) return;
+    if (!view) return;
+    if (wasFrozenRef.current === true && !view.isFrozen && !view.me) {
+      void ensureJoined();
+    }
+    wasFrozenRef.current = view.isFrozen;
+  }, [view, ensureJoined]);
+
+  const overlayOpen = status === "ready" && overlay !== null;
+  const composeOpen = status === "ready" && overlay === "compose";
+  useEffect(() => {
+    if (!composeOpen) return;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    const timer = window.setTimeout(() => {
+      roomRef.current
+        ?.querySelector<HTMLElement>("[data-compose-overlay] textarea")
+        ?.focus({ preventScroll: true });
+    }, 20);
     return () => {
+      window.clearTimeout(timer);
       document.body.style.overflow = previousOverflow;
     };
-  }, [overlayOpen]);
+  }, [composeOpen]);
 
   useEffect(() => {
-    if (overlayOpen) {
-      const target =
-        overlay === "compose"
-          ? roomRef.current?.querySelector<HTMLElement>(
-              "[data-room-overlay]:not([inert]) textarea"
-            )
-          : null;
-      (
-        target ??
-        roomRef.current?.querySelector<HTMLElement>(
-          "[data-room-overlay]:not([inert]) [role=dialog]"
-        )
-      )?.focus({ preventScroll: true });
-    } else {
-      overlayTriggerRef.current?.focus({ preventScroll: true });
+    if (!overlayOpen && overlayTriggerRef.current) {
+      overlayTriggerRef.current.focus({ preventScroll: true });
       overlayTriggerRef.current = null;
     }
-  }, [overlay, overlayOpen]);
+  }, [overlayOpen]);
 
-  const openOverlay = (next: RoomOverlay) => {
-    if (!overlayOpen && document.activeElement instanceof HTMLElement) {
+  const openOverlay = useCallback((next: RoomOverlay) => {
+    if (!overlayTriggerRef.current && document.activeElement instanceof HTMLElement) {
       overlayTriggerRef.current = document.activeElement;
     }
     setOverlay(next);
-  };
+  }, []);
 
-  const queueRoomUpdate = (
-    apply: RoomUpdate,
-    request: (confirmed: PublicCacheView) => Promise<PublicCacheView | null>
-  ) => {
-    roomRevisionRef.current++;
-    pendingRoomUpdatesRef.current.push(apply);
-    publishRoomView();
+  const closeOverlay = useCallback(() => {
+    setOverlay(null);
+  }, []);
 
-    const completion = roomQueueRef.current.then(async () => {
-      const confirmed = confirmedViewRef.current;
-      const result = confirmed && await request(confirmed);
-      pendingRoomUpdatesRef.current.shift();
-      if (result) confirmRoomView(result);
-      else publishRoomView();
+  const queueRoomUpdate = useCallback(
+    (
+      apply: RoomUpdate,
+      request: (confirmed: PublicCacheView) => Promise<PublicCacheView | null>
+    ) => {
+      roomRevisionRef.current++;
+      pendingRoomUpdatesRef.current.push(apply);
+      publishRoomView();
 
-      if (!pendingRoomUpdatesRef.current.length) void syncViewFromServer();
-      return Boolean(result);
-    });
-    roomQueueRef.current = completion.then(() => {});
-    return completion;
-  };
+      const completion = roomQueueRef.current.then(async () => {
+        const confirmed = confirmedViewRef.current;
+        const result = confirmed && (await request(confirmed));
+        pendingRoomUpdatesRef.current.shift();
+        if (result) {
+          confirmRoomView(result);
+        } else {
+          publishRoomView();
+          if (!pendingRoomUpdatesRef.current.length) void syncViewFromServer();
+        }
+        return Boolean(result);
+      });
+      roomQueueRef.current = completion.then(() => {});
+      return completion;
+    },
+    [publishRoomView, confirmRoomView, syncViewFromServer]
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !avatarPickerOpen && !auth.signInModalOpen) {
         setOverlay(null);
       }
       if ((e.metaKey || e.ctrlKey) && e.key === ".") {
@@ -830,211 +1184,224 @@ function CacheRoomContent({ slug }: { slug: string }) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [avatarPickerOpen, auth.signInModalOpen]);
 
-  const writePost = async (
-    action: "create" | "edit" | "rename" | "avatar",
-    body: {
-      content?: string;
-      parentId?: string | null;
-      pollOptions?: string[];
-      postId?: string;
-      displayName?: string;
-      avatarId?: string | null;
-    }
-  ): Promise<PostWriteResponse | null> => {
-    const messages: Record<typeof action, Message> = {
-      create: ["Could not publish post.", "未能发布帖子。"],
-      edit: ["Could not save edits.", "未能保存修改。"],
-      rename: ["Could not update display name.", "未能更新显示名称。"],
-      avatar: ["Could not update avatar.", "未能更换头像。"],
-    };
-    const fallback = messages[action];
-    try {
-      const creating = action === "create";
-      const res = await fetch(`/api/caches/${slug}/${creating ? "posts" : "slot"}`, {
-        method: creating ? "POST" : "PUT",
-        headers: { "Content-Type": "application/json", ...buildAuthHeaders() },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        showToast(apiMessage(data, fallback));
+  const writePost = useCallback(
+    async (
+      action: "create" | "edit" | "rename" | "avatar",
+      body: {
+        content?: string;
+        parentId?: string | null;
+        pollOptions?: string[];
+        postId?: string;
+        displayName?: string;
+        avatarId?: string | null;
+      }
+    ): Promise<PostWriteResponse | null> => {
+      const messages: Record<typeof action, Message> = {
+        create: ["Could not publish post.", "未能发布帖子。"],
+        edit: ["Could not save edits.", "未能保存修改。"],
+        rename: ["Could not update display name.", "未能更新显示名称。"],
+        avatar: ["Could not update avatar.", "未能更换头像。"],
+      };
+      const fallback = messages[action];
+      try {
+        const creating = action === "create";
+        const res = await fetch(`/api/caches/${slug}/${creating ? "posts" : "slot"}`, {
+          method: creating ? "POST" : "PUT",
+          headers: { "Content-Type": "application/json", ...buildAuthHeaders() },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          if (res.status === 403 && data?.code === "INVALID_AUTHOR_TOKEN") {
+            clearCacheCredentialField(slug, "authorToken");
+          }
+          showToast(apiMessage(data, fallback));
+          return null;
+        }
+        const result = data as PostWriteResponse;
+        if (result.authorToken) saveCacheCredentials(slug, { authorToken: result.authorToken });
+        return result;
+      } catch {
+        showToast(fallback);
         return null;
       }
-      const result = data as PostWriteResponse;
-      if (result.authorToken) saveCacheCredentials(slug, { authorToken: result.authorToken });
-      broadcastRoomSync();
-      return result;
-    } catch {
-      showToast(fallback);
-      return null;
-    }
-  };
+    },
+    [slug, buildAuthHeaders, showToast]
+  );
 
-  const handleCreatePost = async (
-    content: string,
-    parentId: string | null,
-    rawPollOptions?: string[]
-  ) => {
-    const current = currentViewRef.current;
-    if (
-      !current ||
-      current.isFrozen ||
-      !content.trim() ||
-      content.replace(/\r\n/g, "\n").length > MAX_POST_LENGTH ||
-      postingRef.current
-    ) {
-      return false;
-    }
-    const parent = current.slots.find((slot) => slot.id === parentId);
-    if (parentId && (!parent?.isPublished || parent.isHidden || parent.isMasked)) return false;
+  const handleCreatePost = useCallback(
+    async (
+      content: string,
+      parentId: string | null,
+      rawPollOptions?: string[]
+    ) => {
+      const current = currentViewRef.current;
+      if (
+        !current ||
+        current.isFrozen ||
+        !content.trim() ||
+        content.replace(/\r\n/g, "\n").length > MAX_POST_LENGTH ||
+        postingRef.current
+      ) {
+        return false;
+      }
+      const parent = current.slots.find((slot) => slot.id === parentId);
+      if (parentId && (!parent?.isPublished || parent.isHidden || parent.isMasked)) return false;
 
-    const cleanPollOptions =
-      !parentId && rawPollOptions ? sanitizePollOptions(rawPollOptions) : [];
-    const hasPoll = cleanPollOptions.length >= MIN_POLL_OPTIONS;
+      const cleanPollOptions =
+        !parentId && rawPollOptions ? sanitizePollOptions(rawPollOptions) : [];
+      const hasPoll = cleanPollOptions.length >= MIN_POLL_OPTIONS;
 
-    postingRef.current = true;
-    setPosting(true);
-    const tempId = `${LOCAL_POST_PREFIX}${++nextLocalPostId.current}`;
-    const baseMs = Date.now();
-    const createdAt = new Date(baseMs).toISOString();
-    const fallbackName = preferredName || (isZh ? "你" : "You");
-    const optimisticSlot: PublicSlotView = {
-      id: tempId,
-      authorId: current.me?.slotId ?? tempId,
-      content,
-      originalContent: content,
-      parentId,
-      editedAt: null,
-      isPublished: true,
-      contentLength: content.length,
-      displayName: current.me?.displayName ?? fallbackName,
-      colorId: current.me?.colorId ?? "slate",
-      avatarId: current.me?.avatarId ?? (preferredAvatar || null),
-      isMasked: false,
-      isMine: true,
-      isHost: current.me?.isHost ?? current.isHost,
-      isAgent: current.me?.isAgent ?? false,
-      isHidden: false,
-      voteCount: 0,
-      votedByMe: false,
-      createdAt,
-      updatedAt: createdAt,
-    };
+      postingRef.current = true;
+      setPosting(true);
+      const tempId = `${LOCAL_POST_PREFIX}${++nextLocalPostId.current}`;
+      const baseMs = Date.now();
+      const createdAt = new Date(baseMs).toISOString();
+      const fallbackName = preferredName || (isZh ? "你" : "You");
+      const optimisticSlot: PublicSlotView = {
+        id: tempId,
+        authorId: current.me?.slotId ?? tempId,
+        content,
+        originalContent: content,
+        parentId,
+        editedAt: null,
+        isPublished: true,
+        contentLength: content.length,
+        displayName: current.me?.displayName ?? fallbackName,
+        colorId: current.me?.colorId ?? "slate",
+        avatarId: current.me?.avatarId ?? (preferredAvatar || null),
+        isMasked: false,
+        isMine: true,
+        isHost: current.me?.isHost ?? current.isHost,
+        isAgent: current.me?.isAgent ?? false,
+        isHidden: false,
+        voteCount: 0,
+        votedByMe: false,
+        createdAt,
+        updatedAt: createdAt,
+      };
 
-    const optimisticPollSlots: PublicSlotView[] = hasPoll
-      ? cleanPollOptions.map((label, idx) => {
-          const optContent = encodePollOption(label);
-          const optIso = new Date(baseMs + idx + 1).toISOString();
+      const optimisticPollSlots: PublicSlotView[] = hasPoll
+        ? cleanPollOptions.map((label, idx) => {
+            const optContent = encodePollOption(label);
+            const optIso = new Date(baseMs + idx + 1).toISOString();
+            return {
+              ...optimisticSlot,
+              id: `${tempId}:opt:${idx}`,
+              content: optContent,
+              originalContent: optContent,
+              contentLength: optContent.length,
+              parentId: tempId,
+              createdAt: optIso,
+              updatedAt: optIso,
+            };
+          })
+        : [];
+
+      const posted = await queueRoomUpdate(
+        (base) => {
+          const decorate = (slot: PublicSlotView): PublicSlotView =>
+            base.me
+              ? {
+                  ...slot,
+                  authorId: base.me.slotId,
+                  displayName: base.me.displayName,
+                  colorId: base.me.colorId,
+                  avatarId: base.me.avatarId ?? null,
+                }
+              : slot;
           return {
-            ...optimisticSlot,
-            id: `${tempId}:opt:${idx}`,
-            content: optContent,
-            originalContent: optContent,
-            contentLength: optContent.length,
-            parentId: tempId,
-            createdAt: optIso,
-            updatedAt: optIso,
+            ...base,
+            slots: [
+              ...base.slots,
+              decorate(optimisticSlot),
+              ...optimisticPollSlots.map(decorate),
+            ],
           };
-        })
-      : [];
-
-    const posted = await queueRoomUpdate(
-      (base) => {
-        const decorate = (slot: PublicSlotView): PublicSlotView =>
-          base.me
-            ? {
-                ...slot,
-                authorId: base.me.slotId,
-                displayName: base.me.displayName,
-                colorId: base.me.colorId,
-                avatarId: base.me.avatarId ?? null,
-              }
-            : slot;
-        return {
-          ...base,
-          slots: [
-            ...base.slots,
-            decorate(optimisticSlot),
-            ...optimisticPollSlots.map(decorate),
-          ],
-        };
-      },
-      async (confirmed) => {
-        const result = await writePost("create", {
-          content,
-          parentId,
-          pollOptions: hasPoll ? cleanPollOptions : undefined,
-          displayName: confirmed.me ? undefined : preferredName || undefined,
-          avatarId: confirmed.me ? undefined : preferredAvatar || undefined,
-        });
-        if (!result) return null;
-        if (result.postId) {
-          seenPostIdsRef.current?.add(result.postId);
-          postKeysRef.current.set(result.postId, tempId);
+        },
+        async (confirmed) => {
+          const result = await writePost("create", {
+            content,
+            parentId,
+            pollOptions: hasPoll ? cleanPollOptions : undefined,
+            displayName: confirmed.me ? undefined : preferredName || undefined,
+            avatarId: confirmed.me ? undefined : preferredAvatar || undefined,
+          });
+          if (!result) return null;
+          if (result.postId) {
+            seenPostIdsRef.current?.add(result.postId);
+            postKeysRef.current.set(result.postId, tempId);
+          }
+          return result.view;
         }
-        return result.view;
-      }
-    );
-    postingRef.current = false;
-    setPosting(false);
-    return posted;
+      );
+      postingRef.current = false;
+      setPosting(false);
+      return posted;
+    },
+    [preferredName, preferredAvatar, isZh, queueRoomUpdate, writePost]
+  );
+
+  const submitRootPost = useCallback(
+    (content: string, pollOptions?: string[]) =>
+      handleCreatePost(content, null, pollOptions),
+    [handleCreatePost]
+  );
+
+  const submitModalPost = useCallback(
+    async (content: string, pollOptions?: string[]) => {
+      const ok = await handleCreatePost(content, null, pollOptions);
+      if (ok) setOverlay(null);
+      return ok;
+    },
+    [handleCreatePost]
+  );
+
+  const submitReply = async (reply: ReplyDraft): Promise<boolean> => {
+    if (postingRef.current) return false;
+    setReplyingTo(null);
+    const ok = await handleCreatePost(reply.content, reply.postId);
+    if (ok) return true;
+    setReplyingTo((current) => current ?? reply);
+    return false;
   };
 
-  const submitPost = async (reply?: ReplyDraft) => {
-    if (postingRef.current) return;
-    const content = reply?.content ?? composerContent;
-    const activePollOptions = !reply && pollOpen ? pollChoices : undefined;
-    if (reply) {
-      setReplyingTo(null);
-    } else {
-      setComposerContent("");
-      if (pollOpen) {
-        setPollOpen(false);
-        setPollChoices(["", ""]);
+  const handleSaveRedline = useCallback(
+    (postId: string, content: string) => {
+      const current = currentViewRef.current;
+      const post = current?.slots.find((slot) => slot.id === postId);
+      if (
+        current?.isFrozen ||
+        !post?.isMine ||
+        !post.isPublished ||
+        content.replace(/\r\n/g, "\n").length > MAX_POST_LENGTH
+      ) {
+        return Promise.resolve(false);
       }
-    }
-
-    if (await handleCreatePost(content, reply?.postId ?? null, activePollOptions)) return;
-    if (reply) {
-      setReplyingTo((current) => current ?? reply);
-    } else {
-      setComposerContent((current) => current || content);
-      if (activePollOptions) {
-        setPollOpen(true);
-        setPollChoices(activePollOptions);
-      }
-    }
-  };
-
-  const handleSaveRedline = (postId: string, content: string) => {
-    const current = currentViewRef.current;
-    const post = current?.slots.find((slot) => slot.id === postId);
-    if (
-      current?.isFrozen ||
-      !post?.isMine ||
-      !post.isPublished ||
-      content.replace(/\r\n/g, "\n").length > MAX_POST_LENGTH
-    ) {
-      return Promise.resolve(false);
-    }
-    const editedAt = new Date().toISOString();
-    return queueRoomUpdate(
-      (base) => ({
-        ...base,
-        slots: base.slots.map((slot) => slot.id === postId ? {
-          ...slot,
-          originalContent: slot.originalContent ?? slot.content,
-          content,
-          contentLength: content.length,
-          editedAt,
-          updatedAt: editedAt,
-        } : slot),
-      }),
-      async () => (await writePost("edit", { postId, content }))?.view ?? null
-    );
-  };
+      const editedAt = new Date().toISOString();
+      return queueRoomUpdate(
+        (base) => ({
+          ...base,
+          slots: base.slots.map((slot) =>
+            slot.id === postId
+              ? {
+                  ...slot,
+                  originalContent: slot.originalContent ?? slot.content,
+                  content,
+                  contentLength: content.length,
+                  editedAt,
+                  updatedAt: editedAt,
+                }
+              : slot
+          ),
+        }),
+        async () => (await writePost("edit", { postId, content }))?.view ?? null
+      );
+    },
+    [queueRoomUpdate, writePost]
+  );
 
   const handleNameSave = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -1060,6 +1427,12 @@ function CacheRoomContent({ slug }: { slug: string }) {
         const savedName = result.view.me?.displayName ?? displayName;
         savePreferredName(savedName);
         setPreferredName(savedName);
+        if (auth.user) {
+          void auth.updateProfile({ displayName: savedName });
+          showToast(["Updated profile & flock name.", "已同步更新账号与群内昵称。"]);
+        } else {
+          showToast(["Display name updated.", "群内昵称已更新。"]);
+        }
         return result.view;
       }
     );
@@ -1094,179 +1467,201 @@ function CacheRoomContent({ slug }: { slug: string }) {
         if (savedAvatar) {
           savePreferredAvatar(savedAvatar);
           setPreferredAvatar(savedAvatar);
+          if (auth.user) {
+            void auth.updateProfile({ avatarId: savedAvatar });
+          }
         }
         return result.view;
       }
     );
   };
 
-  const handleToggleVote = (targetSlotId: string) => {
-    const current = currentViewRef.current;
-    const target = current?.slots.find((slot) => slot.id === targetSlotId);
-    if (!current || !target || target.isMasked || target.isHidden || current.isFrozen || !current.votingEnabled) return;
-    if (!current.mySlotId) {
-      showToast(["Join the cache before voting.", "请先加入空间再投票。"]);
-      return;
-    }
+  const handleToggleVote = useCallback(
+    (targetSlotId: string) => {
+      const current = currentViewRef.current;
+      const target = current?.slots.find((slot) => slot.id === targetSlotId);
+      if (!current || !target || target.isHidden || current.isFrozen) return;
+      const isPollOption = Boolean(target.parentId && isPollOptionContent(target.content));
+      if (isPollOption && !current.votingEnabled) {
+        showToast(["Polls are paused by the host.", ZH_API_ERRORS.VOTING_DISABLED]);
+        return;
+      }
 
-    const votedByMe = !target.votedByMe;
-    const isPollOption = Boolean(target.parentId && isPollOptionContent(target.content));
-    const existingPollSiblingId =
-      votedByMe && isPollOption
-        ? current.slots.find(
-            (slot) =>
-              slot.id !== target.id &&
-              slot.parentId === target.parentId &&
-              !slot.isHidden &&
-              isPollOptionContent(slot.content) &&
-              slot.votedByMe
-          )?.id ?? null
-        : null;
+      const votedByMe = !target.votedByMe;
 
-    if (
-      votedByMe &&
-      !existingPollSiblingId &&
-      current.maxVotesPerAuthor > 0 &&
-      current.myVotesUsed >= current.maxVotesPerAuthor
-    ) {
-      showToast(["Vote limit reached. Remove another vote first.", ZH_API_ERRORS.VOTE_LIMIT_REACHED]);
-      return;
-    }
-
-    void queueRoomUpdate(
-      (base) => {
-        const slot = base.slots.find((item) => item.id === targetSlotId);
-        if (!slot || slot.votedByMe === votedByMe) return base;
-        const delta = votedByMe ? 1 : -1;
-        const siblingToClear =
-          votedByMe && slot.parentId && isPollOptionContent(slot.content)
-            ? base.slots.find(
-                (item) =>
-                  item.id !== targetSlotId &&
-                  item.parentId === slot.parentId &&
-                  !item.isHidden &&
-                  isPollOptionContent(item.content) &&
-                  item.votedByMe
-              )?.id ?? null
-            : null;
-        const netVotesDelta = siblingToClear ? 0 : delta;
-        return {
-          ...base,
-          myVotesUsed: base.myVotesUsed + netVotesDelta,
-          slots: base.slots.map((item) => {
-            if (item.id === targetSlotId) {
-              return { ...item, votedByMe, voteCount: Math.max(0, item.voteCount + delta) };
+      void queueRoomUpdate(
+        (base) => {
+          const slot = base.slots.find((item) => item.id === targetSlotId);
+          if (!slot || slot.votedByMe === votedByMe) return base;
+          const delta = votedByMe ? 1 : -1;
+          const siblingToClear =
+            votedByMe && slot.parentId && isPollOptionContent(slot.content)
+              ? base.slots.find(
+                  (item) =>
+                    item.id !== targetSlotId &&
+                    item.parentId === slot.parentId &&
+                    !item.isHidden &&
+                    isPollOptionContent(item.content) &&
+                    item.votedByMe
+                )?.id ?? null
+              : null;
+          const netVotesDelta = siblingToClear ? 0 : delta;
+          return {
+            ...base,
+            myVotesUsed: Math.max(0, base.myVotesUsed + netVotesDelta),
+            slots: base.slots.map((item) => {
+              if (item.id === targetSlotId) {
+                return { ...item, votedByMe, voteCount: Math.max(0, item.voteCount + delta) };
+              }
+              if (siblingToClear && item.id === siblingToClear) {
+                return { ...item, votedByMe: false, voteCount: Math.max(0, item.voteCount - 1) };
+              }
+              return item;
+            }),
+          };
+        },
+        async (confirmed) => {
+          if (confirmed.slots.find((slot) => slot.id === targetSlotId)?.votedByMe === votedByMe) {
+            return confirmed;
+          }
+          if (!confirmed.mySlotId) {
+            const joined = await ensureJoined();
+            if (!joined) {
+              showToast(["Join the flock first.", "请先加入快闪群。"]);
+              return null;
             }
-            if (siblingToClear && item.id === siblingToClear) {
-              return { ...item, votedByMe: false, voteCount: Math.max(0, item.voteCount - 1) };
+          }
+          try {
+            const res = await fetch(`/api/caches/${slug}/vote`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                ...buildAuthHeaders(),
+              },
+              body: JSON.stringify({ targetSlotId }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              if (res.status === 403 && data?.code === "INVALID_AUTHOR_TOKEN") {
+                clearCacheCredentialField(slug, "authorToken");
+              }
+              showToast(apiMessage(data, ["Could not update vote.", "未能更新投票。"]));
+              return null;
             }
-            return item;
-          }),
-        };
-      },
-      async (confirmed) => {
-        if (confirmed.slots.find((slot) => slot.id === targetSlotId)?.votedByMe === votedByMe) {
-          return confirmed;
-        }
-        try {
-          const res = await fetch(`/api/caches/${slug}/vote`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              ...buildAuthHeaders(),
-            },
-            body: JSON.stringify({ targetSlotId }),
-          });
-          const data = await res.json();
-          if (!res.ok) {
-            showToast(apiMessage(data, ["Could not update vote.", "未能更新投票。"]));
+            return data.view as PublicCacheView;
+          } catch {
+            showToast(["Network error while voting.", "网络连接失败，未能更新投票。"]);
             return null;
           }
-          broadcastRoomSync();
-          return data.view as PublicCacheView;
-        } catch {
-          showToast(["Network error while voting.", "网络连接失败，未能更新投票。"]);
-          return null;
         }
-      }
-    );
-  };
+      );
+    },
+    [slug, buildAuthHeaders, ensureJoined, queueRoomUpdate, showToast]
+  );
 
-  const handleHostPatch = (patch: HostPatchInput) => {
-    if (!currentViewRef.current?.isHost) return Promise.resolve(false);
-    const sequence = ++hostSeqRef.current;
-    return queueRoomUpdate(
-      (base) => applyHostPatch(base, patch),
-      async () => {
-        try {
-          const res = await fetch(`/api/caches/${slug}/host`, {
-            method: "PATCH",
-            headers: {
-              "Content-Type": "application/json",
-              ...buildAuthHeaders(),
-            },
-            body: JSON.stringify(patch),
-          });
-          const data = await res.json();
-          if (!res.ok) {
-            showToast(apiMessage(data, ["Host update failed.", "未能更新主持人设置。"]));
+  const handleHostPatch = useCallback(
+    (patch: HostPatchInput) => {
+      if (!currentViewRef.current?.isHost) return Promise.resolve(false);
+      const sequence = ++hostSeqRef.current;
+      return queueRoomUpdate(
+        (base) => applyHostPatch(base, patch),
+        async () => {
+          try {
+            const res = await fetch(`/api/caches/${slug}/host`, {
+              method: "PATCH",
+              headers: {
+                "Content-Type": "application/json",
+                ...buildAuthHeaders(),
+              },
+              body: JSON.stringify(patch),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              showToast(apiMessage(data, ["Host update failed.", "未能更新主持人设置。"]));
+              return null;
+            }
+            if (patch.pin !== undefined) {
+              if (patch.pin) {
+                saveCacheCredentials(slug, { pin: patch.pin });
+                showToast(["PIN updated.", "访问口令已更新。"]);
+              } else {
+                clearCachePin(slug);
+                showToast(["PIN removed.", "访问口令已移除。"]);
+              }
+            } else if (patch.extendHours !== undefined || patch.ttlHours !== undefined) {
+              showToast(["Lifespan extended.", "快闪群有效期已延长。"]);
+            } else if (sequence === hostSeqRef.current) {
+              if (patch.isFrozen !== undefined) {
+                showToast(
+                  patch.isFrozen
+                    ? ["Flock frozen (read-only).", "快闪群已冻结（只读）。"]
+                    : ["Flock reopened.", "快闪群已解除冻结。"]
+                );
+              } else if (patch.votingEnabled !== undefined) {
+                showToast(
+                  patch.votingEnabled
+                    ? ["Polls enabled.", "已开启投票。"]
+                    : ["Polls paused (likes still work).", "已暂停投票（点赞不受影响）。"]
+                );
+              } else if (patch.prompt !== undefined) {
+                showToast(["Topic updated.", "话题已更新。"]);
+              } else if (patch.pinnedAiSummary !== undefined) {
+                showToast(
+                  patch.pinnedAiSummary
+                    ? ["AI recap pinned for everyone.", "AI 摘要已置顶，所有人可见。"]
+                    : ["AI recap unpinned.", "已取消置顶 AI 摘要。"]
+                );
+              }
+            }
+
+            const confirmed = data.view as PublicCacheView;
+            if (patch.pinnedAiSummary !== undefined || patch.hideSlotId) {
+              lastPinnedKeyRef.current = confirmed.pinnedAiSummary?.generatedAt ?? null;
+              setLocalAiResult(null);
+            }
+            return confirmed;
+          } catch {
+            showToast(["Network error updating settings.", "网络连接失败，未能更新设置。"]);
             return null;
           }
-          if (patch.pin !== undefined) {
-            if (patch.pin) {
-              saveCacheCredentials(slug, { pin: patch.pin });
-              showToast(["PIN updated.", "PIN 已更新。"]);
-            } else {
-              clearCachePin(slug);
-              showToast(["PIN removed.", "PIN 已移除。"]);
-            }
-          } else if (patch.ttlHours !== undefined) {
-            showToast(["Expiration extended.", "空间有效期已延长。"]);
-          } else if (sequence === hostSeqRef.current) {
-            if (patch.isBlind === false) {
-              showToast(["All posts revealed.", "所有帖子已揭晓。"]);
-            } else if (patch.isBlind === true) {
-              showToast(["Blind Mode enabled.", "盲写模式已开启。"]);
-            } else if (patch.isFrozen !== undefined) {
-              showToast(patch.isFrozen
-                ? ["Room frozen (read-only).", "社区已冻结，仅可查看。"]
-                : ["Room unfrozen.", "社区已解除冻结。"]);
-            } else if (patch.prompt !== undefined) {
-              showToast(["Topic updated.", "主题已更新。"]);
-            } else if (patch.pinnedAiSummary !== undefined) {
-              showToast(patch.pinnedAiSummary
-                ? ["AI recap pinned for everyone.", "AI 摘要已置顶，所有人可见。"]
-                : ["AI recap unpinned.", "已取消置顶 AI 摘要。"]);
-            }
-          }
-
-          const confirmed = data.view as PublicCacheView;
-          if (patch.pinnedAiSummary !== undefined || patch.isBlind || patch.hideSlotId) {
-            lastPinnedKeyRef.current = confirmed.pinnedAiSummary?.generatedAt ?? null;
-            setLocalAiResult(null);
-          }
-          broadcastRoomSync();
-          return confirmed;
-        } catch {
-          showToast(["Network error updating settings.", "网络连接失败，未能更新设置。"]);
-          return null;
         }
+      );
+    },
+    [slug, buildAuthHeaders, queueRoomUpdate, showToast]
+  );
+
+  const handleDeleteFlock = async (): Promise<boolean> => {
+    if (!currentViewRef.current?.isHost) return false;
+    try {
+      const res = await fetch(`/api/caches/${slug}/host`, {
+        method: "DELETE",
+        headers: buildAuthHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(apiMessage(data, ["Could not delete flock.", "未能删除此快闪群。"]));
+        return false;
       }
-    );
+      clearCacheCredentials(slug);
+      setOverlay(null);
+      showToast(["Flock deleted.", "快闪群已删除。"]);
+      router.push("/");
+      return true;
+    } catch {
+      showToast(["Network error deleting flock.", "网络连接失败，未能删除此快闪群。"]);
+      return false;
+    }
   };
 
   const handleRunAi = async (
     mode: AiOrganizeMode,
     customPrompt: string,
-    pinResult: boolean,
-    reveal = false
+    pinResult: boolean
   ) => {
     setAiLoading(true);
     setAiError(null);
     try {
-      if (reveal && !(await handleHostPatch({ isBlind: false }))) return;
       await roomQueueRef.current;
-      if (reveal && currentViewRef.current?.isBlind) return;
 
       const hostSequence = hostSeqRef.current;
       const res = await fetch(`/api/caches/${slug}/ai`, {
@@ -1279,7 +1674,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
       });
       const data = await res.json();
       if (!res.ok) {
-        setAiError(apiMessage(data, ["AI Organize failed.", "AI 整理失败。"]));
+        setAiError(apiMessage(data, ["AI Recap failed.", "AI 摘要生成失败。"]));
         return;
       }
       if (data.pinned && data.view?.pinnedAiSummary) {
@@ -1290,13 +1685,12 @@ function CacheRoomContent({ slug }: { slug: string }) {
           setLocalAiResult(null);
           confirmRoomView({ ...confirmed, pinnedAiSummary });
         }
-        broadcastRoomSync();
         showToast(["AI recap pinned for everyone.", "AI 摘要已置顶，所有人可见。"]);
       } else {
-        setLocalAiResult({ summary: data.summary, isBlind: Boolean(data.view?.isBlind) });
+        setLocalAiResult(data.summary as PinnedAiSummary);
       }
     } catch {
-      setAiError(["Network error running AI Organize.", "网络连接失败，未能完成 AI 整理。"]);
+      setAiError(["Network error running AI Recap.", "网络连接失败，未能生成 AI 摘要。"]);
     } finally {
       setAiLoading(false);
     }
@@ -1313,12 +1707,11 @@ function CacheRoomContent({ slug }: { slug: string }) {
         body: JSON.stringify({
           displayName: preferredName || undefined,
           avatarId: preferredAvatar || undefined,
-          maxVotesPerAuthor: 0,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast(apiMessage(data, ["Could not create a new pop-up.", "未能创建新快闪社区。"]));
+        showToast(apiMessage(data, ["Could not create a new flock.", "未能创建新的快闪群。"]));
         setClaimingEmpty(false);
         return;
       }
@@ -1328,7 +1721,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
       });
       router.push(`/${data.slug}`);
     } catch {
-      showToast(["Network error creating pop-up.", "网络连接失败，未能创建快闪社区。"]);
+      showToast(["Network error creating flock.", "网络连接失败，未能创建新的快闪群。"]);
       setClaimingEmpty(false);
     }
   };
@@ -1376,16 +1769,11 @@ function CacheRoomContent({ slug }: { slug: string }) {
     [view]
   );
   const postsById = useMemo(() => new Map(publishedPosts.map((slot) => [slot.id, slot])), [publishedPosts]);
-  const { threads, rootById } = useMemo(() => groupThreads(publishedPosts, postsById), [publishedPosts, postsById]);
-  const replyCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const post of publishedPosts) {
-      if (post.parentId && !post.isHidden && !isPollOptionContent(post.content)) {
-        counts.set(post.parentId, (counts.get(post.parentId) ?? 0) + 1);
-      }
-    }
-    return counts;
-  }, [publishedPosts]);
+  const { threads } = useMemo(() => groupThreads(publishedPosts, postsById), [publishedPosts, postsById]);
+  const replyCounts = useMemo(
+    () => countDescendantReplies(publishedPosts, isPollOptionContent),
+    [publishedPosts]
+  );
 
   const participants = useMemo(() => {
     if (!view) return [];
@@ -1462,12 +1850,11 @@ function CacheRoomContent({ slug }: { slug: string }) {
     [participants, selectedAuthorId]
   );
 
-  const activeSort = sortMode === "votes" && !view?.votingEnabled ? "recent" : sortMode;
+  const activeSort = sortMode;
   const visibleThreads = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
+    const query = deferredSearchQuery.trim().toLowerCase();
     const matches = (slot: PublicSlotView) => {
       if (slot.displayName.toLowerCase().includes(query)) return true;
-      if (slot.isMasked) return false;
       const body = isPollOptionContent(slot.content)
         ? decodePollOption(slot.content)
         : slot.content;
@@ -1491,13 +1878,48 @@ function CacheRoomContent({ slug }: { slug: string }) {
       if (activeSort === "votes" && a.topVotes !== b.topVotes) return b.topVotes - a.topVotes;
       return b.latestActivity - a.latestActivity;
     });
-  }, [activeAuthorFilter, activeSort, searchQuery, threads]);
+  }, [activeAuthorFilter, activeSort, deferredSearchQuery, threads]);
+
+  const openAvatarPicker = useCallback(() => {
+    if (currentViewRef.current?.isFrozen) return;
+    setAvatarPickerOpen(true);
+  }, []);
+
+  const handleReplySlot = useCallback(
+    (slotId: string, rootId: string, displayName: string) => {
+      setReplyingTo((current) =>
+        current?.postId === slotId
+          ? null
+          : {
+              postId: slotId,
+              rootId,
+              displayName,
+              content: "",
+            }
+      );
+    },
+    []
+  );
+
+  const handleToggleHideSlot = useCallback(
+    (targetId: string, hide: boolean) => {
+      void handleHostPatch(hide ? { hideSlotId: targetId } : { unhideSlotId: targetId });
+    },
+    [handleHostPatch]
+  );
+
+  const handleShowToastString = useCallback(
+    (message: string) => {
+      showToast([message, message]);
+    },
+    [showToast]
+  );
 
   const floatingToast = toast && (
     <div
       key={toast.id}
       role="status"
-      className="animate-toast-enter pointer-events-none fixed bottom-20 left-1/2 z-50 w-max max-w-[calc(100%_-_2rem)] transform-[translateX(-50%)] rounded-full bg-[var(--accent-ink)] px-4 py-2 text-xs font-medium text-[var(--accent-contrast)] shadow-lg lg:bottom-6"
+      className="animate-toast-enter pointer-events-none fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] left-1/2 z-50 w-max max-w-[calc(100%_-_2rem)] transform-[translateX(-50%)] rounded-full bg-[var(--accent-ink)] px-4 py-2 text-xs font-medium text-[var(--accent-contrast)] shadow-lg lg:bottom-6"
     >
       {toast.message[isZh ? 1 : 0]}
     </div>
@@ -1506,11 +1928,12 @@ function CacheRoomContent({ slug }: { slug: string }) {
   // --- Non-ready states ---
   if (status === "loading") {
     return (
-      <div className="flex min-h-dvh flex-col items-center justify-center gap-3 px-5">
-        <BrandMark size={32} />
-        <p className="font-mono-code text-sm text-[var(--ink-muted)]">
-          {isZh ? `正在打开 /${slug}…` : `Opening /${slug}…`}
-        </p>
+      <div className="flex min-h-dvh flex-col items-center justify-center px-5">
+        <FlockLoader
+          size={68}
+          label={`Opening /${slug}…`}
+          labelZh={`正在打开 /${slug}…`}
+        />
       </div>
     );
   }
@@ -1519,7 +1942,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
     return (
       <PinGate
         slug={slug}
-        error={pinError ? (isZh ? "PIN 不正确，请重试。" : "Incorrect PIN. Try again.") : null}
+        error={pinError ? (isZh ? "访问口令不正确，请重试。" : "Incorrect PIN. Try again.") : null}
         loading={pinLoading}
         onSubmit={handlePinSubmit}
       />
@@ -1537,13 +1960,13 @@ function CacheRoomContent({ slug }: { slug: string }) {
             /{slug}
           </p>
           <h1 className="mt-3 text-lg font-semibold tracking-tight">
-            {isZh ? "此坐标暂无快闪社区" : "This pop-up doesn't exist yet"}
+            {isZh ? "找不到此快闪群" : "Flock not found"}
           </h1>
           <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-muted)]">
             {isZh ? (
-              <>坐标 <span className="font-mono-code">/{slug}</span> 的快闪社区已过期或尚未创建。</>
+              <>未找到 <span className="font-mono-code">/{slug}</span> 对应的快闪群（可能尚未创建，或已被主持人删除）。</>
             ) : (
-              <>No active pop-up exists at <span className="font-mono-code">/{slug}</span> (it may have expired or hasn&apos;t been started yet).</>
+              <>No flock exists at <span className="font-mono-code">/{slug}</span> (it may have been deleted by its host or hasn&apos;t been started yet).</>
             )}
           </p>
           <div className="mt-5 flex flex-col gap-2">
@@ -1556,7 +1979,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
               <Plus className="h-4 w-4" />
               {claimingEmpty
                 ? (isZh ? "创建中…" : "Creating…")
-                : (isZh ? "开个新的快闪社区" : "Start a new pop-up")}
+                : (isZh ? "创建新的快闪群" : "Start a new flock")}
             </button>
             <button
               type="button"
@@ -1576,7 +1999,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
   if (status === "error" || !view) {
     return (
       <div className="flex min-h-dvh flex-col items-center justify-center px-5 text-center">
-        <p className="text-sm font-medium text-red-600">{errorMsg?.[isZh ? 1 : 0] ?? (isZh ? "加载社区失败。" : "Error loading room.")}</p>
+        <p className="text-sm font-medium text-red-600 dark:text-red-400">{errorMsg?.[isZh ? 1 : 0] ?? (isZh ? "加载快闪群失败。" : "Error loading flock.")}</p>
         <Link
           href="/"
           className="mt-4 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-4 py-2 text-xs font-medium"
@@ -1587,106 +2010,144 @@ function CacheRoomContent({ slug }: { slug: string }) {
     );
   }
 
-  const activeAiSummary =
-    (localAiResult && (!view.isBlind || localAiResult.isBlind) ? localAiResult.summary : null)
-    ?? view.pinnedAiSummary;
+  const activeAiSummary = localAiResult ?? view.pinnedAiSummary;
   const isAiSummaryPinned = Boolean(
     view.pinnedAiSummary &&
       activeAiSummary &&
       view.pinnedAiSummary.generatedAt === activeAiSummary.generatedAt
   );
-  const votesRemaining = view.maxVotesPerAuthor === 0
-    ? null
-    : Math.max(0, view.maxVotesPerAuthor - view.myVotesUsed);
   const myName = view.me?.displayName ?? (preferredName || (isZh ? "你" : "You"));
   const myColor = getAuthorColor(view.me?.colorId ?? "slate").hex;
   const myAvatarId = view.me?.avatarId ?? (preferredAvatar || undefined);
   const resolvedMyAvatarId =
     myAvatarId ?? getAvatarForAuthor(view.me?.slotId ?? slug, view.me?.isAgent ?? false).id;
   const canChangeAvatar = !view.isFrozen;
-  const openAvatarPicker = () => {
-    if (!canChangeAvatar) return;
-    setAvatarPickerOpen(true);
-  };
   const replyTarget = replyingTo ? postsById.get(replyingTo.postId) : undefined;
-  const activeReply = !view.isFrozen && replyTarget && !replyTarget.isHidden && !replyTarget.isMasked
+  const activeReply = !view.isFrozen && replyTarget && !replyTarget.isHidden
     ? replyingTo
     : null;
-  const activeReplyRootId = activeReply ? rootById.get(activeReply.postId) ?? activeReply.rootId : null;
   const postCount = publishedPosts.filter((slot) => !isPollOptionContent(slot.content)).length;
   const participantCount = Math.max(view.participantCount, participants.length);
   const selectedParticipant = activeAuthorFilter
     ? participants.find((p) => p.authorId === activeAuthorFilter) ?? null
     : null;
-  const latestRoomActivityMs = participants[0]?.lastActiveMs ?? 0;
+  const ACTIVE_WINDOW_MS = 5 * 60_000;
+  const isParticipantActive = (participant: (typeof participants)[number]) =>
+    !view.isFrozen &&
+    (participant.justActive ||
+      (participant.lastActiveMs > 0 && clockMs - participant.lastActiveMs < ACTIVE_WINDOW_MS));
+  const activeParticipantCount = participants.filter(isParticipantActive).length;
   const roomAccent = getSlugAccentColor(view.slug);
-  const createdMs = Date.parse(view.createdAt);
-  const expiresMs = Date.parse(view.expiresAt);
-  const totalLifeMs = Math.max(1, expiresMs - createdMs);
-  const remainingLifeMs = Math.max(0, expiresMs - clockMs);
-  const expiryFusePercent = Math.min(100, Math.max(2, (remainingLifeMs / totalLifeMs) * 100));
-  const expiryUrgent = remainingLifeMs > 0 && remainingLifeMs < 60 * 60 * 1000;
+  const authProvider = auth.user?.provider;
+  const accountStatusLabel = auth.user
+    ? authProvider === "google"
+      ? "Google"
+      : authProvider === "github"
+        ? "GitHub"
+        : (isZh ? "已登录" : "Signed in")
+    : (isZh ? "访客" : "Guest");
 
   const sortTabs = [
-    { id: "recent" as const, label: isZh ? "最新" : "Latest", icon: Home },
-    ...(view.votingEnabled
-      ? [{ id: "votes" as const, label: isZh ? "热门" : "Top", icon: Flame }]
-      : []),
-    { id: "mine" as const, label: isZh ? "我的" : "Mine", icon: User },
+    { id: "recent" as const, label: isZh ? "最新" : "Latest" },
+    { id: "votes" as const, label: isZh ? "热门" : "Top" },
+    { id: "mine" as const, label: isZh ? "我的" : "Mine" },
   ];
 
-  const handleTogglePollBuilder = () => {
-    setPollOpen((open) => {
-      if (open) {
-        setPollChoices(["", ""]);
-        return false;
-      }
-      return true;
-    });
+  const focusDesktopComposer = () => {
+    setShowAiPanel(false);
+    scrollToTopSmooth();
+    window.setTimeout(() => composerRef.current?.focus(), 80);
   };
 
   const renderPost = (
     slot: PublicSlotView,
     rootId: string,
-    opts?: { pollOptions?: PublicSlotView[]; hasThreadBelow?: boolean }
+    opts?: {
+      pollOptions?: PublicSlotView[];
+      hasThreadBelow?: boolean;
+      replyDepth?: 0 | 1 | 2;
+      showReplyTo?: boolean;
+    }
   ) => {
     const key = postKeysRef.current.get(slot.id) ?? slot.id;
     const isPending = slot.id.startsWith(LOCAL_POST_PREFIX);
-    const canReply = !isPending && !slot.isHidden && !slot.isMasked;
+    const canReply = !isPending && !slot.isHidden;
     const parent = slot.parentId ? postsById.get(slot.parentId) : undefined;
-    const isDirectReplyToRoot = slot.parentId === rootId;
+    const depth: 0 | 1 | 2 = opts?.replyDepth ?? (slot.id === rootId ? 0 : 1);
     return (
       <AuthorCard
         key={key}
         slot={slot}
+        rootId={rootId}
         pollOptions={opts?.pollOptions}
         mentions={roomMentions}
         isFrozen={view.isFrozen || isPending}
         isHostViewer={view.isHost}
         votingEnabled={view.votingEnabled}
-        votesRemaining={votesRemaining}
-        isReply={slot.id !== rootId}
+        isReply={depth > 0}
+        replyDepth={depth}
         hasThreadBelow={opts?.hasThreadBelow}
-        replyToName={isDirectReplyToRoot ? undefined : parent?.displayName}
+        replyToName={opts?.showReplyTo ? parent?.displayName : undefined}
         replyCount={replyCounts.get(slot.id)}
         isNew={poppingIds.has(key)}
         isReplying={activeReply?.postId === slot.id}
         onAvatarClick={slot.isMine && canChangeAvatar ? openAvatarPicker : undefined}
-        onReplyClick={canReply ? () => {
-          setReplyingTo((current) => current?.postId === slot.id ? null : {
-            postId: slot.id,
-            rootId,
-            displayName: slot.displayName,
-            content: "",
-          });
-        } : undefined}
+        onReplySlot={canReply ? handleReplySlot : undefined}
         onSaveRedline={isPending ? undefined : handleSaveRedline}
         onToggleVote={handleToggleVote}
-        onToggleHide={view.isHost && !isPending ? (targetId, hide) => {
-          void handleHostPatch(hide ? { hideSlotId: targetId } : { unhideSlotId: targetId });
-        } : undefined}
-        onShowToast={(message) => showToast([message, message])}
+        onToggleHide={view.isHost && !isPending ? handleToggleHideSlot : undefined}
+        onShowToast={handleShowToastString}
       />
+    );
+  };
+
+  const renderInlineReplyComposer = (depth: 1 | 2) => {
+    if (!activeReply) return null;
+    const isDeep = depth >= 2;
+    return (
+      <div
+        key={`reply-composer:${activeReply.postId}`}
+        className={`animate-panel-enter ${
+          isDeep ? "px-1.5 py-1.5 sm:px-2" : "px-2 pt-1.5 pb-1 sm:px-2.5"
+        }`}
+      >
+        <div className={`flex ${isDeep ? "gap-2" : "gap-2 sm:gap-2.5"}`}>
+          <div className={`shrink-0 pt-0.5 ${isDeep ? "w-5" : "w-6 sm:w-7"}`}>
+            <button
+              type="button"
+              onClick={openAvatarPicker}
+              title={isZh ? "点击更换头像" : "Click to change avatar"}
+              aria-label={isZh ? "更换头像" : "Change your avatar"}
+              className="rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
+            >
+              <AvatarBadge
+                seed={view.me?.slotId ?? slug}
+                avatarId={myAvatarId}
+                isAgent={view.me?.isAgent ?? false}
+                colorHex={myColor}
+                size={isDeep ? "xs" : "sm"}
+                className="rounded-full"
+              />
+            </button>
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="mb-1 truncate text-[11px] text-[var(--ink-muted)]">
+              {isZh ? "回复 " : "Replying to "}
+              <MentionText
+                text={replyTarget?.displayName ?? activeReply.displayName}
+                mentions={roomMentions}
+              />
+            </p>
+            <PostComposer
+              value={activeReply.content}
+              onChange={(content) => setReplyingTo({ ...activeReply, content })}
+              onSubmit={() => { void submitReply(activeReply); }}
+              onCancel={() => setReplyingTo(null)}
+              pending={posting}
+            />
+          </div>
+        </div>
+      </div>
     );
   };
 
@@ -1697,14 +2158,17 @@ function CacheRoomContent({ slug }: { slug: string }) {
         onClick={() => setNameInput(view.me?.displayName ?? preferredName)}
         title={isZh ? "点击修改昵称" : "Edit display name"}
         aria-label={isZh ? `修改显示名称（${myName}）` : `Edit display name (${myName})`}
-        className={`inline-flex min-w-0 items-center gap-1 rounded-full transition hover:bg-[var(--bg-subtle)] ${
+        className={`group/name inline-flex min-w-0 items-center gap-1 rounded-lg transition hover:bg-[var(--bg-subtle)] ${
           compact
-            ? "px-2 py-1 text-xs font-medium text-[var(--ink-secondary)]"
-            : "px-2 py-1.5 text-sm font-semibold text-[var(--ink-primary)]"
+            ? "-ml-1.5 max-w-[calc(100%+0.375rem)] px-1.5 py-0.5 text-[13px] font-semibold leading-tight text-[var(--ink-primary)]"
+            : "max-w-full px-2 py-1.5 text-sm font-semibold text-[var(--ink-primary)]"
         }`}
       >
         <span className="truncate">{myName}</span>
-        <PenLine aria-hidden="true" className="size-3 shrink-0 text-[var(--ink-muted)]" />
+        <PenLine
+          aria-hidden="true"
+          className="size-3 shrink-0 text-[var(--ink-muted)] opacity-60 transition group-hover/name:opacity-100"
+        />
       </button>
     ) : (
       <form onSubmit={handleNameSave} className="flex w-full min-w-0 items-center gap-1">
@@ -1755,7 +2219,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
     <div
       ref={roomRef}
       style={{ "--room-accent": roomAccent.hex } as React.CSSProperties}
-      className="room-field-canvas min-h-dvh pb-16 lg:pb-0"
+      className="room-field-canvas min-h-dvh pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-0"
     >
       {/* Subtle 2px slug-tinted hairline along the top edge */}
       <div
@@ -1769,8 +2233,8 @@ function CacheRoomContent({ slug }: { slug: string }) {
         {/* ================================================================ */}
         {/* LEFT NAVIGATION RAIL (Desktop lg+)                               */}
         {/* ================================================================ */}
-        <aside className="sticky top-0 hidden h-dvh w-[236px] shrink-0 flex-col justify-between px-3 py-4 lg:flex xl:w-[256px]">
-          <div className="space-y-4">
+        <aside className="sticky top-0 hidden h-dvh w-[236px] shrink-0 flex-col justify-between gap-3 px-3 py-4 lg:flex xl:w-[256px]">
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-0.5">
             {/* Brand + Two-Word Coordinate Pill */}
             <div className="flex items-center justify-between gap-2 px-2">
               <Link
@@ -1784,23 +2248,23 @@ function CacheRoomContent({ slug }: { slug: string }) {
               <button
                 type="button"
                 onClick={handleCopySlugLink}
-                title={isZh ? "复制社区链接" : "Copy room link"}
-                aria-label={isZh ? "复制社区链接" : "Copy room link"}
+                title={isZh ? "复制快闪群链接" : "Copy flock link"}
+                aria-label={isZh ? "复制快闪群链接" : "Copy flock link"}
                 className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
               >
                 {copiedSlug ? (
-                  <Check className="h-4 w-4 text-emerald-600" />
+                  <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                 ) : (
                   <Copy className="h-4 w-4" />
                 )}
               </button>
             </div>
 
-            {/* Active Two-Word Coordinate Stamp */}
+            {/* Active Flock Stamp */}
             <button
               type="button"
               onClick={() => openOverlay("share")}
-              className="group flex w-full items-center justify-between gap-2 rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-card)]/90 px-3.5 py-2.5 text-left shadow-[0_1px_2px_rgba(0,0,0,0.02)] backdrop-blur-xs transition hover:border-[var(--ink-primary)]/40 hover:bg-[var(--bg-card)]"
+              className="group flex w-full items-center justify-between gap-2 rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-card)]/95 px-3.5 py-2.5 text-left shadow-[0_1px_2px_rgba(0,0,0,0.02)] transition hover:border-[var(--ink-primary)]/40 hover:bg-[var(--bg-card)]"
             >
               <div className="min-w-0">
                 <p className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--ink-muted)]">
@@ -1809,7 +2273,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
                     className="h-1.5 w-1.5 shrink-0 rounded-full"
                     style={{ backgroundColor: "var(--room-accent)" }}
                   />
-                  {isZh ? "当前快闪坐标" : "Pop-up coordinate"}
+                  {isZh ? "当前快闪群" : "Current flock"}
                 </p>
                 <p className="font-mono-code mt-0.5 truncate text-sm font-bold text-[var(--ink-primary)]">
                   /{view.slug}
@@ -1822,32 +2286,41 @@ function CacheRoomContent({ slug }: { slug: string }) {
               )}
             </button>
 
-            {/* Primary Navigation Links */}
-            <nav aria-label={isZh ? "社区导航" : "Room navigation"} className="space-y-1">
-              {sortTabs.map((tab) => {
-                const Icon = tab.icon;
-                const active = activeSort === tab.id && !selectedAuthorId && !showAiPanel;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => {
-                      setSortMode(tab.id);
-                      setSelectedAuthorId(null);
-                      setShowAiPanel(false);
-                      window.scrollTo({ top: 0, behavior: "smooth" });
-                    }}
-                    className={`flex w-full items-center gap-3.5 rounded-full px-3.5 py-2.5 text-[15px] transition active:scale-[0.98] hover:bg-[var(--bg-subtle)] ${
-                      active
-                        ? "font-bold text-[var(--ink-primary)]"
-                        : "font-medium text-[var(--ink-secondary)]"
-                    }`}
-                  >
-                    <Icon className="h-5 w-5 shrink-0" />
-                    <span>{tab.label}</span>
-                  </button>
-                );
-              })}
+            {/* Primary Navigation Links (Views only — Sort lives in timeline header) */}
+            <nav aria-label={isZh ? "快闪群导航" : "Flock navigation"} className="space-y-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedAuthorId(null);
+                  setShowAiPanel(false);
+                  scrollToTopSmooth();
+                }}
+                className={`flex w-full items-center gap-3.5 rounded-full px-3.5 py-2.5 text-[15px] transition active:scale-[0.98] hover:bg-[var(--bg-subtle)] ${
+                  !showAiPanel && !selectedAuthorId
+                    ? "font-bold text-[var(--ink-primary)]"
+                    : "font-medium text-[var(--ink-secondary)]"
+                }`}
+              >
+                <Home className="h-5 w-5 shrink-0" />
+                <span>{isZh ? "动态" : "Feed"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileSearchOpen((v) => !v);
+                  window.setTimeout(() => mobileSearchRef.current?.focus(), 60);
+                }}
+                aria-expanded={mobileSearchOpen || Boolean(searchQuery)}
+                className={`flex w-full items-center gap-3.5 rounded-full px-3.5 py-2.5 text-[15px] transition active:scale-[0.98] hover:bg-[var(--bg-subtle)] xl:hidden ${
+                  mobileSearchOpen || searchQuery
+                    ? "font-bold text-[var(--ink-primary)]"
+                    : "font-medium text-[var(--ink-secondary)]"
+                }`}
+              >
+                <Search className="h-5 w-5 shrink-0" />
+                <span>{isZh ? "搜索" : "Search"}</span>
+              </button>
 
               <button
                 type="button"
@@ -1884,42 +2357,73 @@ function CacheRoomContent({ slug }: { slug: string }) {
               )}
             </nav>
 
-            {/* Primary Twitter-style Compose Button */}
+            {/* Primary Compose CTA: scrolls & focuses inline composer on desktop */}
             {!view.isFrozen && (
               <button
                 type="button"
-                onClick={openComposeModal}
+                onClick={focusDesktopComposer}
                 className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-[var(--accent-ink)] px-5 text-sm font-bold text-[var(--accent-contrast)] shadow-sm transition active:scale-[0.98] hover:opacity-90"
               >
                 <Feather className="h-4 w-4" />
-                <span>{isZh ? "发帖" : "Post"}</span>
+                <span>{isZh ? "发帖" : "New post"}</span>
               </button>
             )}
           </div>
 
-          {/* Bottom Profile + Theme / Locale Controls */}
-          <div className="space-y-2.5 border-t border-[var(--border-hairline)] pt-3">
-            <div className="flex items-center gap-2.5 px-1.5">
-              <button
-                type="button"
-                onClick={openAvatarPicker}
-                disabled={!canChangeAvatar}
-                title={isZh ? "点击更换头像" : "Click to change avatar"}
-                aria-label={isZh ? "更换头像" : "Change your avatar"}
-                className="group/av relative shrink-0 rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95 disabled:pointer-events-none"
-              >
-                <AvatarBadge
-                  seed={view.me?.slotId ?? slug}
-                  avatarId={myAvatarId}
-                  isAgent={view.me?.isAgent ?? false}
-                  colorHex={myColor}
-                  size="sm"
-                  className="rounded-full"
-                />
-              </button>
-              <div className="min-w-0 flex-1">{renderNameEditor(true)}</div>
+          {/* Unified Identity Footer + Theme / Locale Controls */}
+          <div className="shrink-0 space-y-2.5 border-t border-[var(--border-hairline)] pt-3">
+            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]/90">
+              <div className="flex items-center gap-2.5 px-2.5 py-2.5">
+                <button
+                  type="button"
+                  onClick={openAvatarPicker}
+                  disabled={!canChangeAvatar}
+                  title={isZh ? "点击更换头像" : "Click to change avatar"}
+                  aria-label={isZh ? "更换头像" : "Change your avatar"}
+                  className="group/av relative shrink-0 rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95 disabled:pointer-events-none"
+                >
+                  <AvatarBadge
+                    seed={view.me?.slotId ?? slug}
+                    avatarId={myAvatarId}
+                    isAgent={view.me?.isAgent ?? false}
+                    colorHex={myColor}
+                    size="sm"
+                    className="rounded-full"
+                  />
+                </button>
+                <div className="min-w-0 flex-1">
+                  {renderNameEditor(true)}
+                  <p className="mt-0.5 truncate text-[11px] leading-tight text-[var(--ink-muted)]">
+                    {accountStatusLabel}
+                  </p>
+                </div>
+                {auth.user && nameInput === null && (
+                  <AuthControls
+                    triggerVariant="chevron"
+                    dropdownAlign="left"
+                    dropdownDirection="up"
+                    onAuthChange={() => {
+                      lastSyncedJsonRef.current = null;
+                      void syncViewFromServer({ autoJoin: true });
+                    }}
+                  />
+                )}
+              </div>
+              {!auth.user && (
+                <div className="border-t border-[var(--border-hairline)]">
+                  <AuthControls
+                    triggerVariant="footer"
+                    dropdownAlign="left"
+                    dropdownDirection="up"
+                    onAuthChange={() => {
+                      lastSyncedJsonRef.current = null;
+                      void syncViewFromServer({ autoJoin: true });
+                    }}
+                  />
+                </div>
+              )}
             </div>
-            <div className="flex items-center justify-between px-1.5">
+            <div className="flex items-center justify-between gap-1.5 px-1.5">
               <LocaleToggle />
               <button
                 type="button"
@@ -1941,11 +2445,22 @@ function CacheRoomContent({ slug }: { slug: string }) {
         {/* CENTER TIMELINE COLUMN (Full-bleed mobile, 600px Twitter feed)   */}
         {/* ================================================================ */}
         <main className="min-h-dvh w-full min-w-0 max-w-[600px] border-[var(--border-hairline)] bg-[var(--bg-card)] sm:border-x">
-          {/* Sticky Translucent Timeline Header + Twitter Underline Tabs + Expiry Fuse */}
+          {/* Sticky Translucent Timeline Header + Live Freeze Countdown + Underline Tabs */}
           <header className="sticky top-0 z-30 border-b border-[var(--border-hairline)] bg-[var(--bg-card)]/90 backdrop-blur-md">
             {/* Cartographic crosshair registration ticks at column border intersections */}
             <span aria-hidden="true" className="carto-tick -bottom-[5px] -left-[5px] hidden sm:block" />
             <span aria-hidden="true" className="carto-tick -right-[5px] -bottom-[5px] hidden sm:block" />
+
+            {/* Live Freeze Countdown Bar (visible on mobile & desktop) */}
+            <FreezeCountdownBar
+              createdAt={view.createdAt}
+              expiresAt={view.expiresAt}
+              isFrozen={view.isFrozen}
+              isHost={view.isHost}
+              onExtendClick={view.isHost ? () => openOverlay("host") : undefined}
+              onUnfreezeClick={view.isHost ? () => void handleHostPatch({ isFrozen: false }) : undefined}
+              onExpire={() => void syncViewFromServer()}
+            />
 
             {/* Mobile & Tablet Top Row (< lg) */}
             <div className="flex h-12 items-center justify-between gap-2 px-3 sm:px-4 lg:hidden">
@@ -1976,10 +2491,10 @@ function CacheRoomContent({ slug }: { slug: string }) {
                   type="button"
                   onClick={handleCopySlugLink}
                   aria-label={isZh ? "复制链接" : "Copy link"}
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                  className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] sm:inline-flex"
                 >
                   {copiedSlug ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                   ) : (
                     <Copy className="h-3.5 w-3.5" />
                   )}
@@ -2010,6 +2525,13 @@ function CacheRoomContent({ slug }: { slug: string }) {
                     <Moon className="h-3.5 w-3.5" />
                   )}
                 </button>
+                <AuthControls
+                  compact
+                  onAuthChange={() => {
+                    lastSyncedJsonRef.current = null;
+                    void syncViewFromServer({ autoJoin: true });
+                  }}
+                />
               </div>
             </div>
 
@@ -2031,28 +2553,9 @@ function CacheRoomContent({ slug }: { slug: string }) {
                 </div>
                 <p className="text-xs text-[var(--ink-muted)]">
                   {isZh
-                    ? `${postCount} 条帖子 · ${participantCount} 人在线 · ${formatTimeRemaining(view.expiresAt, clockMs, locale)}`
-                    : `${postCount} ${postCount === 1 ? "post" : "posts"} · ${participantCount} live · ${formatTimeRemaining(view.expiresAt, clockMs, locale)}`}
+                    ? `${postCount} 条帖子 · ${participantCount} 位成员${activeParticipantCount > 0 ? ` · ${activeParticipantCount} 人活跃` : ""}`
+                    : `${postCount} ${postCount === 1 ? "post" : "posts"} · ${participantCount} ${participantCount === 1 ? "member" : "members"}${activeParticipantCount > 0 ? ` · ${activeParticipantCount} active` : ""}`}
                 </p>
-              </div>
-
-              <div className="flex shrink-0 items-center gap-1.5">
-                {view.isBlind && (
-                  <div className="inline-flex items-center gap-1 rounded-full border border-amber-300/70 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
-                    <EyeOff className="h-3 w-3" />
-                    <span>{isZh ? "盲写中" : "Blind"}</span>
-                    {view.isHost && (
-                      <button
-                        type="button"
-                        onClick={() => handleHostPatch({ isBlind: false })}
-                        className="ml-1 inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white transition hover:bg-emerald-700"
-                      >
-                        <Eye className="h-3 w-3" />
-                        {isZh ? "揭晓" : "Reveal"}
-                      </button>
-                    )}
-                  </div>
-                )}
               </div>
             </div>
 
@@ -2063,15 +2566,27 @@ function CacheRoomContent({ slug }: { slug: string }) {
               className="grid"
               style={{ gridTemplateColumns: `repeat(${sortTabs.length}, minmax(0, 1fr))` }}
             >
-              {sortTabs.map((tab) => {
+              {sortTabs.map((tab, idx) => {
                 const active = activeSort === tab.id;
                 return (
                   <button
                     key={tab.id}
+                    ref={(el) => {
+                      sortTabRefs.current[idx] = el;
+                    }}
                     type="button"
                     role="tab"
+                    tabIndex={active ? 0 : -1}
                     aria-selected={active}
                     onClick={() => setSortMode(tab.id)}
+                    onKeyDown={(e) => {
+                      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                      e.preventDefault();
+                      const delta = e.key === "ArrowRight" ? 1 : -1;
+                      const nextIdx = (idx + delta + sortTabs.length) % sortTabs.length;
+                      setSortMode(sortTabs[nextIdx].id);
+                      sortTabRefs.current[nextIdx]?.focus();
+                    }}
                     className="relative flex h-11 items-center justify-center text-sm transition hover:bg-[var(--bg-subtle)]/50"
                   >
                     <span
@@ -2094,43 +2609,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
                 );
               })}
             </div>
-
-            {/* 1.5px Ephemeral Lifespan Fuse */}
-            <div
-              aria-hidden="true"
-              title={formatTimeRemaining(view.expiresAt, clockMs, locale)}
-              className="pointer-events-none absolute right-0 bottom-0 left-0 h-[1.5px] overflow-hidden bg-transparent"
-            >
-              <div
-                className="h-full transition-[width] duration-700 ease-out"
-                style={{
-                  width: `${expiryFusePercent}%`,
-                  backgroundColor: expiryUrgent ? "#D97706" : "var(--room-accent)",
-                  opacity: expiryUrgent ? 0.85 : 0.45,
-                }}
-              />
-            </div>
           </header>
-
-          {/* Mobile/Tablet Blind Banner (when active) */}
-          {view.isBlind && (
-            <div className="flex items-center justify-between gap-2 border-b border-amber-300/60 bg-amber-50/80 px-3.5 py-2 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200 lg:hidden">
-              <span className="inline-flex items-center gap-1.5 font-medium">
-                <EyeOff className="h-3.5 w-3.5" />
-                {isZh ? "盲写模式进行中" : "Blind Mode active"}
-              </span>
-              {view.isHost && (
-                <button
-                  type="button"
-                  onClick={() => handleHostPatch({ isBlind: false })}
-                  className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white"
-                >
-                  <Eye className="h-3 w-3" />
-                  {isZh ? "全部揭晓" : "Reveal all"}
-                </button>
-              )}
-            </div>
-          )}
 
           {/* Expandable Mobile/Tablet Search Bar (< xl) */}
           {(mobileSearchOpen || searchQuery) && (
@@ -2148,7 +2627,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={isZh ? `搜索 /${view.slug} 的帖子与投票…` : `Search /${view.slug} posts & polls…`}
                   aria-label={isZh ? "搜索帖子" : "Search posts"}
-                  className="h-9 w-full rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] pr-8 pl-9 text-base outline-none focus:border-[var(--ink-primary)] sm:text-sm"
+                  className="h-9 w-full rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] pr-8 pl-9 text-base outline-none focus:border-[var(--ink-primary)] focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)]/20 sm:text-sm"
                 />
                 <button
                   type="button"
@@ -2165,71 +2644,119 @@ function CacheRoomContent({ slug }: { slug: string }) {
             </div>
           )}
 
-          {/* Mobile/Tablet Live Participants Strip (< xl, Twitter Spaces style) */}
-          {participants.length > 0 && (
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3.5 py-2 xl:hidden">
-              <div
-                role="group"
-                aria-label={isZh ? `${participantCount} 位参与者` : `${participantCount} live participants`}
-                className="flex min-w-0 items-center gap-2 overflow-x-auto py-0.5"
-              >
-                {participants.map((participant, idx) => {
-                  const color = getAuthorColor(participant.colorId);
-                  const isSelected = activeAuthorFilter === participant.authorId;
-                  const isRecentlyActive =
-                    participant.justActive ||
-                    (latestRoomActivityMs > 0 && latestRoomActivityMs - participant.lastActiveMs < 180_000);
-                  const delayMs = (idx * 340) % 2400;
-                  return (
-                    <button
-                      key={participant.authorId}
-                      type="button"
-                      onClick={() =>
-                        setSelectedAuthorId((current) =>
-                          current === participant.authorId ? null : participant.authorId
-                        )
-                      }
-                      aria-pressed={isSelected}
-                      title={participant.displayName}
-                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border py-0.5 pr-2.5 pl-1 text-xs transition active:scale-95 ${
-                        isSelected
-                          ? "border-[var(--ink-primary)] bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
-                          : "border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)]"
-                      }`}
-                    >
-                      <span className="relative shrink-0">
-                        <AvatarBadge
-                          seed={participant.authorId}
-                          avatarId={participant.avatarId ?? undefined}
-                          isAgent={participant.isAgent}
-                          colorHex={color.hex}
-                          size="xs"
-                          className="rounded-full"
-                        />
-                        <span
-                          aria-hidden="true"
-                          className="animate-live-beacon pointer-events-none absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full ring-1 ring-[var(--bg-card)]"
-                          style={{
-                            backgroundColor: isRecentlyActive ? "#10B981" : color.hex,
-                            animationDelay: `${delayMs}ms`,
-                          }}
-                        />
-                      </span>
-                      <span className="max-w-[96px] truncate font-medium">
-                        {participant.displayName}
-                      </span>
-                    </button>
-                  );
-                })}
+          {/* Mobile/Tablet Members Strip + Compact Self-Identity Control (< xl) */}
+          {(participants.length > 0 || !view.isFrozen) && (
+            <div className="border-b border-[var(--border-hairline)] px-3.5 py-2 xl:hidden">
+              <div className="flex items-center justify-between gap-2">
+                <div
+                  role="group"
+                  aria-label={isZh ? `${participantCount} 位成员` : `${participantCount} members in flock`}
+                  className="flex min-w-0 items-center gap-2 overflow-x-auto py-0.5"
+                >
+                  {participants.map((participant, idx) => {
+                    const color = getAuthorColor(participant.colorId);
+                    const isSelected = activeAuthorFilter === participant.authorId;
+                    const isRecentlyActive = isParticipantActive(participant);
+                    const delayMs = (idx * 340) % 2400;
+                    return (
+                      <button
+                        key={participant.authorId}
+                        type="button"
+                        onClick={() =>
+                          setSelectedAuthorId((current) =>
+                            current === participant.authorId ? null : participant.authorId
+                          )
+                        }
+                        aria-pressed={isSelected}
+                        title={
+                          isZh
+                            ? `筛选 ${participant.displayName} 的帖子`
+                            : `Filter posts by ${participant.displayName}`
+                        }
+                        className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border py-0.5 pr-2.5 pl-1 text-xs transition active:scale-95 ${
+                          isSelected
+                            ? "border-[var(--ink-primary)] bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
+                            : "border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)]"
+                        }`}
+                      >
+                        <span className="relative shrink-0">
+                          <AvatarBadge
+                            seed={participant.authorId}
+                            avatarId={participant.avatarId ?? undefined}
+                            isAgent={participant.isAgent}
+                            colorHex={color.hex}
+                            size="xs"
+                            className="rounded-full"
+                          />
+                          {isRecentlyActive && (
+                            <span
+                              aria-hidden="true"
+                              className="animate-live-beacon pointer-events-none absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-1 ring-[var(--bg-card)]"
+                              style={{ animationDelay: `${delayMs}ms` }}
+                            />
+                          )}
+                        </span>
+                        <span className="max-w-[96px] truncate font-medium">
+                          {participant.displayName}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {!view.isFrozen && (
+                  <button
+                    type="button"
+                    onClick={() => setMobileIdentityOpen((open) => !open)}
+                    aria-expanded={mobileIdentityOpen}
+                    aria-label={isZh ? "编辑我的昵称与头像" : "Edit your display name and avatar"}
+                    title={isZh ? "编辑我的昵称与头像" : "Edit your display name and avatar"}
+                    className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2 text-xs font-medium transition active:scale-95 lg:hidden ${
+                      mobileIdentityOpen
+                        ? "border-[var(--ink-primary)] bg-[var(--bg-subtle)] text-[var(--ink-primary)]"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    <AvatarBadge
+                      seed={view.me?.slotId ?? slug}
+                      avatarId={myAvatarId}
+                      isAgent={view.me?.isAgent ?? false}
+                      colorHex={myColor}
+                      size="xs"
+                      className="rounded-full"
+                    />
+                    <PenLine aria-hidden="true" className="size-3" />
+                  </button>
+                )}
               </div>
-              <span className="hidden shrink-0 items-center gap-1 text-[11px] text-[var(--ink-muted)] sm:inline-flex">
-                <Clock className="h-3 w-3" />
-                {formatTimeRemaining(view.expiresAt, undefined, locale)}
-              </span>
+
+              {mobileIdentityOpen && !view.isFrozen && (
+                <div className="mt-2 flex items-center gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/80 px-2.5 py-2 lg:hidden">
+                  <button
+                    type="button"
+                    onClick={openAvatarPicker}
+                    title={isZh ? "点击更换头像" : "Click to change avatar"}
+                    aria-label={isZh ? "更换头像" : "Change your avatar"}
+                    className="shrink-0 rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
+                  >
+                    <AvatarBadge
+                      seed={view.me?.slotId ?? slug}
+                      avatarId={myAvatarId}
+                      isAgent={view.me?.isAgent ?? false}
+                      colorHex={myColor}
+                      size="sm"
+                      className="rounded-full"
+                    />
+                  </button>
+                  <div className="min-w-0 flex-1">{renderNameEditor(false)}</div>
+                  <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">
+                    {isZh ? `${postCount} 帖` : `${postCount} ${postCount === 1 ? "post" : "posts"}`}
+                  </span>
+                </div>
+              )}
             </div>
           )}
 
-          {/* Pinned Room Topic / Prompt Strip */}
+          {/* Pinned Flock Topic / Prompt Strip */}
           {(view.prompt || view.isHost) && (
             <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/25 px-3.5 py-2.5 sm:px-4">
               {editingPromptInline && view.isHost ? (
@@ -2243,8 +2770,8 @@ function CacheRoomContent({ slug }: { slug: string }) {
                     onKeyDown={(e) => {
                       if (e.key === "Escape") setEditingPromptInline(false);
                     }}
-                    aria-label={isZh ? "社区主题" : "Room topic"}
-                    placeholder={isZh ? "为这个快闪社区写个话题或问题…" : "Set a pinned topic or question for this pop-up…"}
+                    aria-label={isZh ? "快闪群话题" : "Flock topic"}
+                    placeholder={isZh ? "为这个快闪群写个话题或问题…" : "Set a pinned topic or question for this flock…"}
                     className="min-w-[180px] flex-1 rounded-full border border-[var(--ink-primary)] bg-[var(--bg-card)] px-3.5 py-1.5 text-base outline-none sm:text-sm"
                   />
                   <button
@@ -2269,10 +2796,17 @@ function CacheRoomContent({ slug }: { slug: string }) {
                       setInlinePromptDraft(view.prompt);
                       setEditingPromptInline(true);
                     }}
-                    title={isZh ? "点击编辑主题" : "Click to edit pinned topic"}
-                    className="w-full text-left text-[15px] font-semibold leading-snug text-[var(--ink-primary)] transition hover:opacity-75"
+                    aria-label={isZh ? "编辑置顶话题" : "Edit pinned topic"}
+                    title={isZh ? "点击编辑话题" : "Click to edit pinned topic"}
+                    className="group/topic flex w-full items-start justify-between gap-2 text-left text-[15px] font-semibold leading-snug text-[var(--ink-primary)] transition hover:opacity-80"
                   >
-                    <MentionText text={view.prompt} mentions={roomMentions} />
+                    <span className="min-w-0 flex-1">
+                      <MentionText text={view.prompt} mentions={roomMentions} />
+                    </span>
+                    <PenLine
+                      aria-hidden="true"
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)] transition group-hover/topic:text-[var(--ink-primary)]"
+                    />
                   </button>
                 ) : (
                   <p className="text-[15px] font-semibold leading-snug text-[var(--ink-primary)]">
@@ -2294,19 +2828,19 @@ function CacheRoomContent({ slug }: { slug: string }) {
             </div>
           )}
 
-          {/* Twitter-style Inline Composer */}
+          {/* Twitter-style Inline Composer (Desktop lg+; mobile uses the FAB compose sheet) */}
           {view.isFrozen ? (
             <div
               role="status"
               className="flex items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 px-4 py-3 text-xs font-medium text-[var(--ink-secondary)]"
             >
-              <Snowflake aria-hidden="true" className="size-4 text-sky-600" />
-              {isZh ? "此快闪社区已冻结，当前为只读模式。" : "This pop-up is frozen and read-only."}
+              <Snowflake aria-hidden="true" className="size-4 text-sky-600 dark:text-sky-400" />
+              {isZh ? "此快闪群已冻结，当前为只读模式。" : "This flock is frozen and read-only."}
             </div>
           ) : (
             <section
               aria-label={isZh ? "发布新帖" : "Compose post"}
-              className="border-b border-[var(--border-hairline)] px-3.5 py-3 sm:px-4"
+              className="hidden border-b border-[var(--border-hairline)] px-3.5 py-3 sm:px-4 lg:block"
             >
               <div className="flex gap-2.5 sm:gap-3">
                 <div className="w-9 shrink-0 pt-0.5 sm:w-10">
@@ -2328,38 +2862,12 @@ function CacheRoomContent({ slug }: { slug: string }) {
                   </button>
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="mb-1 flex items-center gap-1.5 lg:hidden">
-                    {renderNameEditor(true)}
-                  </div>
-                  <PostComposer
-                    value={composerContent}
-                    onChange={setComposerContent}
-                    onSubmit={() => { void submitPost(); }}
+                  <RoomComposer
+                    slug={view.slug}
+                    votingEnabled={view.votingEnabled}
                     pending={posting}
                     textareaRef={composerRef}
-                    placeholder={
-                      pollOpen
-                        ? (isZh ? "问大家一个问题…" : "Ask a question…")
-                        : (isZh ? `在 /${view.slug} 说点什么…` : `What's happening in /${view.slug}?`)
-                    }
-                    pollOpen={pollOpen}
-                    pollChoices={pollChoices}
-                    onTogglePoll={handleTogglePollBuilder}
-                    onChangePollChoice={(idx, next) =>
-                      setPollChoices((prev) => prev.map((v, i) => (i === idx ? next : v)))
-                    }
-                    onAddPollChoice={() =>
-                      setPollChoices((prev) =>
-                        prev.length < MAX_POLL_OPTIONS ? [...prev, ""] : prev
-                      )
-                    }
-                    onRemovePollChoice={(idx) =>
-                      setPollChoices((prev) =>
-                        prev.length > MIN_POLL_OPTIONS
-                          ? prev.filter((_, i) => i !== idx)
-                          : prev
-                      )
-                    }
+                    onSubmitPost={submitRootPost}
                   />
                 </div>
               </div>
@@ -2374,12 +2882,10 @@ function CacheRoomContent({ slug }: { slug: string }) {
                 mentions={roomMentions}
                 isPinned={isAiSummaryPinned}
                 isHost={view.isHost}
-                isBlind={view.isBlind}
                 aiConfigured={view.aiConfigured}
                 loading={aiLoading}
                 error={aiError?.[isZh ? 1 : 0] ?? null}
                 onRun={handleRunAi}
-                onRevealAndRun={view.isHost ? (mode) => handleRunAi(mode, "", false, true) : undefined}
                 onPinCurrent={
                   view.isHost
                     ? (summary) => handleHostPatch({ pinnedAiSummary: summary })
@@ -2412,14 +2918,18 @@ function CacheRoomContent({ slug }: { slug: string }) {
           {/* Single-Column Twitter Timeline */}
           {visibleThreads.length > 0 ? (
             <div className="divide-y divide-[var(--border-hairline)]">
-              {visibleThreads.map(({ root, pollOptions, replies }) => {
-                const showReply = Boolean(activeReply && activeReplyRootId === root.id);
-                const hasRepliesBranch = replies.length > 0 || showReply;
+              {visibleThreads.map(({ root, pollOptions, branches }) => {
+                const showRootComposer = Boolean(activeReply && activeReply.postId === root.id);
+                const hasRepliesBranch = branches.length > 0 || showRootComposer;
                 const rootColorHex = getAuthorColor(root.colorId).hex;
                 return (
-                  <section key={postKeysRef.current.get(root.id) ?? root.id} className="min-w-0">
+                  <section
+                    key={postKeysRef.current.get(root.id) ?? root.id}
+                    className="min-w-0 [content-visibility:auto] [contain-intrinsic-size:auto_140px]"
+                  >
                     {renderPost(root, root.id, {
                       pollOptions,
+                      replyDepth: 0,
                       hasThreadBelow: hasRepliesBranch,
                     })}
 
@@ -2431,55 +2941,65 @@ function CacheRoomContent({ slug }: { slug: string }) {
                             borderLeftColor: `color-mix(in srgb, ${rootColorHex} 26%, var(--border-hairline))`,
                           }}
                         >
-                          {replies.length > 0 && (
-                            <div className="space-y-0.5">
-                              {replies.map((reply) =>
-                                renderPost(reply, root.id, { hasThreadBelow: false })
-                              )}
-                            </div>
-                          )}
+                          {showRootComposer && renderInlineReplyComposer(1)}
 
-                          {showReply && activeReply && (
-                            <div
-                              key={activeReply.postId}
-                              className="animate-panel-enter px-2 pt-1.5 pb-1 sm:px-2.5"
-                            >
-                              <div className="flex gap-2 sm:gap-2.5">
-                                <div className="w-6 shrink-0 pt-0.5 sm:w-7">
-                                  <button
-                                    type="button"
-                                    onClick={openAvatarPicker}
-                                    title={isZh ? "点击更换头像" : "Click to change avatar"}
-                                    aria-label={isZh ? "更换头像" : "Change your avatar"}
-                                    className="rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
-                                  >
-                                    <AvatarBadge
-                                      seed={view.me?.slotId ?? slug}
-                                      avatarId={myAvatarId}
-                                      isAgent={view.me?.isAgent ?? false}
-                                      colorHex={myColor}
-                                      size="sm"
-                                      className="rounded-full"
-                                    />
-                                  </button>
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <p className="mb-1 truncate text-[11px] text-[var(--ink-muted)]">
-                                    {isZh ? "回复 " : "Replying to "}
-                                    <MentionText
-                                      text={replyTarget?.displayName ?? activeReply.displayName}
-                                      mentions={roomMentions}
-                                    />
-                                  </p>
-                                  <PostComposer
-                                    value={activeReply.content}
-                                    onChange={(content) => setReplyingTo({ ...activeReply, content })}
-                                    onSubmit={() => { void submitPost(activeReply); }}
-                                    onCancel={() => setReplyingTo(null)}
-                                    pending={posting}
-                                  />
-                                </div>
-                              </div>
+                          {branches.length > 0 && (
+                            <div className="space-y-0.5">
+                              {branches.map((branch) => {
+                                const branchKey =
+                                  postKeysRef.current.get(branch.slot.id) ?? branch.slot.id;
+                                const showBranchComposer = Boolean(
+                                  activeReply && activeReply.postId === branch.slot.id
+                                );
+                                const hasSubBranch =
+                                  branch.subReplies.length > 0 || showBranchComposer;
+                                const branchColorHex = getAuthorColor(branch.slot.colorId).hex;
+
+                                return (
+                                  <div key={branchKey} className="min-w-0">
+                                    {renderPost(branch.slot, root.id, {
+                                      replyDepth: 1,
+                                      hasThreadBelow: hasSubBranch,
+                                      showReplyTo: branch.showReplyTo,
+                                    })}
+
+                                    {hasSubBranch && (
+                                      <div className="pb-1">
+                                        <div
+                                          className="ml-[19px] border-l-[1.5px] pl-2 sm:ml-[23px] sm:pl-2.5"
+                                          style={{
+                                            borderLeftColor: `color-mix(in srgb, ${branchColorHex} 20%, var(--border-hairline))`,
+                                          }}
+                                        >
+                                          {showBranchComposer && renderInlineReplyComposer(2)}
+
+                                          {branch.subReplies.length > 0 && (
+                                            <div className="space-y-0.5">
+                                              {branch.subReplies.map((sub) => {
+                                                const subKey =
+                                                  postKeysRef.current.get(sub.slot.id) ?? sub.slot.id;
+                                                const showSubComposer = Boolean(
+                                                  activeReply && activeReply.postId === sub.slot.id
+                                                );
+                                                return (
+                                                  <div key={subKey} className="min-w-0">
+                                                    {renderPost(sub.slot, root.id, {
+                                                      replyDepth: 2,
+                                                      hasThreadBelow: false,
+                                                      showReplyTo: sub.showReplyTo,
+                                                    })}
+                                                    {showSubComposer && renderInlineReplyComposer(2)}
+                                                  </div>
+                                                );
+                                              })}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
                             </div>
                           )}
                         </div>
@@ -2498,7 +3018,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
               </p>
               <p className="mt-1 text-xs text-[var(--ink-muted)]">
                 {threads.length === 0
-                  ? (isZh ? "发第一条帖子，或发起一个快闪投票开启讨论。" : "Drop the first post or start a quick poll above.")
+                  ? (isZh ? "发第一条帖子，或发起投票开启讨论。" : "Drop the first post or poll to kick things off.")
                   : (isZh ? "试试换个关键词或清除筛选。" : "Try clearing your search or filter.")}
               </p>
             </div>
@@ -2523,7 +3043,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
                 onChange={(event) => setSearchQuery(event.target.value)}
                 aria-label={isZh ? "搜索帖子" : "Search posts"}
                 placeholder={isZh ? `搜索 /${view.slug}…` : `Search /${view.slug}…`}
-                className={`h-10 w-full rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 pl-10 text-sm outline-none transition placeholder:text-[var(--ink-muted)] focus:border-[var(--ink-primary)] focus:bg-[var(--bg-card)] ${
+                className={`h-10 w-full rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 pl-10 text-sm outline-none transition placeholder:text-[var(--ink-muted)] focus:border-[var(--ink-primary)] focus:bg-[var(--bg-card)] focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)]/20 ${
                   searchQuery ? "pr-9" : "pr-4"
                 }`}
               />
@@ -2539,15 +3059,24 @@ function CacheRoomContent({ slug }: { slug: string }) {
               )}
             </div>
 
-            {/* About This Pop-Up Card */}
-            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]/92 p-4 backdrop-blur-xs">
+            {/* About This Flock Card */}
+            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]/95 p-4">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-sm font-bold tracking-tight text-[var(--ink-primary)]">
-                  {isZh ? "关于此快闪社区" : "About this pop-up"}
+                  {isZh ? "关于此快闪群" : "About this flock"}
                 </h2>
                 <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-muted)]">
-                  <Clock className="h-3 w-3" />
-                  {formatTimeRemaining(view.expiresAt, clockMs, locale)}
+                  {view.isFrozen ? (
+                    <>
+                      <Snowflake className="h-3 w-3 text-sky-600 dark:text-sky-400" />
+                      {isZh ? "已冻结" : "Frozen"}
+                    </>
+                  ) : (
+                    <>
+                      <Clock className="h-3 w-3" />
+                      {formatTimeRemaining(view.expiresAt, clockMs, locale)}
+                    </>
+                  )}
                 </span>
               </div>
 
@@ -2565,35 +3094,26 @@ function CacheRoomContent({ slug }: { slug: string }) {
                     {participantCount}
                   </p>
                   <p className="text-[11px] text-[var(--ink-muted)]">
-                    {isZh ? "在线成员" : "In room"}
+                    {isZh ? "成员" : "Members"}
                   </p>
                 </div>
               </div>
-
-              {view.votingEnabled && votesRemaining !== null && view.me && (
-                <p className="mt-3 text-xs text-[var(--ink-muted)]">
-                  {isZh
-                    ? `剩余点赞/投票额度：${votesRemaining} / ${view.maxVotesPerAuthor}`
-                    : `Votes remaining: ${votesRemaining} / ${view.maxVotesPerAuthor}`}
-                </p>
-              )}
-
-              <button
-                type="button"
-                onClick={() => openOverlay("share")}
-                className="mt-3 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 text-xs font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--bg-subtle)]"
-              >
-                <Share2 className="h-3.5 w-3.5" />
-                {isZh ? "二维码 · 投屏 · Bot API" : "QR Code · Big Screen · Bot API"}
-              </button>
             </div>
 
-            {/* Who's in the room ("Who to follow" Twitter Card) */}
-            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]/92 p-4 backdrop-blur-xs">
+            {/* Members Card */}
+            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]/95 p-4">
               <div className="mb-3 flex items-center justify-between gap-2">
-                <h2 className="text-sm font-bold tracking-tight text-[var(--ink-primary)]">
-                  {isZh ? "在线参与者" : "Who's in the room"}
-                </h2>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm font-bold tracking-tight text-[var(--ink-primary)]">
+                    {isZh ? "群成员" : "Members"}
+                  </h2>
+                  {activeParticipantCount > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                      {isZh ? `${activeParticipantCount} 活跃` : `${activeParticipantCount} active`}
+                    </span>
+                  )}
+                </div>
                 {selectedParticipant && (
                   <button
                     type="button"
@@ -2609,9 +3129,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
                 {participants.map((participant, idx) => {
                   const color = getAuthorColor(participant.colorId);
                   const isSelected = activeAuthorFilter === participant.authorId;
-                  const isRecentlyActive =
-                    participant.justActive ||
-                    (latestRoomActivityMs > 0 && latestRoomActivityMs - participant.lastActiveMs < 180_000);
+                  const isRecentlyActive = isParticipantActive(participant);
                   const delayMs = (idx * 340) % 2400;
                   return (
                     <button
@@ -2623,7 +3141,12 @@ function CacheRoomContent({ slug }: { slug: string }) {
                         )
                       }
                       aria-pressed={isSelected}
-                      className={`flex w-full items-center justify-between gap-2.5 rounded-xl px-2 py-2 text-left transition ${
+                      title={
+                        isZh
+                          ? `筛选 ${participant.displayName} 的帖子`
+                          : `Filter posts by ${participant.displayName}`
+                      }
+                      className={`group/member flex w-full items-center justify-between gap-2.5 rounded-xl px-2 py-2 text-left transition ${
                         isSelected
                           ? "bg-[var(--bg-subtle)] ring-1 ring-[var(--border-strong)]"
                           : "hover:bg-[var(--bg-subtle)]/60"
@@ -2639,14 +3162,13 @@ function CacheRoomContent({ slug }: { slug: string }) {
                             size="sm"
                             className="rounded-full"
                           />
-                          <span
-                            aria-hidden="true"
-                            className="animate-live-beacon pointer-events-none absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--bg-card)]"
-                            style={{
-                              backgroundColor: isRecentlyActive ? "#10B981" : color.hex,
-                              animationDelay: `${delayMs}ms`,
-                            }}
-                          />
+                          {isRecentlyActive && (
+                            <span
+                              aria-hidden="true"
+                              className="animate-live-beacon pointer-events-none absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-card)]"
+                              style={{ animationDelay: `${delayMs}ms` }}
+                            />
+                          )}
                         </span>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
@@ -2671,8 +3193,14 @@ function CacheRoomContent({ slug }: { slug: string }) {
                           </p>
                         </div>
                       </div>
-                      <span className="shrink-0 text-[11px] font-medium text-[var(--ink-muted)]">
-                        {isSelected ? (isZh ? "筛选中" : "Filtered") : ""}
+                      <span
+                        className={`shrink-0 text-[11px] font-medium transition ${
+                          isSelected
+                            ? "text-[var(--ink-primary)]"
+                            : "text-[var(--ink-muted)] opacity-0 group-hover/member:opacity-100 group-focus-visible/member:opacity-100"
+                        }`}
+                      >
+                        {isSelected ? (isZh ? "筛选中" : "Filtered") : (isZh ? "筛选" : "Filter")}
                       </span>
                     </button>
                   );
@@ -2690,7 +3218,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
           inert={overlayOpen}
           onClick={openComposeModal}
           aria-label={isZh ? "发布新帖" : "New post"}
-          className="fixed right-4 bottom-[68px] z-30 inline-flex h-13 w-13 items-center justify-center rounded-full bg-[var(--accent-ink)] text-[var(--accent-contrast)] shadow-[0_8px_24px_rgba(0,0,0,0.22)] transition active:scale-95 lg:hidden"
+          className="fixed right-4 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-30 inline-flex h-13 w-13 items-center justify-center rounded-full bg-[var(--accent-ink)] text-[var(--accent-contrast)] shadow-[0_8px_24px_rgba(0,0,0,0.22)] transition active:scale-95 lg:hidden"
         >
           <Feather className="h-5 w-5" />
         </button>
@@ -2710,9 +3238,9 @@ function CacheRoomContent({ slug }: { slug: string }) {
               setSelectedAuthorId(null);
               setMobileSearchOpen(false);
               setShowAiPanel(false);
-              window.scrollTo({ top: 0, behavior: "smooth" });
+              scrollToTopSmooth();
             }}
-            aria-label={isZh ? "时间线" : "Feed"}
+            aria-label={isZh ? "动态" : "Feed"}
             className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition active:scale-95 ${
               !mobileSearchOpen && !showAiPanel
                 ? "text-[var(--ink-primary)]"
@@ -2729,6 +3257,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
               setMobileSearchOpen((v) => !v);
               window.setTimeout(() => mobileSearchRef.current?.focus(), 60);
             }}
+            aria-expanded={mobileSearchOpen || Boolean(searchQuery)}
             aria-label={isZh ? "搜索" : "Search"}
             className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition active:scale-95 ${
               mobileSearchOpen || searchQuery
@@ -2743,6 +3272,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
           <button
             type="button"
             onClick={handleToggleAiPanel}
+            aria-expanded={showAiPanel}
             aria-label={isZh ? "AI 摘要" : "AI Recap"}
             className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition active:scale-95 ${
               showAiPanel || view.pinnedAiSummary
@@ -2766,45 +3296,34 @@ function CacheRoomContent({ slug }: { slug: string }) {
         </div>
       </nav>
 
-      {/* Modals & Drawers */}
-      {!view.isFrozen && (
+      {/* Modals & Drawers — conditionally mounted to keep DOM light and scroll locks isolated */}
+      {!view.isFrozen && overlay === "compose" && (
         <div
           data-room-overlay
-          inert={overlay !== "compose"}
-          aria-hidden={overlay !== "compose"}
+          data-compose-overlay
           onKeyDown={(e) => {
-            if (e.key === "Escape" && !avatarPickerOpen) setOverlay(null);
+            if (e.key === "Escape" && !avatarPickerOpen) closeOverlay();
           }}
-          className={`fixed inset-0 z-50 flex items-start justify-center overflow-y-auto px-3 pt-12 pb-8 transition-[visibility] duration-0 sm:px-4 sm:pt-20 ${
-            overlay === "compose"
-              ? "visible"
-              : "pointer-events-none invisible delay-150"
-          }`}
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto px-3 pt-12 pb-8 sm:px-4 sm:pt-20"
         >
           <div
             aria-hidden="true"
-            onClick={() => setOverlay(null)}
-            className={`fixed inset-0 bg-black/45 backdrop-blur-[2px] transition-opacity duration-150 motion-reduce:transition-none ${
-              overlay === "compose" ? "opacity-100" : "opacity-0"
-            }`}
+            onClick={closeOverlay}
+            className="fixed inset-0 bg-black/45 backdrop-blur-[2px]"
           />
           <div
             role="dialog"
             aria-modal="true"
             aria-label={isZh ? "发布新帖" : "Compose new post"}
             tabIndex={-1}
-            className={`relative z-10 w-full max-w-[580px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-[0_24px_64px_-24px_rgba(0,0,0,0.45)] transition-[opacity,transform] duration-150 ease-spring motion-reduce:transition-none ${
-              overlay === "compose"
-                ? "translate-y-0 scale-100 opacity-100"
-                : "translate-y-2 scale-[0.98] opacity-0"
-            }`}
+            className="animate-panel-enter relative z-10 w-full max-w-[580px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-[0_24px_64px_-24px_rgba(0,0,0,0.45)]"
           >
             <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-3">
               <button
                 type="button"
-                onClick={() => setOverlay(null)}
+                onClick={closeOverlay}
                 aria-label={isZh ? "关闭发帖弹窗" : "Close compose dialog"}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] sm:h-8 sm:w-8"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -2832,40 +3351,14 @@ function CacheRoomContent({ slug }: { slug: string }) {
                 </button>
               </div>
               <div className="min-w-0 flex-1">
-                <p className="mb-1.5 text-xs font-semibold text-[var(--ink-secondary)]">
-                  {myName}
-                </p>
-                <PostComposer
-                  value={composerContent}
-                  onChange={setComposerContent}
-                  onSubmit={() => {
-                    setOverlay(null);
-                    void submitPost();
-                  }}
+                <div className="mb-1.5 flex items-center gap-1.5">
+                  {renderNameEditor(true)}
+                </div>
+                <RoomComposer
+                  slug={view.slug}
+                  votingEnabled={view.votingEnabled}
                   pending={posting}
-                  placeholder={
-                    pollOpen
-                      ? (isZh ? "问大家一个问题…" : "Ask a question…")
-                      : (isZh ? `在 /${view.slug} 说点什么…` : `What's happening in /${view.slug}?`)
-                  }
-                  pollOpen={pollOpen}
-                  pollChoices={pollChoices}
-                  onTogglePoll={handleTogglePollBuilder}
-                  onChangePollChoice={(idx, next) =>
-                    setPollChoices((prev) => prev.map((v, i) => (i === idx ? next : v)))
-                  }
-                  onAddPollChoice={() =>
-                    setPollChoices((prev) =>
-                      prev.length < MAX_POLL_OPTIONS ? [...prev, ""] : prev
-                    )
-                  }
-                  onRemovePollChoice={(idx) =>
-                    setPollChoices((prev) =>
-                      prev.length > MIN_POLL_OPTIONS
-                        ? prev.filter((_, i) => i !== idx)
-                        : prev
-                    )
-                  }
+                  onSubmitPost={submitModalPost}
                 />
               </div>
             </div>
@@ -2881,17 +3374,20 @@ function CacheRoomContent({ slug }: { slug: string }) {
           onClose={() => setAvatarPickerOpen(false)}
         />
       )}
-      <ShareModal
-        open={overlay === "share"}
-        view={view}
-        onClose={() => setOverlay(null)}
-      />
-      {view.isHost && (
+      {overlay === "share" && (
+        <ShareModal
+          open
+          view={view}
+          onClose={closeOverlay}
+        />
+      )}
+      {view.isHost && overlay === "host" && (
         <HostDrawer
-          open={overlay === "host"}
+          open
           view={view}
           onPatch={handleHostPatch}
-          onClose={() => setOverlay(null)}
+          onDelete={handleDeleteFlock}
+          onClose={closeOverlay}
         />
       )}
 

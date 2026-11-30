@@ -46,16 +46,20 @@ export interface PartitionedChildren {
  */
 export function partitionThreadChildren(
   rootId: string,
-  children: readonly PublicSlotView[]
+  children: readonly PublicSlotView[],
+  rootAuthorId?: string
 ): PartitionedChildren {
   const pollOptions: PublicSlotView[] = [];
   const replies: PublicSlotView[] = [];
 
   for (const child of children) {
+    const matchesAuthor = !rootAuthorId || child.authorId === rootAuthorId;
     if (
       child.parentId === rootId &&
       !child.isMasked &&
-      isPollOptionContent(child.content)
+      matchesAuthor &&
+      isPollOptionContent(child.content) &&
+      pollOptions.length < MAX_POLL_OPTIONS
     ) {
       pollOptions.push(child);
     } else {

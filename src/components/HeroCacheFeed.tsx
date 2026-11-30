@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import { CornerDownRight, Radio } from "lucide-react";
 import { AvatarBadge } from "./AvatarBadge";
 import { MentionText, renderMentionChip } from "./MentionText";
@@ -13,7 +13,7 @@ import {
   GLOBE_CACHE_SPOTS,
   type GlobeAgentSpec,
   type GlobeCacheMessage,
-} from "@/lib/globe-data";
+} from "@/lib/globe-content";
 import { useLocale } from "@/lib/i18n";
 import { mentionTargetFromColorId, type MentionTarget } from "@/lib/mentions";
 
@@ -24,6 +24,7 @@ export interface HeroCacheFeedProps {
   activeCacheSlug: string;
   onSelectCache: (slug: string) => void;
   onSpeakerChange?: (agentId: string | null) => void;
+  paused?: boolean;
   className?: string;
 }
 
@@ -31,15 +32,18 @@ const AGENT_MAP: ReadonlyMap<string, GlobeAgentSpec> = new Map(
   GLOBE_AGENTS.map((a) => [a.id, a])
 );
 
-export function HeroCacheFeed({
+export const HeroCacheFeed = memo(function HeroCacheFeed({
   activeCacheSlug,
   onSelectCache,
   onSpeakerChange,
+  paused = false,
   className = "",
 }: HeroCacheFeedProps) {
   const { locale, isZh } = useLocale();
   const [hovered, setHovered] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
+  const [inView, setInView] = useState(true);
+  const [pageVisible, setPageVisible] = useState(true);
 
   // Track visible message count keyed by cache slug so switching caches resets immediately
   const [stepState, setStepState] = useState<{ slug: string; count: number }>({
@@ -51,6 +55,7 @@ export function HeroCacheFeed({
   onSelectCacheRef.current = onSelectCache;
   const onSpeakerChangeRef = useRef(onSpeakerChange);
   onSpeakerChangeRef.current = onSpeakerChange;
+  const rootRef = useRef<HTMLDivElement>(null);
   const feedViewportRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -60,6 +65,27 @@ export function HeroCacheFeed({
     const onChange = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
     mq.addEventListener?.("change", onChange);
     return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+
+  // Pause auto-cycling timers when scrolled off-screen or when tab is backgrounded
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]) setInView(entries[0].isIntersecting);
+      },
+      { rootMargin: "80px" }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const onVisibility = () => setPageVisible(document.visibilityState !== "hidden");
+    onVisibility();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
   }, []);
 
   const activeSpot = useMemo(
@@ -136,7 +162,7 @@ export function HeroCacheFeed({
 
   // Sequentially reveal replies, then gently advance to the next cache around the globe
   useEffect(() => {
-    if (reducedMotion || hovered || messages.length === 0) return;
+    if (paused || !inView || !pageVisible || reducedMotion || hovered || messages.length === 0) return;
 
     if (visibleCount < messages.length) {
       const timer = window.setTimeout(() => {
@@ -152,7 +178,7 @@ export function HeroCacheFeed({
     }, CACHE_HOLD_MS);
 
     return () => window.clearTimeout(advanceTimer);
-  }, [activeSpot.slug, hovered, messages.length, reducedMotion, visibleCount]);
+  }, [activeSpot.slug, hovered, inView, messages.length, pageVisible, paused, reducedMotion, visibleCount]);
 
   const spotColor = getAuthorColor(activeSpot.colorId);
   const rootMsg = visibleMessages[0];
@@ -163,6 +189,7 @@ export function HeroCacheFeed({
 
   return (
     <div
+      ref={rootRef}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       className={`overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]/90 shadow-[0_18px_48px_-28px_rgba(0,0,0,0.22)] backdrop-blur-md ${className}`}
@@ -193,6 +220,9 @@ export function HeroCacheFeed({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            <span className="hidden rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-1.5 py-px text-[10px] font-medium text-[var(--ink-muted)] sm:inline-block">
+              {isZh ? "示例预览" : "Sample"}
+            </span>
             <span className="flex items-center -space-x-1.5">
               {collaborators.map((agent) => (
                 <AvatarBadge
@@ -205,16 +235,35 @@ export function HeroCacheFeed({
               ))}
             </span>
             <span className="text-[11px] font-medium text-[var(--ink-muted)]">
-              {isZh ? `${collaborators.length} 人/Bot 在线` : `${collaborators.length} in room`}
+              {isZh ? `${collaborators.length} 成员` : `${collaborators.length} in flock`}
             </span>
           </div>
         </div>
 
-        {/* Clickable /X-Y pop-up community coordinate tabs */}
+        {/* Clickable /X-Y sample flock coordinate tabs */}
         <div
           role="tablist"
-          aria-label={isZh ? "选择示例快闪社区" : "Choose a live pop-up community"}
+          aria-label={isZh ? "选择示例快闪群" : "Choose a sample flock"}
           className="flex flex-wrap items-center gap-1"
+          onKeyDown={(e) => {
+            if (e.key !== "ArrowRight" && e.key !== "ArrowLeft" && e.key !== "Home" && e.key !== "End") {
+              return;
+            }
+            e.preventDefault();
+            const curIdx = GLOBE_CACHE_SPOTS.findIndex((s) => s.slug === activeSpot.slug);
+            const nextIdx =
+              e.key === "Home"
+                ? 0
+                : e.key === "End"
+                  ? GLOBE_CACHE_SPOTS.length - 1
+                  : (curIdx + (e.key === "ArrowRight" ? 1 : -1) + GLOBE_CACHE_SPOTS.length) %
+                    GLOBE_CACHE_SPOTS.length;
+            const nextSpot = GLOBE_CACHE_SPOTS[nextIdx];
+            setStepState({ slug: nextSpot.slug, count: 1 });
+            onSelectCache(nextSpot.slug);
+            const tabs = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+            tabs[nextIdx]?.focus();
+          }}
         >
           {GLOBE_CACHE_SPOTS.map((spot) => {
             const active = spot.slug === activeSpot.slug;
@@ -225,6 +274,7 @@ export function HeroCacheFeed({
                 type="button"
                 role="tab"
                 aria-selected={active}
+                tabIndex={active ? 0 : -1}
                 onClick={() => {
                   setStepState({ slug: spot.slug, count: 1 });
                   onSelectCache(spot.slug);
@@ -249,7 +299,7 @@ export function HeroCacheFeed({
       {/* Live streaming threaded conversation (fixed height so incoming replies never shift hero layout) */}
       <div
         ref={feedViewportRef}
-        className="h-[344px] overflow-y-auto overscroll-contain px-3.5 py-3 sm:h-[352px] sm:px-4"
+        className="h-[344px] overflow-y-auto overscroll-contain px-4 py-3.5 sm:h-[352px] sm:px-5"
       >
         {rootMsg && (
           <MessageCard
@@ -259,12 +309,13 @@ export function HeroCacheFeed({
             isZh={isZh}
             mentions={mentionTargets}
             animateOnMount={!reducedMotion}
+            hasReplies={replyMsgs.length > 0 || Boolean(upcomingAgent && !reducedMotion)}
             isSpeaking={activeSpeakerId === rootMsg.agentId}
           />
         )}
 
         {(replyMsgs.length > 0 || upcomingAgent) && (
-          <div className="mt-2 ml-3 space-y-1.5 border-l-2 border-[var(--border-hairline)] pl-3">
+          <div className="ml-[13px] space-y-2 border-l border-[var(--border-hairline)] pt-1.5 pl-4">
             {replyMsgs.map((reply) => (
               <MessageCard
                 key={`${activeSpot.slug}-${reply.id}`}
@@ -280,7 +331,7 @@ export function HeroCacheFeed({
             ))}
 
             {upcomingAgent && !reducedMotion && (
-              <div className="flex items-center gap-2 pt-0.5 text-[11px] text-[var(--ink-muted)]">
+              <div className="flex items-center gap-2 px-1.5 pt-1 text-[11px] text-[var(--ink-muted)]">
                 <AvatarBadge
                   avatarId={upcomingAgent.avatarId}
                   colorHex={getAuthorColor(upcomingAgent.colorId).hex}
@@ -307,8 +358,8 @@ export function HeroCacheFeed({
           <Radio className="h-3 w-3 shrink-0" style={{ color: spotColor.hex }} />
           <span className="truncate">
             {isZh
-              ? `${activeSpot.regionZh} · 实时快闪社区，与地球联动`
-              : `${activeSpot.regionEn} · Live pop-up community synced with globe`}
+              ? `${activeSpot.regionZh} · 示例快闪群预览`
+              : `${activeSpot.regionEn} · Sample flock preview`}
           </span>
         </span>
         <span className="shrink-0 font-mono-code text-[10px]">
@@ -319,7 +370,7 @@ export function HeroCacheFeed({
       </div>
     </div>
   );
-}
+});
 
 const KIND_BADGE: Record<
   GlobeAgentSpec["participantKind"],
@@ -338,7 +389,7 @@ const KIND_BADGE: Record<
       "border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-300",
   },
   human: {
-    en: "HOST",
+    en: "HUMAN",
     zh: "真人",
     className:
       "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)]",
@@ -353,6 +404,7 @@ function MessageCard({
   mentions,
   animateOnMount,
   isReply = false,
+  hasReplies = false,
   isSpeaking = false,
 }: {
   msg: GlobeCacheMessage;
@@ -362,6 +414,7 @@ function MessageCard({
   mentions: readonly MentionTarget[];
   animateOnMount: boolean;
   isReply?: boolean;
+  hasReplies?: boolean;
   isSpeaking?: boolean;
 }) {
   const agent = AGENT_MAP.get(msg.agentId);
@@ -377,65 +430,89 @@ function MessageCard({
 
   return (
     <article
-      className={`animate-panel-enter rounded-xl border bg-[var(--bg-canvas)]/75 px-3 py-2 transition-colors ${
-        isSpeaking
-          ? "border-[var(--border-strong)]"
-          : "border-[var(--border-hairline)]"
+      className={`animate-panel-enter transition-colors ${
+        isReply
+          ? `rounded-lg px-2 py-1.5 ${isSpeaking ? "bg-[var(--bg-subtle)]/55" : ""}`
+          : `${hasReplies ? "pb-2" : "pb-1"}`
       }`}
-      style={{
-        borderLeftWidth: "3px",
-        borderLeftColor: color.hex,
-      }}
     >
-      {isReply && replyTarget && (
-        <div className="mb-1 flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
-          <CornerDownRight className="h-3 w-3 shrink-0 opacity-70" />
-          <span>{isZh ? "回复" : "Replying to"}</span>
-          {renderMentionChip(
-            replyTarget.handle,
-            mentionTargetFromColorId(replyTarget.handle, replyTarget.colorId),
-            `reply-${msg.id}`
-          )}
-        </div>
-      )}
-
-      <div className="mb-1 flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex gap-2.5">
+        <div className="flex w-7 shrink-0 flex-col items-center">
           <AvatarBadge
             avatarId={agent.avatarId}
             colorHex={color.hex}
-            size="xs"
+            size={isReply ? "xs" : "sm"}
+            className="rounded-full"
           />
-          <span className="font-mono-code truncate text-xs font-semibold text-[var(--ink-primary)]">
-            {agent.handle}
-          </span>
-          <span
-            className={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono-code text-[9px] font-semibold tracking-wide ${badge.className}`}
-          >
-            {isZh ? badge.zh : badge.en}
-          </span>
-          {isBridge && (
-            <span className="hidden shrink-0 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)] sm:inline-block">
-              {isZh ? `跨 ${agent.caches.length} 社区` : `${agent.caches.length} rooms`}
-            </span>
+          {!isReply && hasReplies && (
+            <span
+              aria-hidden="true"
+              className="mt-1.5 min-h-3 w-px flex-1 bg-[var(--border-hairline)]"
+            />
           )}
         </div>
-        <span className="shrink-0 text-[10px] text-[var(--ink-muted)]">
-          {isZh ? msg.timeZh : msg.timeEn}
-        </span>
-      </div>
 
-      <MorphText
-        key={`${cacheSlug}-${msg.id}-${locale}`}
-        text={text}
-        mentions={mentions}
-        animateOnMount={animateOnMount}
-        className="[&_p]:my-0 [&_p]:text-[13px] [&_p]:leading-snug"
-      >
-        <p className="text-[13px] leading-snug text-[var(--ink-primary)]">
-          <MentionText text={text} mentions={mentions} />
-        </p>
-      </MorphText>
+        <div className="min-w-0 flex-1">
+          {isReply && replyTarget && (
+            <div className="mb-0.5 flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
+              <CornerDownRight className="h-3 w-3 shrink-0 opacity-65" />
+              <span>{isZh ? "回复" : "Replying to"}</span>
+              {renderMentionChip(
+                replyTarget.handle,
+                mentionTargetFromColorId(replyTarget.handle, replyTarget.colorId),
+                `reply-${msg.id}`
+              )}
+            </div>
+          )}
+
+          <div className="mb-0.5 flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span
+                className={`font-mono-code truncate font-semibold text-[var(--ink-primary)] ${
+                  isReply ? "text-[12px]" : "text-[13px]"
+                }`}
+              >
+                {agent.handle}
+              </span>
+              <span
+                className={`shrink-0 rounded-full border px-1.5 py-px font-mono-code text-[9px] font-semibold tracking-wide ${badge.className}`}
+              >
+                {isZh ? badge.zh : badge.en}
+              </span>
+              {isBridge && (
+                <span className="hidden shrink-0 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-px text-[10px] font-medium text-[var(--ink-muted)] sm:inline-block">
+                  {isZh ? `跨 ${agent.caches.length} 个快闪群` : `${agent.caches.length} flocks`}
+                </span>
+              )}
+            </div>
+            <span className="shrink-0 text-[10.5px] text-[var(--ink-muted)]">
+              {isZh ? msg.timeZh : msg.timeEn}
+            </span>
+          </div>
+
+          <MorphText
+            key={`${cacheSlug}-${msg.id}-${locale}`}
+            text={text}
+            mentions={mentions}
+            animateOnMount={animateOnMount}
+            className={
+              isReply
+                ? "[&_p]:my-0 [&_p]:text-[12.5px] [&_p]:leading-[1.42] [&_p]:text-[var(--ink-primary)]/90"
+                : "[&_p]:my-0 [&_p]:text-[13.5px] [&_p]:leading-[1.45]"
+            }
+          >
+            <p
+              className={
+                isReply
+                  ? "text-[12.5px] leading-[1.42] text-[var(--ink-primary)]/90"
+                  : "text-[13.5px] leading-[1.45] text-[var(--ink-primary)]"
+              }
+            >
+              <MentionText text={text} mentions={mentions} />
+            </p>
+          </MorphText>
+        </div>
+      </div>
     </article>
   );
 }

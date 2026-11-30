@@ -115,7 +115,7 @@ function isBlockStart(line: string): boolean {
   );
 }
 
-export function SimpleMarkdown({
+export const SimpleMarkdown = React.memo(function SimpleMarkdown({
   content,
   className = "",
   mentions,
@@ -171,7 +171,12 @@ export function SimpleMarkdown({
             ? "mt-3 mb-1 text-sm font-semibold tracking-tight text-[var(--ink-primary)]"
             : "mt-2.5 mb-1 text-xs font-semibold uppercase tracking-wide text-[var(--ink-secondary)]";
       blocks.push(
-        <div key={key++} className={cls}>
+        <div
+          key={key++}
+          role="heading"
+          aria-level={Math.min(level + 2, 6)}
+          className={cls}
+        >
           {renderInline(text, mentions)}
         </div>
       );
@@ -259,7 +264,7 @@ export function SimpleMarkdown({
         const rawItem = lines[i].replace(/^\s*\d+\.\s+/, "");
         items.push(
           <li key={i} className="ml-5 list-decimal leading-relaxed">
-            {renderInline(rawItem)}
+            {renderInline(rawItem, mentions)}
           </li>
         );
         i++;
@@ -301,4 +306,4 @@ export function SimpleMarkdown({
       {blocks}
     </div>
   );
-}
+});

@@ -20,19 +20,21 @@ import type { MentionTarget } from "@/lib/mentions";
 import { MAX_POST_LENGTH, type PublicSlotView } from "@/lib/types";
 import { AvatarBadge } from "./AvatarBadge";
 import { CharLimitIndicator } from "./CharLimitIndicator";
+import { EmojiPickerButton } from "./EmojiPickerButton";
 import { MentionText } from "./MentionText";
 import { MorphText } from "./MorphText";
 import { RedlineText } from "./RedlineText";
 
 interface AuthorCardProps {
   slot: PublicSlotView;
+  rootId?: string;
   pollOptions?: readonly PublicSlotView[];
   mentions?: readonly MentionTarget[];
   isHostViewer: boolean;
   isFrozen: boolean;
   votingEnabled: boolean;
-  votesRemaining: number | null;
   isReply?: boolean;
+  replyDepth?: 0 | 1 | 2;
   hasThreadBelow?: boolean;
   replyToName?: string | null;
   replyCount?: number;
@@ -40,28 +42,32 @@ interface AuthorCardProps {
   isReplying?: boolean;
   onAvatarClick?: () => void;
   onReplyClick?: () => void;
+  onReplySlot?: (slotId: string, rootId: string, displayName: string) => void;
   onSaveRedline?: (postId: string, nextContent: string) => Promise<boolean>;
   onToggleVote: (slotId: string) => void;
   onToggleHide?: (slotId: string, hide: boolean) => void;
   onShowToast: (msg: string) => void;
 }
 
-const maskedWidths = {
-  empty: [],
-  short: ["75%", "44%"],
-  medium: ["94%", "83%", "58%"],
-  long: ["96%", "86%", "92%", "77%", "51%"],
-};
+const LIKE_SPARKS = [
+  { x: "0px", y: "-14px", color: "#f43f5e", delay: "0ms" },
+  { x: "12px", y: "-7px", color: "#E0673D", delay: "25ms" },
+  { x: "12px", y: "7px", color: "#18B48B", delay: "40ms" },
+  { x: "0px", y: "14px", color: "#f43f5e", delay: "15ms" },
+  { x: "-12px", y: "7px", color: "#f59e0b", delay: "35ms" },
+  { x: "-12px", y: "-7px", color: "#18B48B", delay: "20ms" },
+] as const;
 
-export function AuthorCard({
+export const AuthorCard = React.memo(function AuthorCard({
   slot,
+  rootId,
   pollOptions = [],
   mentions,
   isHostViewer,
   isFrozen,
   votingEnabled,
-  votesRemaining,
   isReply = false,
+  replyDepth,
   hasThreadBelow = false,
   replyToName,
   replyCount = 0,
@@ -69,6 +75,7 @@ export function AuthorCard({
   isReplying = false,
   onAvatarClick,
   onReplyClick,
+  onReplySlot,
   onSaveRedline,
   onToggleVote,
   onToggleHide,
@@ -79,20 +86,20 @@ export function AuthorCard({
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [wasMasked, setWasMasked] = useState(slot.isMasked);
-  const canReply = !isFrozen && Boolean(onReplyClick);
+  const [likeBurstKey, setLikeBurstKey] = useState(0);
+  const [showLikeBurst, setShowLikeBurst] = useState(false);
+  const canReply = !isFrozen && Boolean(onReplyClick || onReplySlot);
   const canEdit = slot.isMine && !isFrozen && Boolean(onSaveRedline);
-  const isEditing = canEdit && !slot.isMasked && draft !== null;
+  const isEditing = canEdit && draft !== null;
   const draftLength = (draft ?? "").replace(/\r\n/g, "\n").length;
   const draftOverLimit = draftLength > MAX_POST_LENGTH;
-  const edited = !slot.isMasked && hasRedlineEdits(slot.originalContent, slot.content);
-  const voteLimited = !slot.votedByMe && votesRemaining === 0;
+  const edited = hasRedlineEdits(slot.originalContent, slot.content);
   const voteLabel = slot.votedByMe
     ? (isZh ? "取消赞" : "Unlike")
-    : voteLimited
-      ? (isZh ? "票数已用完" : "Vote limit reached")
-      : (isZh ? "点赞" : "Like");
+    : (isZh ? "点赞" : "Like");
   const editButtonRef = useRef<HTMLButtonElement>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const likeBurstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const pollSummary = useMemo(
     () => (pollOptions.length >= 2 ? computePollSummary(pollOptions) : null),
@@ -106,12 +113,40 @@ export function AuthorCard({
   }, [copied]);
 
   useEffect(() => {
-    if (slot.isMasked) {
-      setWasMasked(true);
-    } else if (wasMasked) {
-      setWasMasked(false);
+    return () => {
+      if (likeBurstTimerRef.current) clearTimeout(likeBurstTimerRef.current);
+    };
+  }, []);
+
+  const handleLikeClick = () => {
+    if (!slot.votedByMe) {
+      if (likeBurstTimerRef.current) clearTimeout(likeBurstTimerRef.current);
+      setLikeBurstKey((k) => k + 1);
+      setShowLikeBurst(true);
+      likeBurstTimerRef.current = setTimeout(() => {
+        setShowLikeBurst(false);
+      }, 620);
+    } else {
+      setShowLikeBurst(false);
     }
-  }, [slot.isMasked, wasMasked]);
+    onToggleVote(slot.id);
+  };
+
+  const insertDraftEmoji = (emoji: string) => {
+    const current = draft ?? "";
+    const el = editTextareaRef.current;
+    const start = el?.selectionStart ?? current.length;
+    const end = el?.selectionEnd ?? current.length;
+    const next = `${current.slice(0, start)}${emoji}${current.slice(end)}`;
+    const nextCaret = start + emoji.length;
+    setDraft(next);
+    requestAnimationFrame(() => {
+      const textarea = editTextareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      textarea.setSelectionRange(nextCaret, nextCaret);
+    });
+  };
 
   const handleCopy = async () => {
     try {
@@ -141,30 +176,51 @@ export function AuthorCard({
     }
   };
 
-  const bodyTextClass = isReply
-    ? "text-[13.5px] leading-[1.42] text-[var(--ink-primary)]/90 [&_p]:my-0 [&_p]:text-[13.5px] [&_p]:leading-[1.42] [&_ul]:text-[13.5px] [&_ol]:text-[13.5px]"
-    : "text-[15px] leading-[1.45] [&_p]:my-0 [&_p]:text-[15px] [&_p]:leading-[1.45] [&_ul]:text-[15px] [&_ol]:text-[15px]";
+  const depth: 0 | 1 | 2 = replyDepth ?? (isReply ? 1 : 0);
+  const isNestedReply = depth > 0;
+  const isDeepReply = depth >= 2;
+
+  const bodyTextClass = isDeepReply
+    ? "text-[13px] leading-[1.4] text-[var(--ink-primary)]/88 [&_p]:my-0 [&_p]:text-[13px] [&_p]:leading-[1.4] [&_ul]:text-[13px] [&_ol]:text-[13px]"
+    : isNestedReply
+      ? "text-[13.5px] leading-[1.42] text-[var(--ink-primary)]/90 [&_p]:my-0 [&_p]:text-[13.5px] [&_p]:leading-[1.42] [&_ul]:text-[13.5px] [&_ol]:text-[13.5px]"
+      : "text-[15px] leading-[1.45] [&_p]:my-0 [&_p]:text-[15px] [&_p]:leading-[1.45] [&_ul]:text-[15px] [&_ol]:text-[15px]";
+
+  const articleSpacingClass = isDeepReply
+    ? "rounded-lg px-1.5 py-1 hover:bg-[var(--bg-subtle)]/45 sm:px-2"
+    : isNestedReply
+      ? `rounded-xl px-2 pt-1.5 hover:bg-[var(--bg-subtle)]/45 sm:px-2.5 ${
+          hasThreadBelow ? "pb-0" : "pb-1.5"
+        }`
+      : `px-3.5 pt-3 hover:bg-[var(--bg-subtle)]/35 sm:px-4 ${
+          hasThreadBelow ? "pb-0" : "pb-3"
+        }`;
+
+  const avatarSize = isDeepReply ? "xs" : isNestedReply ? "sm" : "md";
+  const avatarGutterClass = isDeepReply
+    ? "w-5 pt-0.5"
+    : isNestedReply
+      ? "w-6 pt-0.5 sm:w-7"
+      : "w-9 sm:w-10";
 
   return (
     <article
       data-slot-id={slot.id}
-      className={`group relative transition-colors ${
-        isReply
-          ? "rounded-xl px-2 py-1.5 hover:bg-[var(--bg-subtle)]/45 sm:px-2.5"
-          : `px-3.5 pt-3 hover:bg-[var(--bg-subtle)]/35 sm:px-4 ${
-              hasThreadBelow ? "pb-0" : "pb-3"
-            }`
-      } ${isNew ? "animate-post-pop" : ""} ${
-        slot.isHidden ? "opacity-55" : ""
-      }`}
+      className={`group relative transition-colors ${articleSpacingClass} ${
+        isNew ? "animate-post-pop" : ""
+      } ${slot.isHidden ? "opacity-55" : ""}`}
     >
-      <div className={`flex ${isReply ? "gap-2 sm:gap-2.5" : "gap-2.5 sm:gap-3"}`}>
+      <div
+        className={`flex ${
+          isDeepReply
+            ? "gap-2"
+            : isNestedReply
+              ? "gap-2 sm:gap-2.5"
+              : "gap-2.5 sm:gap-3"
+        }`}
+      >
         {/* Left Avatar Gutter + Thread Connector */}
-        <div
-          className={`flex shrink-0 flex-col items-center ${
-            isReply ? "w-6 pt-0.5 sm:w-7" : "w-9 sm:w-10"
-          }`}
-        >
+        <div className={`flex shrink-0 flex-col items-center ${avatarGutterClass}`}>
           {slot.isMine && onAvatarClick ? (
             <button
               type="button"
@@ -178,7 +234,7 @@ export function AuthorCard({
                 avatarId={slot.avatarId ?? undefined}
                 isAgent={slot.isAgent}
                 colorHex={hex}
-                size={isReply ? "sm" : "md"}
+                size={avatarSize}
                 className="rounded-full"
               />
             </button>
@@ -188,31 +244,41 @@ export function AuthorCard({
               avatarId={slot.avatarId ?? undefined}
               isAgent={slot.isAgent}
               colorHex={hex}
-              size={isReply ? "sm" : "md"}
+              size={avatarSize}
               className="rounded-full"
             />
           )}
-          {!isReply && hasThreadBelow && (
+          {!isDeepReply && hasThreadBelow && (
             <span
               aria-hidden="true"
-              className="mt-1.5 min-h-3 w-0.5 flex-1 rounded-t-full"
+              className={`mt-1.5 flex-1 rounded-t-full ${
+                isNestedReply ? "min-h-2 w-[1.5px]" : "min-h-3 w-0.5"
+              }`}
               style={{
-                backgroundColor: `color-mix(in srgb, ${hex} 26%, var(--border-hairline))`,
+                backgroundColor: `color-mix(in srgb, ${hex} ${
+                  isNestedReply ? "20%" : "26%"
+                }, var(--border-hairline))`,
               }}
             />
           )}
         </div>
 
         {/* Right Post Body */}
-        <div className={`min-w-0 flex-1 ${!isReply && hasThreadBelow ? "pb-2" : ""}`}>
+        <div
+          className={`min-w-0 flex-1 ${
+            !isDeepReply && hasThreadBelow ? (isNestedReply ? "pb-1.5" : "pb-2") : ""
+          }`}
+        >
           {/* Author Header Line */}
           <header className="flex items-start justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-snug">
               <span
                 className={`min-w-0 truncate tracking-[-0.01em] ${
-                  isReply
-                    ? "text-[13px] font-semibold text-[var(--ink-primary)]/90"
-                    : "text-[14px] font-bold text-[var(--ink-primary)] sm:text-[15px]"
+                  isDeepReply
+                    ? "text-[12.5px] font-semibold text-[var(--ink-primary)]/85"
+                    : isNestedReply
+                      ? "text-[13px] font-semibold text-[var(--ink-primary)]/90"
+                      : "text-[14px] font-bold text-[var(--ink-primary)] sm:text-[15px]"
                 }`}
                 title={slot.displayName}
               >
@@ -274,7 +340,7 @@ export function AuthorCard({
                     : isZh ? "隐藏帖子" : "Hide post"
                 }
                 className={`-mr-1 -mt-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-95 ${
-                  isReply ? "h-6 w-6" : "h-7 w-7"
+                  isReply ? "h-9 w-9 sm:h-6 sm:w-6" : "h-9 w-9 sm:h-7 sm:w-7"
                 }`}
               >
                 {slot.isHidden ? (
@@ -294,24 +360,9 @@ export function AuthorCard({
             </p>
           )}
 
-          {/* Post Content / Masked / Redline Editor */}
+          {/* Post Content / Edit History Editor */}
           <div className={isReply ? "mt-0.5" : "mt-1"}>
-            {slot.isMasked ? (
-              <div
-                role="img"
-                aria-label={isZh ? "揭晓后可查看内容" : "Content visible after reveal"}
-                className="space-y-1.5 py-1"
-              >
-                {maskedWidths[slot.maskedSize ?? "short"].map((width, index) => (
-                  <div
-                    aria-hidden="true"
-                    key={index}
-                    style={{ width }}
-                    className={`${isReply ? "h-2" : "h-2.5"} rounded-full bg-[var(--bg-hover)] blur-[0.7px]`}
-                  />
-                ))}
-              </div>
-            ) : isEditing ? (
+            {isEditing ? (
               <form
                 onSubmit={saveEdit}
                 onKeyDown={(event) => {
@@ -328,6 +379,7 @@ export function AuthorCard({
                 className="mt-1 space-y-2"
               >
                 <textarea
+                  ref={editTextareaRef}
                   autoFocus
                   rows={3}
                   maxLength={4_000}
@@ -339,11 +391,14 @@ export function AuthorCard({
                   }`}
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[11px] text-[var(--ink-muted)]">
-                    {isZh
-                      ? "原文保留删除线 · 新增内容标红显示"
-                      : "Original stays struck through · edits show in red"}
-                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <EmojiPickerButton compact onSelect={insertDraftEmoji} />
+                    <p className="text-[11px] text-[var(--ink-muted)]">
+                      {isZh
+                        ? "原文保留删除线 · 修改内容高亮留痕"
+                        : "Original stays struck through · edits stay visible"}
+                    </p>
+                  </div>
                   <div className="ml-auto flex items-center gap-2">
                     <CharLimitIndicator length={draftLength} />
                     <button
@@ -367,7 +422,7 @@ export function AuthorCard({
               <MorphText
                 text={slot.content}
                 mentions={mentions}
-                animateOnMount={isNew || wasMasked}
+                animateOnMount={isNew}
                 className={bodyTextClass}
               >
                 <RedlineText
@@ -380,8 +435,8 @@ export function AuthorCard({
             )}
           </div>
 
-          {/* Inline Twitter-style Poll Card */}
-          {pollSummary && !slot.isMasked && !isEditing && (
+          {/* Inline Live Poll Card */}
+          {pollSummary && !isEditing && (
             <div
               role="group"
               aria-label={isZh ? "投票选项" : "Poll options"}
@@ -391,9 +446,11 @@ export function AuthorCard({
                 const disabled =
                   isFrozen ||
                   !votingEnabled ||
-                  opt.slot.isHidden ||
-                  (!opt.votedByMe && !pollSummary.myVotedOptionId && votesRemaining === 0);
+                  opt.slot.isHidden;
                 const showFill = pollSummary.totalVotes > 0;
+                const fillRatio = showFill
+                  ? Math.max(opt.percent, opt.votes > 0 ? 4 : 0) / 100
+                  : 0;
                 return (
                   <button
                     key={opt.slot.id}
@@ -418,11 +475,11 @@ export function AuthorCard({
                     {/* Animated percentage bar (draft-paper hatch on selected choice) */}
                     <span
                       aria-hidden="true"
-                      className={`pointer-events-none absolute inset-y-0 left-0 rounded-r-lg transition-[width] duration-500 ease-out ${
+                      className={`pointer-events-none absolute inset-y-0 left-0 w-full origin-left rounded-r-lg transition-transform duration-500 ease-out motion-reduce:transition-none ${
                         opt.votedByMe ? "poll-bar-hatched" : ""
                       }`}
                       style={{
-                        width: showFill ? `${Math.max(opt.percent, opt.votes > 0 ? 4 : 0)}%` : "0%",
+                        transform: `scaleX(${fillRatio})`,
                         ...(opt.votedByMe
                           ? {}
                           : {
@@ -435,7 +492,7 @@ export function AuthorCard({
 
                     <span className="relative z-10 flex min-w-0 items-center gap-2">
                       <span
-                        className={`truncate ${
+                        className={`break-words leading-snug ${
                           opt.votedByMe || opt.isLeader
                             ? "font-semibold text-[var(--ink-primary)]"
                             : "font-medium text-[var(--ink-secondary)]"
@@ -475,18 +532,20 @@ export function AuthorCard({
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
-                  {!votingEnabled || isFrozen
-                    ? isZh ? "投票已关闭" : "Poll closed"
-                    : pollSummary.myVotedOptionId
-                      ? isZh ? "已投票 · 点击其他选项可改投" : "Voted · Tap another choice to switch"
-                      : isZh ? "点击选项直接投票" : "Tap a choice to vote"}
+                  {isFrozen
+                    ? isZh ? "快闪群已冻结" : "Flock frozen"
+                    : !votingEnabled
+                      ? isZh ? "投票已暂停" : "Polls paused"
+                      : pollSummary.myVotedOptionId
+                        ? isZh ? "已投票 · 点击其他选项可改投" : "Voted · Tap another choice to switch"
+                        : isZh ? "点击选项直接投票" : "Tap a choice to vote"}
                 </span>
               </p>
             </div>
           )}
 
           {/* Action Row */}
-          {!slot.isMasked && !isEditing && (
+          {!isEditing && (
             <footer
               className={`flex items-center ${
                 isReply
@@ -498,11 +557,17 @@ export function AuthorCard({
               {canReply && (
                 <button
                   type="button"
-                  onClick={onReplyClick}
+                  onClick={() => {
+                    if (onReplySlot) {
+                      onReplySlot(slot.id, rootId ?? slot.id, slot.displayName);
+                    } else {
+                      onReplyClick?.();
+                    }
+                  }}
                   aria-expanded={isReplying}
                   aria-label={isZh ? "回复" : "Reply"}
                   className={`group/btn inline-flex items-center gap-1 rounded-full transition active:scale-95 ${
-                    isReply ? "h-7 px-1.5 text-[11px]" : "h-8 px-2 text-xs"
+                    isReply ? "h-9 px-2 text-[11px] sm:h-7 sm:px-1.5" : "h-9 px-2.5 text-xs sm:h-8 sm:px-2"
                   } ${
                     isReplying
                       ? "bg-sky-500/12 font-semibold text-sky-600 dark:text-sky-400"
@@ -517,44 +582,78 @@ export function AuthorCard({
                 </button>
               )}
 
-              {/* Like / Upvote */}
-              {votingEnabled && (
-                <button
-                  type="button"
-                  aria-pressed={slot.votedByMe}
-                  aria-label={`${voteLabel} · ${isZh ? `${slot.voteCount} 赞` : `${slot.voteCount} likes`}`}
-                  title={voteLabel}
-                  disabled={isFrozen || slot.isHidden || voteLimited}
-                  onClick={() => onToggleVote(slot.id)}
-                  className={`inline-flex items-center gap-1 rounded-full transition active:scale-95 disabled:opacity-45 ${
-                    isReply ? "h-7 px-1.5 text-[11px]" : "h-8 px-2 text-xs"
-                  } ${
-                    slot.votedByMe
-                      ? "font-semibold text-rose-600 dark:text-rose-400"
-                      : "hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
-                  }`}
-                >
+              {/* Like (independent of polls, 1 per user per post) */}
+              <button
+                type="button"
+                aria-pressed={slot.votedByMe}
+                aria-label={`${voteLabel} · ${isZh ? `${slot.voteCount} 赞` : `${slot.voteCount} likes`}`}
+                title={voteLabel}
+                disabled={isFrozen || slot.isHidden}
+                onClick={handleLikeClick}
+                className={`group/like relative inline-flex items-center gap-1 rounded-full transition active:scale-95 disabled:opacity-45 ${
+                  isReply ? "h-9 px-2 text-[11px] sm:h-7 sm:px-1.5" : "h-9 px-2.5 text-xs sm:h-8 sm:px-2"
+                } ${
+                  slot.votedByMe
+                    ? "font-semibold text-rose-600 dark:text-rose-400"
+                    : "hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                }`}
+              >
+                <span className="relative inline-flex items-center justify-center">
+                  {showLikeBurst && (
+                    <>
+                      <span
+                        key={`ring-${likeBurstKey}`}
+                        aria-hidden="true"
+                        className="animate-like-ring pointer-events-none absolute inset-[-5px] rounded-full border-[1.5px] border-rose-500/75"
+                      />
+                      {LIKE_SPARKS.map((spark, idx) => (
+                        <span
+                          key={`spark-${likeBurstKey}-${idx}`}
+                          aria-hidden="true"
+                          className="animate-like-spark pointer-events-none absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full"
+                          style={
+                            {
+                              backgroundColor: spark.color,
+                              animationDelay: spark.delay,
+                              "--spark-x": spark.x,
+                              "--spark-y": spark.y,
+                            } as React.CSSProperties
+                          }
+                        />
+                      ))}
+                    </>
+                  )}
                   <Heart
+                    key={showLikeBurst ? `heart-${likeBurstKey}` : "heart-rest"}
                     aria-hidden="true"
-                    className={`${isReply ? "size-[14px]" : "size-[16px]"} ${
-                      slot.votedByMe ? "fill-current" : ""
+                    className={`transition-transform duration-150 group-hover/like:scale-110 ${
+                      isReply ? "size-[14px]" : "size-[16px]"
+                    } ${slot.votedByMe ? "fill-current" : ""} ${
+                      showLikeBurst ? "animate-like-heart" : ""
                     }`}
                   />
-                  {slot.voteCount > 0 && <span className="tabular-nums">{slot.voteCount}</span>}
-                </button>
-              )}
+                </span>
+                {slot.voteCount > 0 && (
+                  <span
+                    key={showLikeBurst ? `count-${likeBurstKey}` : "count-rest"}
+                    className={`tabular-nums ${showLikeBurst ? "animate-like-count" : ""}`}
+                  >
+                    {slot.voteCount}
+                  </span>
+                )}
+              </button>
 
-              {/* Edit (Redline) */}
+              {/* Edit (shows history) */}
               {canEdit && (
                 <button
                   ref={editButtonRef}
                   type="button"
                   onClick={() => setDraft(slot.content)}
                   disabled={saving}
-                  aria-label={isZh ? "编辑（标红留痕）" : "Edit with redline"}
-                  title={isZh ? "编辑（标红留痕）" : "Edit (redline diff)"}
+                  aria-label={isZh ? "编辑（保留修订记录）" : "Edit (shows history)"}
+                  title={isZh ? "编辑（保留修订记录）" : "Edit (shows history)"}
                   className={`inline-flex items-center gap-1 rounded-full transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-95 disabled:opacity-45 ${
-                    isReply ? "h-7 px-1.5 text-[11px]" : "h-8 px-2 text-xs"
+                    isReply ? "h-9 px-2 text-[11px] sm:h-7 sm:px-1.5" : "h-9 px-2.5 text-xs sm:h-8 sm:px-2"
                   }`}
                 >
                   <Pencil
@@ -578,13 +677,13 @@ export function AuthorCard({
                     : isZh ? "复制帖子" : "Copy post"
                 }
                 className={`inline-flex items-center gap-1 rounded-full transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-95 ${
-                  isReply ? "h-7 px-1.5 text-[11px]" : "h-8 px-2 text-xs"
+                  isReply ? "h-9 px-2 text-[11px] sm:h-7 sm:px-1.5" : "h-9 px-2.5 text-xs sm:h-8 sm:px-2"
                 }`}
               >
                 {copied ? (
                   <Check
                     aria-hidden="true"
-                    className={`${isReply ? "size-[13.5px]" : "size-[15px]"} text-emerald-600`}
+                    className={`${isReply ? "size-[13.5px]" : "size-[15px]"} text-emerald-600 dark:text-emerald-400`}
                   />
                 ) : (
                   <Copy
@@ -599,4 +698,4 @@ export function AuthorCard({
       </div>
     </article>
   );
-}
+});

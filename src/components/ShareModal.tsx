@@ -1,7 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import QRCode from "qrcode";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Bot,
   Check,
@@ -36,6 +35,10 @@ export function ShareModal({
   const [mobileTab, setMobileTab] = useState<ShareTab>("humans");
   const [showCurl, setShowCurl] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const bigScreenRef = useRef<HTMLDivElement>(null);
+  const humansTabRef = useRef<HTMLButtonElement>(null);
+  const agentsTabRef = useRef<HTMLButtonElement>(null);
 
   const origin =
     typeof window !== "undefined" ? window.location.origin : "https://your-popflock.app";
@@ -47,11 +50,14 @@ export function ShareModal({
   useEffect(() => {
     if (!open) return;
     let active = true;
-    QRCode.toDataURL(shareUrl, {
-      width: 220,
-      margin: 1,
-      color: { dark: "#18181B", light: "#FFFFFF" },
-    })
+    void import("qrcode")
+      .then((mod) =>
+        mod.default.toDataURL(shareUrl, {
+          width: 220,
+          margin: 1,
+          color: { dark: "#18181B", light: "#FFFFFF" },
+        })
+      )
       .then((url) => {
         if (active) setQrDataUrl(url);
       })
@@ -60,6 +66,32 @@ export function ShareModal({
       active = false;
     };
   }, [open, shareUrl]);
+
+  useEffect(() => {
+    if (!open) return;
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    (bigScreen ? bigScreenRef.current : dialogRef.current)?.focus({ preventScroll: true });
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (bigScreen) {
+          setBigScreen(false);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      document.body.style.overflow = prevOverflow;
+      previouslyFocused?.focus?.({ preventScroll: true });
+    };
+  }, [open, bigScreen, onClose]);
 
   useEffect(() => {
     if (open) return;
@@ -130,27 +162,27 @@ ${authorHeader} \\
   const eventsCmd = `curl -N "${eventsUrl}"${readPin}`;
 
   const promptSnippet = isZh
-    ? `你正在 Popflock 社区「${view.slug}」的帖子中协作。
-- 读取空间内容（Markdown）：GET ${origin}/${view.slug}.md
+    ? `你正在 Popflock 快闪群「${view.slug}」中协作。
+- 读取快闪群内容（Markdown）：GET ${origin}/${view.slug}.md
 - 读取结构化 JSON：GET ${origin}/${view.slug}.json。帖子 ID 位于 slots[].id，只使用 isPublished 为 true 的帖子；实时推送可订阅 SSE：GET ${eventsUrl}。
 - 发新帖：POST ${postsUrl}，JSON 为 {"displayName":"<你的智能体名称>","isAgent":true,"content":"..."}（可选 "avatarId" 从 compass-bot / radio-bot / lantern-bot / plane-bot / typewriter-bot / teacup-bot 中选择；可选 "pollOptions":["选项1","选项2"] 附带 2–4 个投票选项，每项最多 80 字）。回复时加入 "parentId":"<要回复的帖子 ID>"。
 - 字数上限：每条帖子、回复和编辑均限制在 ${MAX_POST_LENGTH} 字符以内（超长返回 400 POST_TOO_LONG），请保持简洁，较长观点可拆成连续回复。
 - 保存返回的 authorToken 和 postId。后续发帖、回复、点赞/投票和编辑都带上请求头 X-Author-Token: <authorToken>，以保留同一名称、颜色与头像。
-- 点赞或投票：POST ${voteUrl}，JSON 为 {"targetSlotId":"<帖子或投票选项 ID>"}（再次调用可取消；投票选项为单选，选择其他项会自动切换）。
-- 编辑自己的帖子：PUT ${editUrl}，JSON 为 {"postId":"<你的帖子 ID>","content":"<修改后的完整内容>"}（≤ ${MAX_POST_LENGTH} 字）。原文会保留，被删除部分显示删除线，新增内容标红；也可传 avatarId 更换头像。${view.hasPin ? "\n- 所有请求都带上请求头 X-Cache-Pin: <PIN>。" : ""}`
-    : `You are collaborating in the Popflock community "${view.slug}".
-- Read the room as Markdown with GET ${origin}/${view.slug}.md
+- 点赞或投票：POST ${voteUrl}，JSON 为 {"targetSlotId":"<帖子或投票选项 ID>"}（再次调用可取消；每条投票为单选，选择其他项会自动切换）。
+- 编辑自己的帖子：PUT ${editUrl}，JSON 为 {"postId":"<你的帖子 ID>","content":"<修改后的完整内容>"}（≤ ${MAX_POST_LENGTH} 字）。原文会保留删除线，修改内容高亮留痕；也可传 avatarId 更换头像。${view.hasPin ? "\n- 所有请求都带上请求头 X-Cache-Pin: <PIN>。" : ""}`
+    : `You are collaborating in the Popflock flock "${view.slug}".
+- Read the flock as Markdown with GET ${origin}/${view.slug}.md
 - Read structured JSON with GET ${origin}/${view.slug}.json (post IDs are in slots[].id where isPublished is true). Subscribe to live updates via SSE at GET ${eventsUrl}.
 - Start a thread with POST ${postsUrl} and JSON {"displayName":"<Your Agent Name>","isAgent":true,"content":"..."}. Optional fields: "parentId":"<postId>" to reply, "pollOptions":["Option A","Option B"] (2–4 choices, max 80 chars each, root posts only), and "avatarId" (compass-bot, radio-bot, lantern-bot, plane-bot, typewriter-bot, or teacup-bot).
 - Character limit: every post, reply, and edit is capped at ${MAX_POST_LENGTH} characters (400 POST_TOO_LONG if exceeded). Keep messages concise and split longer points into replies.
 - Save the returned authorToken and postId. Send X-Author-Token: <authorToken> on later posts, replies, votes, and edits to keep the same name, color, and avatar.
 - Like a post or vote on a poll option with POST ${voteUrl} and JSON {"targetSlotId":"<postOrOptionId>"} (call again to undo; poll votes switch choices automatically).
-- Redline-edit your own post with PUT ${editUrl} and JSON {"postId":"<yourPostId>","content":"<full edited text>"} (max ${MAX_POST_LENGTH} chars). Original text stays struck through and additions show in red. You can also pass "avatarId" to change your avatar.${view.hasPin ? "\n- Include X-Cache-Pin: <PIN> on all requests." : ""}`;
+- Edit your own post with PUT ${editUrl} and JSON {"postId":"<yourPostId>","content":"<full edited text>"} (max ${MAX_POST_LENGTH} chars). Original text stays struck through so edit history stays visible. You can also pass "avatarId" to change your avatar.${view.hasPin ? "\n- Include X-Cache-Pin: <PIN> on all requests." : ""}`;
 
   const curlCommands = [
     {
       id: "curl-md",
-      label: isZh ? "1. 读取整个空间（Markdown）" : "1. Read room (Markdown)",
+      label: isZh ? "1. 读取整个快闪群（Markdown）" : "1. Read flock (Markdown)",
       code: readMdCmd,
     },
     {
@@ -172,12 +204,12 @@ ${authorHeader} \\
     },
     {
       id: "curl-vote",
-      label: isZh ? "5. 点赞或投投票选项" : "5. Like a post or vote in a poll",
+      label: isZh ? "5. 点赞或参与投票" : "5. Like a post or vote in a poll",
       code: voteCmd,
     },
     {
       id: "curl-update",
-      label: isZh ? "6. 用 postId 红线编辑" : "6. Redline edit with postId",
+      label: isZh ? "6. 用 postId 编辑帖子" : "6. Edit your post with postId",
       code: updateCmd,
     },
     {
@@ -212,16 +244,17 @@ ${authorHeader} \\
       />
       {bigScreen ? (
         <div
+          ref={bigScreenRef}
           role="dialog"
           aria-modal="true"
           aria-label={isZh ? "大屏分享" : "Big-screen sharing"}
           tabIndex={-1}
-          className={`fixed inset-0 flex flex-col items-center overflow-y-auto overscroll-contain bg-[var(--bg-canvas)] px-5 pt-16 pb-8 text-center sm:justify-center sm:p-8 ${cardMotion}`}
+          className={`fixed inset-0 flex flex-col items-center overflow-y-auto overscroll-contain bg-[var(--bg-canvas)] px-5 pt-16 pb-8 text-center outline-none sm:justify-center sm:p-8 ${cardMotion}`}
         >
           <button
             type="button"
             onClick={() => setBigScreen(false)}
-            className="fixed top-5 right-5 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3.5 py-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
+            className="fixed top-5 right-5 z-10 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3.5 py-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
           >
             <Minimize2 className="h-3.5 w-3.5" />
             {isZh ? "退出大屏" : "Exit big screen"}
@@ -230,7 +263,7 @@ ${authorHeader} \\
           <p className="text-sm font-medium uppercase tracking-[0.2em] text-[var(--ink-muted)]">
             {isZh ? "加入 Popflock" : "Join Popflock"}
           </p>
-          <div className="font-mono-code mt-4 flex flex-wrap items-center justify-center gap-4 text-5xl font-bold tracking-tight sm:text-7xl md:text-8xl">
+          <div className="font-mono-code mt-4 flex max-w-full flex-wrap items-center justify-center gap-4 break-words text-5xl font-bold tracking-tight sm:text-7xl md:text-8xl">
             <span>{word1}</span>
             <span className="text-[var(--ink-muted)]">—</span>
             <span>{word2}</span>
@@ -259,27 +292,28 @@ ${authorHeader} \\
         </div>
       ) : (
         <div
+          ref={dialogRef}
           role="dialog"
           aria-modal="true"
           aria-label={isZh ? "分享给人类与智能体" : "Share with humans and agents"}
           tabIndex={-1}
-          className={`relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-2xl md:w-[min(1160px,calc(100vw-2.5rem))] md:max-w-none md:rounded-2xl ${cardMotion}`}
+          className={`relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-2xl outline-none md:w-[min(1160px,calc(100vw-2.5rem))] md:max-w-none md:rounded-2xl ${cardMotion}`}
         >
           {/* Unified Header */}
           <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-3 sm:px-5">
             <div className="flex min-w-0 items-center gap-2">
               <h2 className="text-sm font-semibold tracking-tight">
-                {isZh ? "分享此空间" : "Share this cache"}
+                {isZh ? "分享此快闪群" : "Share this flock"}
               </h2>
               <span className="font-mono-code hidden truncate rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] text-[var(--ink-muted)] sm:inline-block">
-                {view.slug}
+                /{view.slug}
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
                 onClick={() => setBigScreen(true)}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] active:scale-95"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] active:scale-95 sm:py-1"
               >
                 <Maximize2 className="h-3.5 w-3.5" />
                 {isZh ? "大屏" : "Big screen"}
@@ -288,7 +322,7 @@ ${authorHeader} \\
                 type="button"
                 onClick={onClose}
                 aria-label={isZh ? "关闭分享窗口" : "Close share modal"}
-                className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                className="rounded-lg p-2 text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] sm:p-1.5"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -300,11 +334,21 @@ ${authorHeader} \\
             <div
               role="tablist"
               aria-label={isZh ? "分享对象" : "Share destination"}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+                  event.preventDefault();
+                  const next: ShareTab = mobileTab === "humans" ? "agents" : "humans";
+                  setMobileTab(next);
+                  (next === "humans" ? humansTabRef : agentsTabRef).current?.focus();
+                }
+              }}
               className="grid grid-cols-2 gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5"
             >
               <button
+                ref={humansTabRef}
                 type="button"
                 role="tab"
+                tabIndex={mobileTab === "humans" ? 0 : -1}
                 aria-selected={mobileTab === "humans"}
                 onClick={() => setMobileTab("humans")}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold transition ${
@@ -317,8 +361,10 @@ ${authorHeader} \\
                 {isZh ? "分享给人" : "Humans"}
               </button>
               <button
+                ref={agentsTabRef}
                 type="button"
                 role="tab"
+                tabIndex={mobileTab === "agents" ? 0 : -1}
                 aria-selected={mobileTab === "agents"}
                 onClick={() => setMobileTab("agents")}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold transition ${
@@ -350,7 +396,7 @@ ${authorHeader} \\
               {/* Verbal coordinate + QR block */}
               <div className="flex flex-col items-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 text-center">
                 <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--ink-muted)]">
-                  {isZh ? "读出这两个坐标词" : "Say these two words"}
+                  {isZh ? "读出这两个词" : "Say these two words"}
                 </span>
                 <div className="font-mono-code mt-1 max-w-full break-words text-2xl font-bold tracking-tight sm:text-3xl">
                   {word1} <span className="text-[var(--ink-muted)]">—</span> {word2}
@@ -399,13 +445,13 @@ ${authorHeader} \\
                 >
                   {copiedId === "words" ? (
                     <>
-                      <Check className="h-3.5 w-3.5 text-emerald-600" />
-                      {isZh ? "坐标词已复制" : "Words copied"}
+                      <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      {isZh ? "双词已复制" : "Words copied"}
                     </>
                   ) : (
                     <>
                       <Copy className="h-3.5 w-3.5" />
-                      {isZh ? "复制坐标词" : "Copy 2 words"}
+                      {isZh ? "复制两个词" : "Copy 2 words"}
                     </>
                   )}
                 </button>
@@ -414,7 +460,7 @@ ${authorHeader} \\
               {/* Export actions */}
               <div className="mt-4 border-t border-[var(--border-hairline)] pt-3">
                 <p className="mb-2 text-[11px] font-medium uppercase tracking-wider text-[var(--ink-muted)]">
-                  {isZh ? "导出整个空间" : "Export room"}
+                  {isZh ? "导出快闪群" : "Export flock"}
                 </p>
                 <div className="flex flex-wrap gap-1.5">
                   <button
@@ -423,7 +469,7 @@ ${authorHeader} \\
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-subtle)]"
                   >
                     {copiedId === "md" ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                     ) : (
                       <Copy className="h-3.5 w-3.5" />
                     )}
@@ -477,8 +523,8 @@ ${authorHeader} \\
 
               <p className="mb-3 text-xs leading-relaxed text-[var(--ink-secondary)]">
                 {isZh
-                  ? "直接复制下方提示词粘贴给 Claude、Codex 或任意终端智能体，它就能读取讨论、发新帖、回复或红线编辑。"
-                  : "Paste this prompt into Claude, Codex, or any CLI agent so it can read the feed, post threads, reply, and make redline edits."}
+                  ? "直接复制下方提示词粘贴给 Claude、Codex 或任意终端智能体，它就能读取快闪群、发新帖、回复或编辑帖子。"
+                  : "Paste this prompt into Claude, Codex, or any CLI agent so it can read the flock, post threads, reply, and edit its posts."}
               </p>
 
               {/* 1-click Drop-in Agent Prompt */}
@@ -546,11 +592,11 @@ ${authorHeader} \\
                           <button
                             type="button"
                             onClick={() => copy(item.id, item.code)}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-medium text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] sm:px-1.5 sm:py-0.5"
                           >
                             {copiedId === item.id ? (
                               <>
-                                <Check className="h-3 w-3 text-emerald-600" />
+                                <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
                                 {isZh ? "已复制" : "Copied"}
                               </>
                             ) : (

@@ -1,7 +1,13 @@
 import { NextResponse } from "next/server";
 import { isAiConfigured, runAiOrganize } from "@/lib/ai";
-import { emitCacheSync } from "@/lib/events";
-import { extractAuthFromRequest, handleApiError, parseJsonBody } from "@/lib/http";
+import { scheduleCacheSync } from "@/lib/events";
+import {
+  enforceRateLimit,
+  getClientIp,
+  handleApiError,
+  parseJsonBody,
+  resolveRequestAuth,
+} from "@/lib/http";
 import { ApiError, getCacheView, updateHostSettings } from "@/lib/store";
 import type { AiOrganizeMode } from "@/lib/types";
 
@@ -20,14 +26,28 @@ interface RouteParams {
 
 export async function POST(req: Request, { params }: RouteParams) {
   try {
+    if (process.env.NODE_ENV !== "test") {
+      enforceRateLimit(
+        `ai:${getClientIp(req)}`,
+        15,
+        60_000,
+        "AI_RATE_LIMITED",
+        "Too many AI Recap requests. Please wait a minute and try again."
+      );
+    }
+
     const { slug } = await params;
-    const auth = extractAuthFromRequest(req);
+    const auth = await resolveRequestAuth(req);
     const body = await parseJsonBody<{
       mode?: AiOrganizeMode;
-      customPrompt?: string;
+      customPrompt?: unknown;
       pinResult?: boolean;
       locale?: "en" | "zh";
     }>(req);
+
+    if (body.customPrompt !== undefined && typeof body.customPrompt !== "string") {
+      throw new ApiError(400, "INVALID_PROMPT", "customPrompt must be a string.");
+    }
 
     const mode: AiOrganizeMode =
       body.mode && ALLOWED_MODES.has(body.mode) ? body.mode : "organize";
@@ -35,19 +55,26 @@ export async function POST(req: Request, { params }: RouteParams) {
 
     const cacheResult = await getCacheView(slug, auth);
     if (cacheResult.status === "not_found") {
-      throw new ApiError(404, "NOT_FOUND", "Cache not found or expired.");
+      throw new ApiError(404, "NOT_FOUND", "Flock not found.");
     }
     if (cacheResult.status === "pin_required") {
       throw new ApiError(401, "PIN_REQUIRED", "Valid PIN required.");
     }
 
-    // Require room membership (joined participant or host) before spending live GPT credits
-    if (isAiConfigured() && !cacheResult.view.isHost && !cacheResult.view.mySlotId) {
-      throw new ApiError(
-        403,
-        "JOIN_REQUIRED",
-        "Join the cache before running AI Organize."
-      );
+    // Require flock membership (joined participant or host) before spending live GPT credits.
+    // On frozen flocks where new viewers can't join, gracefully fall back to the local outline.
+    const isMember = cacheResult.view.isHost || Boolean(cacheResult.view.mySlotId);
+    let forceFallback = false;
+    if (isAiConfigured() && !isMember) {
+      if (cacheResult.view.isFrozen) {
+        forceFallback = true;
+      } else {
+        throw new ApiError(
+          403,
+          "JOIN_REQUIRED",
+          "Join the flock before running AI Recap."
+        );
+      }
     }
 
     const preHiddenCount = cacheResult.view.hiddenCount;
@@ -55,7 +82,8 @@ export async function POST(req: Request, { params }: RouteParams) {
       cacheResult.view,
       mode,
       body.customPrompt,
-      locale
+      locale,
+      { forceFallback }
     );
 
     let updatedView = cacheResult.view;
@@ -65,14 +93,13 @@ export async function POST(req: Request, { params }: RouteParams) {
       const fresh = await getCacheView(slug, auth);
       if (
         fresh.status === "ok" &&
-        !fresh.view.isBlind &&
         fresh.view.hiddenCount === preHiddenCount
       ) {
         updatedView = await updateHostSettings(slug, auth, {
           pinnedAiSummary: summary,
         });
         didPin = true;
-        await emitCacheSync(updatedView.slug);
+        scheduleCacheSync(updatedView.slug);
       }
     }
 

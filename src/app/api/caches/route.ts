@@ -1,25 +1,62 @@
 import { NextResponse } from "next/server";
-import { handleApiError, parseJsonBody } from "@/lib/http";
-import { createCache, type CreateCacheInput } from "@/lib/store";
+import { enforceRateLimit, getClientIp, handleApiError, parseJsonBody } from "@/lib/http";
+import { ApiError, createCache, getUserProfile, type CreateCacheInput } from "@/lib/store";
+import { getAuthenticatedUser } from "@/lib/supabase-server";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
   try {
+    if (process.env.NODE_ENV !== "test") {
+      enforceRateLimit(
+        `create:${getClientIp(req)}`,
+        20,
+        60_000,
+        "CREATE_RATE_LIMITED",
+        "Too many flocks created recently. Please wait a moment and try again."
+      );
+    }
+
     const body = await parseJsonBody<CreateCacheInput>(req);
+    if (body.prompt !== undefined && typeof body.prompt !== "string") {
+      throw new ApiError(400, "INVALID_PROMPT", "prompt must be a string.");
+    }
+    if (body.pin !== undefined && body.pin !== null && typeof body.pin !== "string") {
+      throw new ApiError(400, "INVALID_PIN", "pin must be a string or null.");
+    }
+    if (body.displayName !== undefined && typeof body.displayName !== "string") {
+      throw new ApiError(400, "INVALID_NAME", "displayName must be a string.");
+    }
+    if (
+      body.avatarId !== undefined &&
+      body.avatarId !== null &&
+      typeof body.avatarId !== "string"
+    ) {
+      throw new ApiError(400, "INVALID_AVATAR", "avatarId must be a string or null.");
+    }
+
+    const user = await getAuthenticatedUser();
+    const profile = user ? await getUserProfile(user.id) : null;
+
     const result = await createCache({
       prompt: body.prompt,
       pollOptions: Array.isArray(body.pollOptions)
         ? body.pollOptions.filter((v): v is string => typeof v === "string")
         : undefined,
-      pin: body.pin,
-      ttlHours: body.ttlHours,
-      displayName: body.displayName,
-      avatarId: typeof body.avatarId === "string" ? body.avatarId : undefined,
-      isAgent: body.isAgent,
-      isBlind: body.isBlind,
-      votingEnabled: body.votingEnabled,
-      maxVotesPerAuthor: body.maxVotesPerAuthor,
+      pin: body.pin ?? undefined,
+      ttlHours: typeof body.ttlHours === "number" ? body.ttlHours : undefined,
+      displayName:
+        body.displayName?.trim() ||
+        profile?.displayName?.trim() ||
+        user?.displayName ||
+        undefined,
+      avatarId:
+        typeof body.avatarId === "string" && body.avatarId.trim()
+          ? body.avatarId
+          : profile?.avatarId ?? undefined,
+      isAgent: body.isAgent === true,
+      votingEnabled: typeof body.votingEnabled === "boolean" ? body.votingEnabled : undefined,
+      ownerUserId: user?.id ?? null,
     });
 
     const res = NextResponse.json(result, { status: 201 });

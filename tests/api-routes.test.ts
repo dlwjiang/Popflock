@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as postCache } from "@/app/api/caches/route";
-import { GET as getCache, PUT as putCache } from "@/app/api/caches/[slug]/route";
+import { DELETE as deleteCacheRoute, GET as getCache, PUT as putCache } from "@/app/api/caches/[slug]/route";
 import { POST as postAi } from "@/app/api/caches/[slug]/ai/route";
-import { PATCH as patchHost } from "@/app/api/caches/[slug]/host/route";
+import { DELETE as deleteHost, PATCH as patchHost } from "@/app/api/caches/[slug]/host/route";
 import { POST as postEntry } from "@/app/api/caches/[slug]/posts/route";
 import { PUT as putSlot } from "@/app/api/caches/[slug]/slot/route";
 import { POST as postVote } from "@/app/api/caches/[slug]/vote/route";
@@ -167,29 +167,6 @@ describe("post and reply routes", () => {
     expect(await response.json()).toMatchObject({ code: "CACHE_FROZEN" });
   });
 
-  it("hides original and edited text in Blind Mode and blocks cross-author replies", async () => {
-    const { cache } = await createRoom({ isBlind: true });
-    const headers = { "X-Author-Token": cache.authorToken };
-    const root: CreatePostResult = await (await publish({ content: "Sealed origin" }, headers)).json();
-    const reply: CreatePostResult = await (await publish({
-      content: "Sealed reply", parentId: root.postId,
-    }, headers)).json();
-    await putCache(jsonRequest(location, "PUT", {
-      postId: reply.postId, content: "Changed reply",
-    }, headers), context);
-
-    const blocked = await publish({ content: "Cross-author reply", parentId: reply.postId });
-    expect(blocked.status).toBe(409);
-    expect(await blocked.json()).toMatchObject({ code: "BLIND_MODE_ACTIVE" });
-
-    const read = await getCache(new Request(location), context);
-    const view: PublicCacheView = await read.json();
-    expect(view.slots.find(({ id }) => id === reply.postId)).toMatchObject({
-      content: "", originalContent: null, editedAt: null, parentId: root.postId, isPublished: true,
-    });
-    expect(JSON.stringify(view)).not.toMatch(/Sealed reply|Changed reply/);
-  });
-
   it("groups replies with their thread and preserves deletions in exports and AI Organize", async () => {
     await createRoom({ displayName: "Unpublished host" });
     const root: CreatePostResult = await (await publish({ content: "Root post", displayName: "Maya" })).json();
@@ -228,9 +205,15 @@ describe("post and reply routes", () => {
     });
 
     vi.stubEnv("OPENAI_API_KEY", "test-api-key");
-    const fetchAi = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => Response.json({
-      choices: [{ message: { content: "Mock synthesis" } }],
-    }));
+    const fetchAi = vi.fn<
+      (url: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+    >(() =>
+      Promise.resolve(
+        Response.json({
+          choices: [{ message: { content: "Mock synthesis" } }],
+        })
+      )
+    );
     vi.stubGlobal("fetch", fetchAi);
     try {
       const configured = await postAi(jsonRequest(`${location}/ai`, "POST", { mode: "summary" }, {
@@ -411,18 +394,6 @@ describe("cache creation and exports", () => {
     expect(allowed.status).toBe(200);
     expect(allowed.headers.get("content-type")).toContain("text/markdown");
   });
-
-  it.each(["json", "md", "txt"])("redacts sealed content from the public %s export", async (format) => {
-    await createRoom({ isBlind: true });
-    const note = "Unrevealed north ridge coordinates";
-    expect((await writeNote(note)).status).toBe(201);
-
-    const response = await getCache(new Request(`${location}?format=${format}`), context);
-    expect(response.status).toBe(200);
-    const body = await response.text();
-    expect(body).toContain("Trail agent");
-    expect(body).not.toContain(note);
-  });
 });
 
 describe("agent updates and voting", () => {
@@ -520,7 +491,9 @@ describe("host controls and AI Organize", () => {
 
   it("generates the local AI outline and lets a host pin it", async () => {
     const { cache } = await createRoom();
-    expect((await writeNote("Survey the north ridge")).status).toBe(201);
+    const written = await writeNote("Survey the north ridge");
+    expect(written.status).toBe(201);
+    const agent: UpdateSlotResult = await written.json();
 
     const response = await postAi(jsonRequest(`${location}/ai`, "POST", {
       mode: "handoff", pinResult: true,
@@ -537,45 +510,98 @@ describe("host controls and AI Organize", () => {
     const read = await getCache(new Request(location), context);
     expect(await read.json()).toMatchObject({ pinnedAiSummary: result.summary });
 
-    // Enabling Blind Mode or hiding a lane clears any stale pinned AI summary
+    // Hiding a post clears any stale pinned AI summary
     await patchHost(jsonRequest(`${location}/host`, "PATCH", {
-      isBlind: true,
+      hideSlotId: agent.slotId,
     }, { "X-Host-Token": cache.hostToken }), context);
-    const blindRead = await getCache(new Request(location), context);
-    expect((await blindRead.json()).pinnedAiSummary).toBeNull();
+    const hiddenRead = await getCache(new Request(location), context);
+    expect((await hiddenRead.json()).pinnedAiSummary).toBeNull();
   });
 
-  it("rejects AI Organize during blind mode even for an author with an unmasked note, and succeeds after reveal", async () => {
-    const { cache } = await createRoom({ isBlind: true });
-    const note = "Sealed ridge proposal";
-    const written = await writeNote(note);
-    expect(written.status).toBe(201);
-    const agent: UpdateSlotResult = await written.json();
+  it("allows only the host to permanently delete a flock", async () => {
+    const { cache } = await createRoom({ prompt: "Temporary flock" });
+    const denied = await deleteHost(
+      new Request(`${location}/host`, {
+        method: "DELETE",
+        headers: { "X-Author-Token": cache.authorToken },
+      }),
+      context
+    );
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ code: "HOST_REQUIRED" });
 
-    const hostHeaders = { "X-Host-Token": cache.hostToken };
-    const deniedHost = await postAi(jsonRequest(`${location}/ai`, "POST", {
-      mode: "summary",
-    }, hostHeaders), context);
-    expect(deniedHost.status).toBe(400);
-    const error = await deniedHost.json();
-    expect(error).toMatchObject({ code: "AI_UNAVAILABLE", error: expect.stringMatching(/reveal/i) });
-    expect(JSON.stringify(error)).not.toContain(note);
+    const deleted = await deleteHost(
+      new Request(`${location}/host`, {
+        method: "DELETE",
+        headers: { "X-Host-Token": cache.hostToken },
+      }),
+      context
+    );
+    expect(deleted.status).toBe(200);
+    expect(await deleted.json()).toEqual({ deleted: true, slug });
 
-    // Even the author of the only non-empty note cannot run AI Organize while Blind Mode is active
-    const deniedAuthor = await postAi(jsonRequest(`${location}/ai`, "POST", {
-      mode: "summary",
-    }, { "X-Author-Token": agent.authorToken }), context);
-    expect(deniedAuthor.status).toBe(400);
-    expect(await deniedAuthor.json()).toMatchObject({ code: "AI_UNAVAILABLE" });
+    const afterDelete = await getCache(new Request(location), context);
+    expect(afterDelete.status).toBe(404);
 
-    const reveal = await patchHost(jsonRequest(`${location}/host`, "PATCH", {
-      isBlind: false,
-    }, hostHeaders), context);
-    expect(reveal.status).toBe(200);
-    const allowed = await postAi(jsonRequest(`${location}/ai`, "POST", { mode: "summary" }), context);
-    expect(allowed.status).toBe(200);
-    expect(await allowed.json()).toMatchObject({
-      summary: { mode: "summary", isFallback: true, content: expect.stringContaining(note) },
+    // Also works via DELETE /api/caches/[slug]
+    const second = await createRoom({ prompt: "Second flock" });
+    const deletedDirect = await deleteCacheRoute(
+      new Request(location, {
+        method: "DELETE",
+        headers: { "X-Host-Token": second.cache.hostToken },
+      }),
+      context
+    );
+    expect(deletedDirect.status).toBe(200);
+    expect((await getCache(new Request(location), context)).status).toBe(404);
+  });
+
+  it("keeps post likes independent when host pauses polls", async () => {
+    const { cache } = await createRoom();
+    const hostHeaders = { "X-Author-Token": cache.authorToken };
+    const postRes = await publish(
+      { content: "Where for dinner?", pollOptions: ["Tacos", "Ramen"] },
+      hostHeaders
+    );
+    expect(postRes.status).toBe(201);
+    const pollPost: CreatePostResult = await postRes.json();
+    const pollOption = pollPost.view.slots.find((s) => s.parentId === pollPost.postId)!;
+
+    // Pause polls
+    const pauseRes = await patchHost(
+      jsonRequest(`${location}/host`, "PATCH", { votingEnabled: false }, { "X-Host-Token": cache.hostToken }),
+      context
+    );
+    expect(pauseRes.status).toBe(200);
+
+    // New poll creation is blocked
+    const blockedPoll = await publish(
+      { content: "Another poll?", pollOptions: ["Yes", "No"] },
+      hostHeaders
+    );
+    expect(blockedPoll.status).toBe(403);
+    expect(await blockedPoll.json()).toMatchObject({ code: "POLLS_DISABLED" });
+
+    // Voting on a poll option is blocked
+    const blockedPollVote = await postVote(
+      jsonRequest(`${location}/vote`, "POST", { targetSlotId: pollOption.id }, hostHeaders),
+      context
+    );
+    expect(blockedPollVote.status).toBe(403);
+    expect(await blockedPollVote.json()).toMatchObject({ code: "VOTING_DISABLED" });
+
+    // Liking the regular post itself still works!
+    const allowedLike = await postVote(
+      jsonRequest(`${location}/vote`, "POST", { targetSlotId: pollPost.postId }, hostHeaders),
+      context
+    );
+    expect(allowedLike.status).toBe(200);
+    expect(await allowedLike.json()).toMatchObject({
+      view: {
+        slots: expect.arrayContaining([
+          expect.objectContaining({ id: pollPost.postId, voteCount: 1, votedByMe: true }),
+        ]),
+      },
     });
   });
 
@@ -587,5 +613,61 @@ describe("host controls and AI Organize", () => {
     const outsider = await postAi(jsonRequest(`${location}/ai`, "POST", { mode: "organize" }), context);
     expect(outsider.status).toBe(403);
     expect(await outsider.json()).toMatchObject({ code: "JOIN_REQUIRED" });
+  });
+
+  it("validates malformed JSON bodies, pinnedAiSummary schema, targetSlotId type, and JSON Accept negotiation", async () => {
+    const nullBodyRes = await postCache(
+      new Request(collection, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "null",
+      })
+    );
+    expect(nullBodyRes.status).toBe(400);
+
+    const arrayBodyRes = await postCache(
+      new Request(collection, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "[]",
+      })
+    );
+    expect(arrayBodyRes.status).toBe(400);
+
+    const { cache } = await createRoom({ prompt: "Validation check" });
+
+    // Reject malformed pinnedAiSummary on PATCH /host
+    const badSummaryRes = await patchHost(
+      jsonRequest(
+        `${location}/host`,
+        "PATCH",
+        { pinnedAiSummary: { mode: "invalid-mode", content: 123 } },
+        { "X-Host-Token": cache.hostToken }
+      ),
+      context
+    );
+    expect(badSummaryRes.status).toBe(400);
+
+    // Reject non-string targetSlotId on POST /vote
+    const badVoteRes = await postVote(
+      jsonRequest(
+        `${location}/vote`,
+        "POST",
+        { targetSlotId: 12345 },
+        { "X-Author-Token": cache.authorToken }
+      ),
+      context
+    );
+    expect(badVoteRes.status).toBe(400);
+
+    // Prioritize application/json when Accept lists both JSON and text/plain
+    const jsonPreferredRes = await getCache(
+      new Request(location, {
+        headers: { Accept: "application/json, text/plain, */*" },
+      }),
+      context
+    );
+    expect(jsonPreferredRes.status).toBe(200);
+    expect(jsonPreferredRes.headers.get("content-type")).toContain("application/json");
   });
 });

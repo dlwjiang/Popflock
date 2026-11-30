@@ -42,14 +42,31 @@ export function saveCacheCredentials(
 }
 
 export function clearCachePin(slug: string): void {
+  clearCacheCredentialField(slug, "pin");
+}
+
+export function clearCacheCredentialField(
+  slug: string,
+  field: keyof StoredCacheCredentials
+): void {
   const existing = loadCacheCredentials(slug);
-  delete existing.pin;
+  if (!(field in existing)) return;
+  delete existing[field];
   if (hasStorage()) {
     try {
       window.localStorage.setItem(`${CRED_PREFIX}${slug}`, JSON.stringify(existing));
     } catch {
       // ignore
     }
+  }
+}
+
+export function clearCacheCredentials(slug: string): void {
+  if (!hasStorage()) return;
+  try {
+    window.localStorage.removeItem(`${CRED_PREFIX}${slug}`);
+  } catch {
+    // ignore
   }
 }
 

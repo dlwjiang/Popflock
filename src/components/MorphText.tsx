@@ -124,10 +124,16 @@ export function MorphText({
     }
 
     const duration = computeMorphDuration(fromChars.length, targetChars.length);
-    const t0 = performance.now();
+    let t0 = performance.now();
+    let hiddenAt: number | null = null;
     let lastRenderKey = "";
 
     const tick = (now: number) => {
+      if (document.visibilityState === "hidden") {
+        rafRef.current = null;
+        return;
+      }
+
       const elapsed = now - t0;
       const progress = Math.min(1, elapsed / duration);
 
@@ -157,9 +163,31 @@ export function MorphText({
       rafRef.current = requestAnimationFrame(tick);
     };
 
-    rafRef.current = requestAnimationFrame(tick);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        hiddenAt = performance.now();
+        if (rafRef.current !== null) {
+          cancelAnimationFrame(rafRef.current);
+          rafRef.current = null;
+        }
+      } else if (hiddenAt !== null) {
+        t0 += performance.now() - hiddenAt;
+        hiddenAt = null;
+        if (rafRef.current === null) {
+          rafRef.current = requestAnimationFrame(tick);
+        }
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    if (document.visibilityState !== "hidden") {
+      rafRef.current = requestAnimationFrame(tick);
+    } else {
+      hiddenAt = t0;
+    }
 
     return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       if (rafRef.current !== null) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
