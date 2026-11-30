@@ -33,6 +33,7 @@ import { AuthorCard } from "./AuthorCard";
 import { AvatarBadge } from "./AvatarBadge";
 import { AvatarPickerModal } from "./AvatarPickerModal";
 import { BrandMark } from "./BrandMark";
+import { CharLimitIndicator } from "./CharLimitIndicator";
 import { HostDrawer } from "./HostDrawer";
 import { MentionText } from "./MentionText";
 import { PinGate } from "./PinGate";
@@ -65,11 +66,12 @@ import {
 } from "@/lib/polls";
 import type { HostPatchInput } from "@/lib/store";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
-import type {
-  AiOrganizeMode,
-  PinnedAiSummary,
-  PublicCacheView,
-  PublicSlotView,
+import {
+  MAX_POST_LENGTH,
+  type AiOrganizeMode,
+  type PinnedAiSummary,
+  type PublicCacheView,
+  type PublicSlotView,
 } from "@/lib/types";
 
 type SortMode = "mine" | "recent" | "votes";
@@ -91,6 +93,7 @@ const ZH_API_ERRORS: Record<string, string> = {
   PARENT_NOT_FOUND: "找不到要回复的帖子。",
   FORBIDDEN_POST: "只能编辑自己的帖子。",
   EMPTY_POST: "请先输入帖子内容。",
+  POST_TOO_LONG: "帖子最多 500 字，请精简后再发布。",
   INVALID_AUTHOR_TOKEN: "此空间的作者令牌无效。",
   INVALID_AVATAR: "无效的头像选择。",
   BLIND_MODE_ACTIVE: "盲写模式下，揭晓后才能对此帖进行投票或回复。",
@@ -277,8 +280,14 @@ function PostComposer({
       ? (isZh ? "写下你的回复…" : "Post your reply…")
       : (isZh ? "分享此刻的想法…" : "What's happening?"));
 
+  const normalizedLength = value.replace(/\r\n/g, "\n").length;
+  const isOverLimit = normalizedLength > MAX_POST_LENGTH;
   const validPollCount = pollOpen ? sanitizePollOptions(pollChoices).length : 0;
-  const canSubmit = !pending && Boolean(value.trim()) && (!pollOpen || validPollCount >= MIN_POLL_OPTIONS);
+  const canSubmit =
+    !pending &&
+    !isOverLimit &&
+    Boolean(value.trim()) &&
+    (!pollOpen || validPollCount >= MIN_POLL_OPTIONS);
 
   useLayoutEffect(() => {
     const input = inputRef.current;
@@ -315,7 +324,7 @@ function PostComposer({
         autoFocus={isReply}
         disabled={pending}
         rows={isReply ? 2 : 2}
-        maxLength={64_000}
+        maxLength={4_000}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         aria-label={label}
@@ -413,7 +422,8 @@ function PostComposer({
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-2">
+          <CharLimitIndicator length={normalizedLength} />
           {onCancel && (
             <button
               type="button"
@@ -868,7 +878,15 @@ function CacheRoomContent({ slug }: { slug: string }) {
     rawPollOptions?: string[]
   ) => {
     const current = currentViewRef.current;
-    if (!current || current.isFrozen || !content.trim() || postingRef.current) return false;
+    if (
+      !current ||
+      current.isFrozen ||
+      !content.trim() ||
+      content.replace(/\r\n/g, "\n").length > MAX_POST_LENGTH ||
+      postingRef.current
+    ) {
+      return false;
+    }
     const parent = current.slots.find((slot) => slot.id === parentId);
     if (parentId && (!parent?.isPublished || parent.isHidden || parent.isMasked)) return false;
 
@@ -993,7 +1011,14 @@ function CacheRoomContent({ slug }: { slug: string }) {
   const handleSaveRedline = (postId: string, content: string) => {
     const current = currentViewRef.current;
     const post = current?.slots.find((slot) => slot.id === postId);
-    if (current?.isFrozen || !post?.isMine || !post.isPublished) return Promise.resolve(false);
+    if (
+      current?.isFrozen ||
+      !post?.isMine ||
+      !post.isPublished ||
+      content.replace(/\r\n/g, "\n").length > MAX_POST_LENGTH
+    ) {
+      return Promise.resolve(false);
+    }
     const editedAt = new Date().toISOString();
     return queueRoomUpdate(
       (base) => ({

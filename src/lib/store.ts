@@ -12,15 +12,16 @@ import {
   MIN_POLL_OPTIONS,
   sanitizePollOptions,
 } from "./polls";
-import type {
-  AuthorColorId,
-  CacheRecord,
-  MaskedSizeBucket,
-  PinnedAiSummary,
-  PublicCacheView,
-  PublicSlotView,
-  SlotRecord,
-  VoteRecord,
+import {
+  MAX_POST_LENGTH,
+  type AuthorColorId,
+  type CacheRecord,
+  type MaskedSizeBucket,
+  type PinnedAiSummary,
+  type PublicCacheView,
+  type PublicSlotView,
+  type SlotRecord,
+  type VoteRecord,
 } from "./types";
 import {
   generateDefaultAuthorName,
@@ -184,7 +185,6 @@ interface CacheBackend {
   removeVote(slug: string, voterSlotId: string, targetSlotId: string): Promise<void>;
 }
 
-const MAX_CONTENT_LEN = 64_000;
 const MAX_NAME_LEN = 40;
 const MAX_PROMPT_LEN = 280;
 
@@ -198,7 +198,15 @@ function sanitizePrompt(raw: string | undefined): string {
 }
 
 function sanitizeContent(raw: string): string {
-  return raw.replace(/\r\n/g, "\n").slice(0, MAX_CONTENT_LEN);
+  const normalized = raw.replace(/\r\n/g, "\n");
+  if (normalized.length > MAX_POST_LENGTH) {
+    throw new ApiError(
+      400,
+      "POST_TOO_LONG",
+      `Posts are limited to ${MAX_POST_LENGTH} characters.`
+    );
+  }
+  return normalized;
 }
 
 function clampTtlHours(hours: number | undefined): number {

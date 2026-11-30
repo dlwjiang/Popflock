@@ -1,3 +1,5 @@
+export const MAX_POST_LENGTH = 500;
+
 export type AuthorColorId =
   | "terracotta"
   | "cobalt"

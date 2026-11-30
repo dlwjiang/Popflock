@@ -1587,28 +1587,36 @@ export function AgentAndAiSection() {
       {/* Right: Interactive AI Recap Card */}
       <div className="flex flex-col justify-between overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-[0_14px_36px_rgba(0,0,0,0.04)]">
         <div>
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 px-4 py-3">
+          {/* Top Bar: Identity + Segmented Mode Switcher */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 px-4 py-3">
             <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+              <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-violet-500/12 text-violet-600 dark:text-violet-400">
+                <Sparkles className="h-3.5 w-3.5" />
+              </span>
               <span className="text-xs font-semibold text-[var(--ink-primary)]">
                 {isZh ? "AI 精华摘要" : "AI Recap"}
               </span>
-              <span className="font-mono-code text-[11px] text-[var(--ink-muted)]">
+              <span className="font-mono-code rounded-md border border-[var(--border-hairline)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[10.5px] text-[var(--ink-muted)]">
                 /amber-otter
               </span>
             </div>
 
-            <div className="flex items-center gap-1">
+            <div
+              role="tablist"
+              aria-label={isZh ? "AI 摘要模式" : "AI recap modes"}
+              className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/75 p-0.5"
+            >
               {(["cluster", "actions", "handoff"] as const).map((mode) => (
                 <button
                   key={mode}
                   type="button"
+                  role="tab"
+                  aria-selected={organizeMode === mode}
                   onClick={() => handleOrganizeSwitch(mode)}
-                  aria-pressed={organizeMode === mode}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] ${
+                  className={`rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] ${
                     organizeMode === mode
-                      ? "bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
-                      : "text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
+                      ? "bg-[var(--accent-ink)] text-[var(--accent-contrast)] shadow-xs"
+                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
                   {ORGANIZE_PREVIEWS[mode].label[locale]}
@@ -1617,50 +1625,89 @@ export function AgentAndAiSection() {
             </div>
           </div>
 
-          <div className="p-5">
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
+          <div className="p-4 sm:p-5">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h3 className="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
                 {activeOrganize.title[locale]}
               </h3>
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
                 <Check className="h-3 w-3" />
                 {isZh ? "已置顶" : "Pinned to top"}
               </span>
             </div>
 
             {aiReady ? (
-              <ul className="animate-soft-reveal space-y-2.5">
-                {activeOrganize.bullets.map((b, idx) => (
-                  <li
-                    key={idx}
-                    className="flex items-start gap-2.5 text-sm leading-relaxed"
-                  >
-                    <span
-                      className="mt-0.5 shrink-0 rounded px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-white"
-                      style={{ backgroundColor: b.color }}
-                    >
-                      {typeof b.tag === "string" ? b.tag : b.tag[locale]}
-                    </span>
-                    <span className="text-[var(--ink-primary)]">
-                      <MentionText text={b.text[locale]} mentions={RECAP_MENTIONS} />
-                    </span>
-                  </li>
-                ))}
+              <ul className="animate-soft-reveal divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/45">
+                {activeOrganize.bullets.map((b, idx) => {
+                  const rawText = b.text[locale];
+                  const isDoneTask = rawText.startsWith("☑ ");
+                  const isOpenTask = rawText.startsWith("☐ ");
+                  const cleanText = isDoneTask || isOpenTask ? rawText.slice(2) : rawText;
+                  const tagLabel = typeof b.tag === "string" ? b.tag : b.tag[locale];
+
+                  return (
+                    <li key={idx} className="flex items-stretch gap-3 px-3.5 py-3">
+                      <span
+                        aria-hidden="true"
+                        className="my-0.5 w-[2.5px] shrink-0 rounded-full"
+                        style={{
+                          backgroundColor: `color-mix(in srgb, ${b.color} 78%, transparent)`,
+                        }}
+                      />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className="font-mono-code text-[10.5px] font-semibold tracking-[0.03em]"
+                            style={{
+                              color: `color-mix(in srgb, ${b.color} 72%, var(--ink-primary))`,
+                            }}
+                          >
+                            {tagLabel}
+                          </span>
+                          {isDoneTask && (
+                            <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400">
+                              <CheckCircle2 className="h-3 w-3" />
+                              {isZh ? "已完成" : "Done"}
+                            </span>
+                          )}
+                          {isOpenTask && (
+                            <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[var(--ink-muted)]">
+                              <span
+                                aria-hidden="true"
+                                className="h-2.5 w-2.5 rounded-[3px] border border-[var(--border-strong)]"
+                              />
+                              {isZh ? "待办" : "To do"}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[13.5px] leading-[1.48] text-[var(--ink-primary)]/92">
+                          <MentionText text={cleanText} mentions={RECAP_MENTIONS} />
+                        </p>
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             ) : (
-              <div className="space-y-3 py-2" aria-hidden="true">
-                <div className="animate-shimmer h-3.5 w-5/6 rounded" />
-                <div className="animate-shimmer h-3.5 w-4/6 rounded" />
-                <div className="animate-shimmer h-3.5 w-3/4 rounded" />
+              <div
+                className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/45"
+                aria-hidden="true"
+              >
+                {[0, 1, 2].map((row) => (
+                  <div key={row} className="space-y-2 px-3.5 py-3.5">
+                    <div className="animate-shimmer h-2.5 w-16 rounded" />
+                    <div className="animate-shimmer h-3.5 w-5/6 rounded" />
+                  </div>
+                ))}
               </div>
             )}
           </div>
         </div>
 
-        <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 px-5 py-3 text-xs text-[var(--ink-muted)]">
+        <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 px-4 py-2.5 text-[11.5px] text-[var(--ink-muted)] sm:px-5">
           {isZh
-            ? "AI 汇总全场可见讨论串并置顶精华，所有人的原始发言均保持原样。"
-            : "AI synthesizes every visible thread into a pinned recap while keeping every original post intact."}
+            ? "AI 汇总全场可见讨论串并置顶精华，所有原始发言均保持原样。"
+            : "Synthesized from visible threads — every original post stays untouched."}
         </div>
       </div>
     </div>

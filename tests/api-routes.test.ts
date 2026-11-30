@@ -11,7 +11,7 @@ import { PUT as putSlot } from "@/app/api/caches/[slug]/slot/route";
 import { POST as postVote } from "@/app/api/caches/[slug]/vote/route";
 import { subscribeCacheEvents } from "@/lib/events";
 import type { CreateCacheInput, CreateCacheResult, CreatePostResult, UpdateSlotResult } from "@/lib/store";
-import type { PinnedAiSummary, PublicCacheView } from "@/lib/types";
+import { MAX_POST_LENGTH, type PinnedAiSummary, type PublicCacheView } from "@/lib/types";
 import { isValidSlug } from "@/lib/words";
 
 const collection = "https://geocache.test/api/caches";
@@ -256,6 +256,77 @@ describe("post and reply routes", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("enforces the 500-character limit on posts, redline edits, and agent appends", async () => {
+    const { cache } = await createRoom({ displayName: "Host" });
+    const hostHeaders = { "X-Author-Token": cache.authorToken };
+
+    const exact = await publish({ content: "a".repeat(MAX_POST_LENGTH) }, hostHeaders);
+    expect(exact.status).toBe(201);
+    const created: CreatePostResult = await exact.json();
+
+    const tooLong = await publish({ content: "a".repeat(MAX_POST_LENGTH + 1) }, hostHeaders);
+    expect(tooLong.status).toBe(400);
+    expect(await tooLong.json()).toMatchObject({ code: "POST_TOO_LONG" });
+
+    const editTooLong = await putSlot(
+      jsonRequest(
+        `${location}/slot`,
+        "PUT",
+        { postId: created.postId, content: "b".repeat(MAX_POST_LENGTH + 1) },
+        hostHeaders
+      ),
+      context
+    );
+    expect(editTooLong.status).toBe(400);
+    expect(await editTooLong.json()).toMatchObject({ code: "POST_TOO_LONG" });
+
+    const agentInit = await writeNote("x".repeat(MAX_POST_LENGTH - 5));
+    expect(agentInit.status).toBe(201);
+    const agent: UpdateSlotResult = await agentInit.json();
+
+    const agentPostTooLong = await publish(
+      {
+        displayName: "fact-bot",
+        isAgent: true,
+        avatarId: "compass-bot",
+        content: "b".repeat(MAX_POST_LENGTH + 1),
+      },
+      { "X-Author-Token": agent.authorToken }
+    );
+    expect(agentPostTooLong.status).toBe(400);
+    expect(await agentPostTooLong.json()).toMatchObject({ code: "POST_TOO_LONG" });
+
+    const agentDirectTooLong = await writeNote("z".repeat(MAX_POST_LENGTH + 1));
+    expect(agentDirectTooLong.status).toBe(400);
+    expect(await agentDirectTooLong.json()).toMatchObject({ code: "POST_TOO_LONG" });
+
+    const appendTooLong = await putCache(
+      jsonRequest(
+        location,
+        "PUT",
+        { content: "y".repeat(10), append: true },
+        { Authorization: `Bearer ${agent.authorToken}` }
+      ),
+      context
+    );
+    expect(appendTooLong.status).toBe(400);
+    expect(await appendTooLong.json()).toMatchObject({ code: "POST_TOO_LONG" });
+
+    const agentAvatarChange = await putCache(
+      jsonRequest(
+        location,
+        "PUT",
+        { avatarId: "radio-bot" },
+        { Authorization: `Bearer ${agent.authorToken}` }
+      ),
+      context
+    );
+    expect(agentAvatarChange.status).toBe(200);
+    expect(await agentAvatarChange.json()).toMatchObject({
+      view: { me: { avatarId: "radio-bot" } },
+    });
   });
 });
 

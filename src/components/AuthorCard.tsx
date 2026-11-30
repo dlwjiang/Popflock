@@ -17,8 +17,9 @@ import { useLocale } from "@/lib/i18n";
 import { computePollSummary } from "@/lib/polls";
 import { hasRedlineEdits } from "@/lib/redline";
 import type { MentionTarget } from "@/lib/mentions";
-import type { PublicSlotView } from "@/lib/types";
+import { MAX_POST_LENGTH, type PublicSlotView } from "@/lib/types";
 import { AvatarBadge } from "./AvatarBadge";
+import { CharLimitIndicator } from "./CharLimitIndicator";
 import { MentionText } from "./MentionText";
 import { MorphText } from "./MorphText";
 import { RedlineText } from "./RedlineText";
@@ -82,6 +83,8 @@ export function AuthorCard({
   const canReply = !isFrozen && Boolean(onReplyClick);
   const canEdit = slot.isMine && !isFrozen && Boolean(onSaveRedline);
   const isEditing = canEdit && !slot.isMasked && draft !== null;
+  const draftLength = (draft ?? "").replace(/\r\n/g, "\n").length;
+  const draftOverLimit = draftLength > MAX_POST_LENGTH;
   const edited = !slot.isMasked && hasRedlineEdits(slot.originalContent, slot.content);
   const voteLimited = !slot.votedByMe && votesRemaining === 0;
   const voteLabel = slot.votedByMe
@@ -126,7 +129,7 @@ export function AuthorCard({
 
   const saveEdit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!onSaveRedline || draft === null || draft === slot.content || saving) return;
+    if (!onSaveRedline || draft === null || draft === slot.content || draftOverLimit || saving) return;
     setDraft(null);
     setSaving(true);
     const saved = await onSaveRedline(slot.id, draft);
@@ -327,7 +330,7 @@ export function AuthorCard({
                 <textarea
                   autoFocus
                   rows={3}
-                  maxLength={64_000}
+                  maxLength={4_000}
                   value={draft}
                   onChange={(event) => setDraft(event.target.value)}
                   aria-label={isZh ? "编辑帖子" : "Edit post"}
@@ -341,7 +344,8 @@ export function AuthorCard({
                       ? "原文保留删除线 · 新增内容标红显示"
                       : "Original stays struck through · edits show in red"}
                   </p>
-                  <div className="ml-auto flex items-center gap-1.5">
+                  <div className="ml-auto flex items-center gap-2">
+                    <CharLimitIndicator length={draftLength} />
                     <button
                       type="button"
                       onClick={cancelEdit}
@@ -351,7 +355,7 @@ export function AuthorCard({
                     </button>
                     <button
                       type="submit"
-                      disabled={draft === slot.content}
+                      disabled={draft === slot.content || draftOverLimit}
                       className="rounded-full bg-[var(--accent-ink)] px-3.5 py-1 text-xs font-semibold text-[var(--accent-contrast)] transition active:scale-95 disabled:opacity-45"
                     >
                       {isZh ? "保存" : "Save"}

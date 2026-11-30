@@ -70,7 +70,7 @@ export async function GET(req: Request, { params }: RouteParams) {
 
 /**
  * Convenience alias for PUT /api/caches/[slug]/slot so CLI/agents can directly
- * PUT /api/caches/amber-otter with { name, content, isAgent, append, postId }.
+ * PUT /api/caches/amber-otter with { name, avatarId, content, isAgent, append, postId }.
  */
 export async function PUT(req: Request, { params }: RouteParams) {
   try {
@@ -80,6 +80,10 @@ export async function PUT(req: Request, { params }: RouteParams) {
 
     const result = await updateSlot(slug, auth, {
       displayName: body.displayName ?? body.name,
+      avatarId:
+        body.avatarId === null || typeof body.avatarId === "string"
+          ? body.avatarId
+          : undefined,
       content: body.content,
       isAgent: body.isAgent,
       append: body.append,
