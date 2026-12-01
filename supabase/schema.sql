@@ -11,6 +11,11 @@ create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   display_name text,
   avatar_id text,
+  plan text not null default 'free' check (plan in ('free', 'pro')),
+  stripe_customer_id text,
+  stripe_subscription_id text,
+  subscription_status text,
+  current_period_end timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -29,6 +34,8 @@ create table if not exists public.geocache_caches (
   max_votes_per_author integer not null default 0
     check (max_votes_per_author between 0 and 20),
   pinned_ai_summary jsonb,
+  ai_call_count integer not null default 0
+    check (ai_call_count >= 0),
   expires_at timestamptz not null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -55,8 +62,23 @@ create table if not exists public.geocache_slots (
 );
 
 -- Safe idempotent migrations for existing databases
+alter table public.profiles
+  add column if not exists plan text not null default 'free'
+    check (plan in ('free', 'pro'));
+alter table public.profiles
+  add column if not exists stripe_customer_id text;
+alter table public.profiles
+  add column if not exists stripe_subscription_id text;
+alter table public.profiles
+  add column if not exists subscription_status text;
+alter table public.profiles
+  add column if not exists current_period_end timestamptz;
+
 alter table public.geocache_caches
   add column if not exists owner_user_id uuid references auth.users(id) on delete set null;
+alter table public.geocache_caches
+  add column if not exists ai_call_count integer not null default 0
+    check (ai_call_count >= 0);
 
 alter table public.geocache_slots
   drop constraint if exists geocache_slots_cache_slug_author_token_hash_key;
@@ -82,6 +104,14 @@ create table if not exists public.geocache_votes (
 );
 
 -- Indexes for fast lookups, user history, and TTL cleanup
+create index if not exists idx_profiles_stripe_customer_id
+  on public.profiles (stripe_customer_id)
+  where stripe_customer_id is not null;
+
+create index if not exists idx_profiles_stripe_subscription_id
+  on public.profiles (stripe_subscription_id)
+  where stripe_subscription_id is not null;
+
 create index if not exists idx_geocache_caches_expires_at
   on public.geocache_caches (expires_at);
 
@@ -151,6 +181,68 @@ begin
 end;
 $$;
 
+-- Atomic AI summary quota consumption (prevents concurrent race past free limit).
+-- Pass p_limit <= 0 to increment unconditionally (e.g., for Pro flocks tracking usage).
+create or replace function public.geocache_consume_ai_call(
+  p_cache_slug text,
+  p_limit integer
+)
+returns table(allowed boolean, ai_call_count integer)
+language plpgsql
+security definer
+as $$
+declare
+  v_count integer;
+begin
+  if p_limit > 0 then
+    update public.geocache_caches
+    set ai_call_count = public.geocache_caches.ai_call_count + 1
+    where slug = p_cache_slug
+      and public.geocache_caches.ai_call_count < p_limit
+    returning public.geocache_caches.ai_call_count into v_count;
+
+    if found then
+      return query select true, v_count;
+      return;
+    end if;
+
+    select public.geocache_caches.ai_call_count
+      into v_count
+    from public.geocache_caches
+    where slug = p_cache_slug;
+
+    return query select false, coalesce(v_count, p_limit);
+  else
+    update public.geocache_caches
+    set ai_call_count = public.geocache_caches.ai_call_count + 1
+    where slug = p_cache_slug
+    returning public.geocache_caches.ai_call_count into v_count;
+
+    return query select true, coalesce(v_count, 0);
+  end if;
+end;
+$$;
+
+-- Refund an AI call count if an upstream live LLM call falls back or errors out.
+create or replace function public.geocache_refund_ai_call(
+  p_cache_slug text
+)
+returns integer
+language plpgsql
+security definer
+as $$
+declare
+  v_count integer;
+begin
+  update public.geocache_caches
+  set ai_call_count = greatest(0, public.geocache_caches.ai_call_count - 1)
+  where slug = p_cache_slug
+  returning public.geocache_caches.ai_call_count into v_count;
+
+  return coalesce(v_count, 0);
+end;
+$$;
+
 -- Note: Expired flocks automatically freeze into read-only archives and remain
 -- accessible unless explicitly deleted by the host via DELETE /api/caches/[slug]/host.
 -- This legacy helper is retained only for optional manual maintenance.
@@ -168,3 +260,17 @@ begin
   return deleted_count;
 end;
 $$;
+
+-- Lock down SECURITY DEFINER RPCs so only the Next.js server (service_role)
+-- can invoke them, never public anon/authenticated PostgREST clients.
+revoke all on function public.geocache_replace_vote(text, uuid[], uuid[], uuid, uuid, timestamptz) from public, anon, authenticated;
+grant execute on function public.geocache_replace_vote(text, uuid[], uuid[], uuid, uuid, timestamptz) to service_role;
+
+revoke all on function public.geocache_consume_ai_call(text, integer) from public, anon, authenticated;
+grant execute on function public.geocache_consume_ai_call(text, integer) to service_role;
+
+revoke all on function public.geocache_refund_ai_call(text) from public, anon, authenticated;
+grant execute on function public.geocache_refund_ai_call(text) to service_role;
+
+revoke all on function public.geocache_cleanup_expired() from public, anon, authenticated;
+grant execute on function public.geocache_cleanup_expired() to service_role;

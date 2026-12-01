@@ -8,8 +8,15 @@ import {
   parseJsonBody,
   resolveRequestAuth,
 } from "@/lib/http";
-import { ApiError, getCacheView, updateHostSettings } from "@/lib/store";
-import type { AiOrganizeMode } from "@/lib/types";
+import { FREE_AI_CALLS_PER_FLOCK } from "@/lib/plans";
+import {
+  ApiError,
+  consumeCacheAiCall,
+  getCacheView,
+  refundCacheAiCall,
+  updateHostSettings,
+} from "@/lib/store";
+import type { AiOrganizeMode, PublicCacheView } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -53,7 +60,7 @@ export async function POST(req: Request, { params }: RouteParams) {
       body.mode && ALLOWED_MODES.has(body.mode) ? body.mode : "organize";
     const locale: "en" | "zh" = body.locale === "zh" ? "zh" : "en";
 
-    const cacheResult = await getCacheView(slug, auth);
+    const cacheResult = await getCacheView(slug, auth, { freshPlan: true });
     if (cacheResult.status === "not_found") {
       throw new ApiError(404, "NOT_FOUND", "Flock not found.");
     }
@@ -78,15 +85,48 @@ export async function POST(req: Request, { params }: RouteParams) {
     }
 
     const preHiddenCount = cacheResult.view.hiddenCount;
-    const summary = await runAiOrganize(
-      cacheResult.view,
-      mode,
-      body.customPrompt,
-      locale,
-      { forceFallback }
-    );
+    const aiLimit = cacheResult.view.aiCallsLimit;
+    let consumedCall = false;
+    let latestAiCallsUsed = cacheResult.view.aiCallsUsed ?? 0;
 
-    let updatedView = cacheResult.view;
+    if (isAiConfigured() && !forceFallback && aiLimit !== null) {
+      const quota = await consumeCacheAiCall(slug, aiLimit);
+      if (!quota.allowed) {
+        throw new ApiError(
+          402,
+          "AI_LIMIT_REACHED",
+          `This flock has used all ${FREE_AI_CALLS_PER_FLOCK} free AI Recaps. Upgrade to Popflock Pro for unlimited AI Recaps.`
+        );
+      }
+      consumedCall = true;
+      latestAiCallsUsed = quota.aiCallCount;
+    }
+
+    let summary;
+    try {
+      summary = await runAiOrganize(
+        cacheResult.view,
+        mode,
+        body.customPrompt,
+        locale,
+        { forceFallback }
+      );
+    } catch (err) {
+      if (consumedCall) {
+        await refundCacheAiCall(slug).catch(() => {});
+      }
+      throw err;
+    }
+
+    if (consumedCall && summary.isFallback) {
+      latestAiCallsUsed = await refundCacheAiCall(slug).catch(() => latestAiCallsUsed);
+      consumedCall = false;
+    }
+
+    let updatedView: PublicCacheView = {
+      ...cacheResult.view,
+      aiCallsUsed: latestAiCallsUsed,
+    };
     let didPin = false;
     if (body.pinResult && cacheResult.view.isHost) {
       // Re-verify visibility state hasn't changed while the AI request was in flight
@@ -101,6 +141,8 @@ export async function POST(req: Request, { params }: RouteParams) {
         didPin = true;
         scheduleCacheSync(updatedView.slug);
       }
+    } else if (consumedCall) {
+      scheduleCacheSync(updatedView.slug);
     }
 
     return NextResponse.json(

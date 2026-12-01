@@ -36,13 +36,21 @@ function hasSupabaseAuthCookie(): boolean {
 
 interface AccountPayload {
   authEnabled: boolean;
+  billingConfigured?: boolean;
+  isPro?: boolean;
+  hasBillingPortal?: boolean;
   user: AuthUserSummary | null;
   profile: UserProfileRecord | null;
   myCaches: UserCacheSummary[];
 }
 
+export type UpgradeReason = "ai" | "lifespan" | "general";
+
 interface AuthContextValue {
   authEnabled: boolean;
+  billingConfigured: boolean;
+  isPro: boolean;
+  hasBillingPortal: boolean;
   loading: boolean;
   user: AuthUserSummary | null;
   profile: UserProfileRecord | null;
@@ -54,6 +62,12 @@ interface AuthContextValue {
   signInModalOpen: boolean;
   openSignInModal: (error?: string | null) => void;
   closeSignInModal: () => void;
+  upgradeModalOpen: boolean;
+  upgradeReason: UpgradeReason;
+  openUpgradeModal: (reason?: UpgradeReason) => void;
+  closeUpgradeModal: () => void;
+  startCheckout: (returnPath?: string) => Promise<{ error?: string }>;
+  openBillingPortal: (returnPath?: string) => Promise<{ error?: string }>;
   signInWithProvider: (
     provider: OAuthProviderId,
     nextPath?: string
@@ -71,13 +85,19 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const browserConfigured = isSupabaseBrowserEnvConfigured();
   const [authEnabled, setAuthEnabled] = useState<boolean>(browserConfigured);
+  const [billingConfigured, setBillingConfigured] = useState<boolean>(false);
+  const [isPro, setIsPro] = useState<boolean>(false);
+  const [hasBillingPortal, setHasBillingPortal] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(browserConfigured);
   const [user, setUser] = useState<AuthUserSummary | null>(null);
   const [profile, setProfile] = useState<UserProfileRecord | null>(null);
   const [myCaches, setMyCaches] = useState<UserCacheSummary[]>([]);
   const [authError, setAuthError] = useState<string | null>(null);
   const [signInModalOpen, setSignInModalOpen] = useState<boolean>(false);
+  const [upgradeModalOpen, setUpgradeModalOpen] = useState<boolean>(false);
+  const [upgradeReason, setUpgradeReason] = useState<UpgradeReason>("general");
   const requestSeqRef = useRef(0);
+  const hasFetchedAccountRef = useRef(false);
 
   const syncLocalPreferences = useCallback(
     (nextUser: AuthUserSummary | null, nextProfile: UserProfileRecord | null) => {
@@ -100,7 +120,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok) return;
       const data = (await res.json()) as AccountPayload;
       if (seq !== requestSeqRef.current) return;
+      hasFetchedAccountRef.current = true;
       setAuthEnabled(Boolean(data.authEnabled));
+      setBillingConfigured(Boolean(data.billingConfigured));
+      setIsPro(Boolean(data.isPro));
+      setHasBillingPortal(Boolean(data.hasBillingPortal));
       setUser(data.user ?? null);
       setProfile(data.profile ?? null);
       setMyCaches(Array.isArray(data.myCaches) ? data.myCaches : []);
@@ -115,18 +139,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [syncLocalPreferences]);
 
   useEffect(() => {
+    let returnedFromBilling = false;
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
       const errParam = url.searchParams.get("auth_error");
+      const billingParam = url.searchParams.get("billing");
+      let urlChanged = false;
       if (errParam) {
         setAuthError(errParam);
         setSignInModalOpen(true);
         url.searchParams.delete("auth_error");
+        urlChanged = true;
+      }
+      if (billingParam === "success" || billingParam === "canceled") {
+        returnedFromBilling = billingParam === "success";
+        url.searchParams.delete("billing");
+        urlChanged = true;
+      }
+      if (urlChanged) {
         window.history.replaceState({}, "", url.pathname + url.search + url.hash);
       }
     }
 
-    if (!browserConfigured || !hasSupabaseAuthCookie()) {
+    if (!browserConfigured || (!hasSupabaseAuthCookie() && !returnedFromBilling)) {
       setAuthEnabled(browserConfigured);
       setLoading(false);
       return;
@@ -211,6 +246,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
     setProfile(null);
     setMyCaches([]);
+    setIsPro(false);
+    setHasBillingPortal(false);
   }, []);
 
   const updateProfile = useCallback(
@@ -248,9 +285,80 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
   }, []);
 
+  const openUpgradeModal = useCallback(
+    (reason: UpgradeReason = "general") => {
+      setUpgradeReason(reason);
+      setUpgradeModalOpen(true);
+      if (!hasFetchedAccountRef.current) {
+        void refreshAccount();
+      }
+    },
+    [refreshAccount]
+  );
+  const closeUpgradeModal = useCallback(() => {
+    setUpgradeModalOpen(false);
+  }, []);
+
+  const startCheckout = useCallback(
+    async (returnPath?: string): Promise<{ error?: string }> => {
+      try {
+        const fallbackPath =
+          typeof window !== "undefined"
+            ? `${window.location.pathname}${window.location.search}`
+            : "/";
+        const res = await fetch("/api/billing/checkout", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            returnPath: returnPath && returnPath.startsWith("/") ? returnPath : fallbackPath,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+        if (!res.ok || !data.url) {
+          return { error: data.error || "Could not start checkout." };
+        }
+        window.location.assign(data.url);
+        return {};
+      } catch {
+        return { error: "Network error while starting checkout." };
+      }
+    },
+    []
+  );
+
+  const openBillingPortal = useCallback(
+    async (returnPath?: string): Promise<{ error?: string }> => {
+      try {
+        const fallbackPath =
+          typeof window !== "undefined"
+            ? `${window.location.pathname}${window.location.search}`
+            : "/";
+        const res = await fetch("/api/billing/portal", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            returnPath: returnPath && returnPath.startsWith("/") ? returnPath : fallbackPath,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+        if (!res.ok || !data.url) {
+          return { error: data.error || "Could not open billing portal." };
+        }
+        window.location.assign(data.url);
+        return {};
+      } catch {
+        return { error: "Network error while opening billing portal." };
+      }
+    },
+    []
+  );
+
   const value = useMemo<AuthContextValue>(
     () => ({
       authEnabled,
+      billingConfigured,
+      isPro,
+      hasBillingPortal,
       loading,
       user,
       profile,
@@ -262,6 +370,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       signInModalOpen,
       openSignInModal,
       closeSignInModal,
+      upgradeModalOpen,
+      upgradeReason,
+      openUpgradeModal,
+      closeUpgradeModal,
+      startCheckout,
+      openBillingPortal,
       signInWithProvider,
       signOut,
       updateProfile,
@@ -269,6 +383,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       authEnabled,
+      billingConfigured,
+      isPro,
+      hasBillingPortal,
       loading,
       user,
       profile,
@@ -278,6 +395,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       signInModalOpen,
       openSignInModal,
       closeSignInModal,
+      upgradeModalOpen,
+      upgradeReason,
+      openUpgradeModal,
+      closeUpgradeModal,
+      startCheckout,
+      openBillingPortal,
       signInWithProvider,
       signOut,
       updateProfile,

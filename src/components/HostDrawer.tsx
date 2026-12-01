@@ -3,15 +3,22 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   BarChart3,
+  Check,
   Clock,
   Crown,
+  KeyRound,
+  Link2,
   Lock,
-  Snowflake,
+  LogIn,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
   Unlock,
   X,
 } from "lucide-react";
+import { useAuth } from "@/lib/auth-context";
 import { useLocale } from "@/lib/i18n";
+import { FREE_MAX_TTL_HOURS } from "@/lib/plans";
 import type { HostPatchInput } from "@/lib/store";
 import type { PublicCacheView } from "@/lib/types";
 
@@ -50,17 +57,28 @@ function HostSwitch({
 export function HostDrawer({
   open,
   view,
+  hasLocalHostToken = false,
+  backupLinkCopied = false,
+  claimingHost = false,
+  onCopyBackupLink,
+  onClaimHost,
   onPatch,
   onDelete,
   onClose,
 }: {
   open: boolean;
   view: PublicCacheView;
+  hasLocalHostToken?: boolean;
+  backupLinkCopied?: boolean;
+  claimingHost?: boolean;
+  onCopyBackupLink?: () => void;
+  onClaimHost?: () => Promise<void>;
   onPatch: (patch: HostPatchInput) => Promise<boolean>;
   onDelete?: () => Promise<boolean>;
   onClose: () => void;
 }) {
   const { isZh } = useLocale();
+  const { user, isPro, openSignInModal, openUpgradeModal } = useAuth();
   const [promptDraft, setPromptDraft] = useState<string | null>(null);
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState(false);
@@ -71,7 +89,19 @@ export function HostDrawer({
   const dialogRef = useRef<HTMLDivElement>(null);
   const promptInput = promptDraft ?? view.prompt;
   const pollsLabel = isZh ? "允许投票" : "Allow polls";
-  const freezeLabel = isZh ? "冻结快闪群" : "Freeze flock";
+  const lockLabel = isZh ? "锁定快闪群" : "Lock flock";
+  const isFlockPro = isPro || Boolean(view.ownerIsPro);
+
+  const wouldExceedFreeCap = (extendHours: number): boolean => {
+    if (isFlockPro) return false;
+    const nowMs = Date.now();
+    const createdAtMs = Date.parse(view.createdAt);
+    const currentExpiryMs = Date.parse(view.expiresAt);
+    const maxFreeMs =
+      (Number.isFinite(createdAtMs) ? createdAtMs : nowMs) + FREE_MAX_TTL_HOURS * 3_600_000;
+    const baseMs = Number.isFinite(currentExpiryMs) ? Math.max(nowMs, currentExpiryMs) : nowMs;
+    return baseMs + extendHours * 3_600_000 > maxFreeMs + 5_000;
+  };
 
   useEffect(() => {
     if (!open) {
@@ -194,6 +224,106 @@ export function HostDrawer({
         </div>
 
         <div className="space-y-4 text-sm">
+          {/* Host Access Protection / Claim */}
+          {!view.hasOwner && !user ? (
+            <div className="rounded-xl border border-amber-300/80 bg-amber-50/75 p-3.5 dark:border-amber-800/70 dark:bg-amber-950/35">
+              <div className="flex items-start gap-2">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-amber-950 dark:text-amber-100">
+                    {isZh ? "主持人权限仅保存在当前浏览器" : "Host access is only saved in this browser"}
+                  </p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-amber-900/85 dark:text-amber-200/85">
+                    {isZh
+                      ? "清除浏览器数据、使用无痕模式或更换设备会永久失去主持人权限。登录账号可自动永久绑定，或先复制备份链接。"
+                      : "Clearing browser data, using private mode, or switching devices will permanently lock you out of host controls. Save it now:"}
+                  </p>
+                </div>
+              </div>
+              <div className="mt-3 flex flex-col gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    openSignInModal(null);
+                  }}
+                  className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--accent-ink)] px-3 text-xs font-semibold text-[var(--accent-contrast)] transition hover:opacity-90 active:scale-[0.98]"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  <span>{isZh ? "登录以永久保留主持人权限" : "Sign in to keep host access"}</span>
+                </button>
+                {hasLocalHostToken && onCopyBackupLink && (
+                  <button
+                    type="button"
+                    onClick={onCopyBackupLink}
+                    className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-amber-300/90 bg-[var(--bg-card)] px-3 text-xs font-medium text-amber-950 transition hover:bg-amber-100/70 active:scale-[0.98] dark:border-amber-800/80 dark:text-amber-100 dark:hover:bg-amber-950/60"
+                  >
+                    {backupLinkCopied ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                        <span>{isZh ? "已复制主持人备份链接" : "Backup host link copied"}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Link2 className="h-3.5 w-3.5" />
+                        <span>{isZh ? "复制私密主持人备份链接" : "Copy secret host backup link"}</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+              {hasLocalHostToken && onCopyBackupLink && (
+                <p className="mt-2 text-[10px] leading-snug text-amber-900/75 dark:text-amber-200/70">
+                  {isZh
+                    ? "请妥善保管该链接，任何打开此链接的人都会获得本群主持人权限。"
+                    : "Keep this link private — anyone who opens it receives host controls."}
+                </p>
+              )}
+            </div>
+          ) : !view.hasOwner && user && hasLocalHostToken && onClaimHost ? (
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5 space-y-2">
+              <div className="flex items-start gap-2">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <div>
+                  <p className="text-xs font-semibold text-[var(--ink-primary)]">
+                    {isZh ? "将此快闪群绑定到你的账号" : "Link host access to your account"}
+                  </p>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--ink-muted)]">
+                    {isZh
+                      ? "绑定后即可在任意设备上管理此快闪群，无需担心浏览器数据被清除。"
+                      : "Keep host controls synced across devices even if you clear browser data."}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={claimingHost}
+                onClick={() => void onClaimHost()}
+                className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--accent-ink)] px-3 text-xs font-semibold text-[var(--accent-contrast)] transition hover:opacity-90 disabled:opacity-50"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>
+                  {claimingHost
+                    ? isZh
+                      ? "正在绑定…"
+                      : "Saving…"
+                    : isZh
+                      ? "绑定到当前账号"
+                      : "Save to my account"}
+                </span>
+              </button>
+            </div>
+          ) : view.hasOwner ? (
+            <div className="flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-300">
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {isZh
+                  ? "主持人权限已绑定到账号，可跨设备管理。"
+                  : "Host access is saved to an account across devices."}
+              </span>
+            </div>
+          ) : null}
+
           {/* Topic / Prompt */}
           <form onSubmit={handleSavePrompt} className="space-y-2">
             <label htmlFor="host-room-prompt" className="block text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
@@ -243,11 +373,7 @@ export function HostDrawer({
           <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-xs font-semibold">
-                {view.hasPin ? (
-                  <Lock className="h-3.5 w-3.5" />
-                ) : (
-                  <Unlock className="h-3.5 w-3.5" />
-                )}
+                <KeyRound className="h-3.5 w-3.5" />
                 {isZh ? "访问口令" : "PIN Protection"}
               </span>
               {view.hasPin && (
@@ -302,12 +428,12 @@ export function HostDrawer({
             <div>
               <div className="flex items-center gap-1.5 text-xs font-semibold">
                 <Clock className="h-3.5 w-3.5" />
-                {isZh ? "延长冻结时间" : "Extend before freeze"}
+                {isZh ? "延长锁定时间" : "Extend before lock"}
               </div>
               <p className="mt-1 text-[11px] leading-relaxed text-[var(--ink-muted)]">
                 {isZh
-                  ? "在当前冻结时间基础上顺延；到期后快闪群会自动转为只读档案。"
-                  : "Adds time to the current freeze deadline. Expired flocks stay readable as a frozen archive."}
+                  ? "在当前锁定时间基础上顺延；到期后快闪群会自动转为只读档案。"
+                  : "Adds time to the current lock deadline. Expired flocks stay readable as a locked archive."}
               </p>
             </div>
             <div className="grid grid-cols-4 gap-1.5">
@@ -316,33 +442,61 @@ export function HostDrawer({
                 { hours: 1, label: isZh ? "+1小时" : "+1h" },
                 { hours: 24, label: isZh ? "+24小时" : "+24h" },
                 { hours: 168, label: isZh ? "+7天" : "+7d" },
-              ].map((opt) => (
-                <button
-                  key={opt.hours}
-                  type="button"
-                  disabled={ttlPending !== null}
-                  onClick={() => extendFreeze(opt.hours)}
-                  className="min-w-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-                >
-                  {ttlPending === opt.hours ? (isZh ? "延长中…" : "Adding…") : opt.label}
-                </button>
-              ))}
+              ].map((opt) => {
+                const requiresPro = wouldExceedFreeCap(opt.hours);
+                return (
+                  <button
+                    key={opt.hours}
+                    type="button"
+                    disabled={ttlPending !== null}
+                    onClick={() => {
+                      if (requiresPro) {
+                        onClose();
+                        openUpgradeModal("lifespan");
+                        return;
+                      }
+                      void extendFreeze(opt.hours);
+                    }}
+                    className="flex min-w-0 flex-col items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                  >
+                    <span>
+                      {ttlPending === opt.hours ? (isZh ? "延长中…" : "Adding…") : opt.label}
+                    </span>
+                    {requiresPro && (
+                      <span className="mt-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                        Pro
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
+            {!isFlockPro && (
+              <p className="text-[10px] text-[var(--ink-muted)]">
+                {isZh
+                  ? `免费快闪群总时长上限为 ${FREE_MAX_TTL_HOURS} 小时；升级 Pro 可最长保持 30 天。`
+                  : `Free flocks can stay open up to ${FREE_MAX_TTL_HOURS}h total. Pro unlocks up to 30 days.`}
+              </p>
+            )}
           </div>
 
-          {/* Freeze */}
+          {/* Lock */}
           <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
             <div>
               <div className="flex items-center gap-1.5 text-xs font-semibold">
-                <Snowflake className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-                {freezeLabel}
+                {view.isFrozen ? (
+                  <Lock className="h-3.5 w-3.5 text-[var(--ink-primary)]" />
+                ) : (
+                  <Unlock className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+                )}
+                {lockLabel}
               </div>
               <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                {isZh ? "冻结后全群只读，随时可解除。" : "Lock the flock read-only. You can unfreeze anytime."}
+                {isZh ? "锁定后全群只读，随时可解锁。" : "Lock the flock read-only. You can unlock anytime."}
               </p>
             </div>
             <HostSwitch
-              label={freezeLabel}
+              label={lockLabel}
               checked={view.isFrozen}
               onToggle={() => onPatch({ isFrozen: !view.isFrozen })}
             />

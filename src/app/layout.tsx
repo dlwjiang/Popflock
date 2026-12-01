@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Analytics } from "@vercel/analytics/next";
 import { SignInModal } from "@/components/AuthControls";
+import { UpgradeModal } from "@/components/UpgradeModal";
 import { AuthProvider } from "@/lib/auth-context";
 import { LocaleProvider } from "@/lib/i18n";
 import "./globals.css";
@@ -59,6 +60,7 @@ export default function RootLayout({
           <AuthProvider>
             {children}
             <SignInModal />
+            <UpgradeModal />
           </AuthProvider>
         </LocaleProvider>
         <Analytics />

@@ -292,8 +292,8 @@ const DEMO_POLL_CHOICES: DemoPollChoice[] = [
   {
     id: "ephemeral",
     label: {
-      en: "Auto-freezes in 24h + AI recap",
-      zh: "24h 自动冻结 + 一键 AI 摘要",
+      en: "Auto-locks in 24h + AI recap",
+      zh: "24h 自动锁定 + 一键 AI 摘要",
     },
     baseVotes: 14,
   },
@@ -683,8 +683,8 @@ const ORGANIZE_PREVIEWS: Record<
         tag: "scout-bot",
         color: "#0D9488",
         text: {
-          en: "☐ Export /amber-otter.md into the post-event recap newsletter once the flock freezes.",
-          zh: "☐ 快闪群冻结后导出 /amber-otter.md，整理进活动回顾简报。",
+          en: "☐ Export /amber-otter.md into the post-event recap newsletter once the flock locks.",
+          zh: "☐ 快闪群锁定后导出 /amber-otter.md，整理进活动回顾简报。",
         },
       },
     ],
@@ -713,8 +713,8 @@ const ORGANIZE_PREVIEWS: Record<
         tag: { en: "NEXT", zh: "下一步" },
         color: "#D97706",
         text: {
-          en: "Flock frozen for clean reading; fetch GET /amber-otter.md to archive or continue with an agent.",
-          zh: "快闪群已冻结供回看；访问 GET /amber-otter.md 即可归档或交给 Agent 续办。",
+          en: "Flock locked for clean reading; fetch GET /amber-otter.md to archive or continue with an agent.",
+          zh: "快闪群已锁定供回看；访问 GET /amber-otter.md 即可归档或交给 Agent 续办。",
         },
       },
     ],

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ArrowRight,
@@ -22,6 +23,7 @@ import { AvatarBadge } from "./AvatarBadge";
 import { BrandMark } from "./BrandMark";
 import { FlockIntroReveal } from "./FlockIntroReveal";
 import { HeroCacheFeed } from "./HeroCacheFeed";
+import { useAuth } from "@/lib/auth-context";
 import {
   getActiveTheme,
   loadPreferredAvatar,
@@ -31,6 +33,7 @@ import {
   toggleActiveTheme,
 } from "@/lib/client-storage";
 import { LocaleToggle, useLocale } from "@/lib/i18n";
+import { FREE_MAX_TTL_HOURS } from "@/lib/plans";
 import { sanitizePollOptions } from "@/lib/polls";
 import { isValidSlug, normalizeSlug } from "@/lib/words";
 
@@ -108,12 +111,14 @@ const TWO_WORDS_ERROR = {
 const CREATE_ERRORS_ZH: Partial<Record<string, string>> = {
   INVALID_PIN: "访问口令须为 4 至 16 个字符。",
   NAMESPACE_BUSY: "暂时无法分配双词地址，请重试。",
+  PRO_REQUIRED: "超过 24 小时的快闪群需要 Popflock Pro。",
 };
 
 export function HomeClient() {
 
   const router = useRouter();
   const { locale, isZh } = useLocale();
+  const { isPro, openUpgradeModal } = useAuth();
   const [word1, setWord1] = useState("");
   const [word2, setWord2] = useState("");
   const word1Ref = useRef<HTMLInputElement>(null);
@@ -182,7 +187,7 @@ export function HomeClient() {
         setTtlHours(24);
       } else if (intent === "agents") {
         setIncludeStarterPoll(false);
-        setTtlHours(168);
+        setTtlHours(isPro ? 168 : 24);
       } else {
         setIncludeStarterPoll(false);
         setTtlHours(24);
@@ -192,7 +197,7 @@ export function HomeClient() {
         promptInputRef.current?.focus();
       }, 360);
     },
-    [scrollToTop]
+    [isPro, scrollToTop]
   );
 
   const handleWord1Change = (value: string) => {
@@ -299,6 +304,9 @@ export function HomeClient() {
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data.code === "PRO_REQUIRED") {
+          openUpgradeModal("lifespan");
+        }
         setError({
           en: data.error || "Could not create flock.",
           zh: CREATE_ERRORS_ZH[data.code] ?? "暂时无法新建快闪群，请重试。",
@@ -380,6 +388,12 @@ export function HomeClient() {
             style={enterDelay(120)}
             className={`flex shrink-0 items-center gap-1.5 sm:gap-2 ${stageClass("animate-hero-chrome")}`}
           >
+            <Link
+              href="/pricing"
+              className="hidden h-8 items-center rounded-full px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] sm:inline-flex"
+            >
+              {isZh ? "价格" : "Pricing"}
+            </Link>
             <LocaleToggle />
             <button
               type="button"
@@ -558,7 +572,7 @@ export function HomeClient() {
                     ·
                   </span>
                   <span className="hidden sm:inline">
-                    {isZh ? "无需注册 · 无算法流 · 到期自动冻结" : "No signup required · No algo feed · Auto-freezes"}
+                    {isZh ? "无需注册 · 无算法流 · 到期自动锁定" : "No signup required · No algo feed · Auto-locks"}
                   </span>
                 </div>
 
@@ -782,7 +796,7 @@ export function HomeClient() {
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
                         <span className="text-xs text-[var(--ink-muted)]">
-                          {isZh ? "自动冻结：" : "Freezes after:"}
+                          {isZh ? "自动锁定：" : "Locks after:"}
                         </span>
                         {[
                           { hours: 0.25, label: isZh ? "15 分钟" : "15m" },
@@ -790,21 +804,35 @@ export function HomeClient() {
                           { hours: 6, label: isZh ? "6 小时" : "6h" },
                           { hours: 24, label: isZh ? "24 小时" : "24h" },
                           { hours: 168, label: isZh ? "7 天" : "7d" },
-                        ].map((opt) => (
-                          <button
-                            key={opt.hours}
-                            type="button"
-                            onClick={() => setTtlHours(opt.hours)}
-                            aria-pressed={ttlHours === opt.hours}
-                            className={`rounded-md border px-2 py-0.5 text-xs font-medium transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] ${
-                              ttlHours === opt.hours
-                                ? "border-transparent bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
-                                : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
+                        ].map((opt) => {
+                          const requiresPro = opt.hours > FREE_MAX_TTL_HOURS && !isPro;
+                          return (
+                            <button
+                              key={opt.hours}
+                              type="button"
+                              onClick={() => {
+                                if (requiresPro) {
+                                  openUpgradeModal("lifespan");
+                                  return;
+                                }
+                                setTtlHours(opt.hours);
+                              }}
+                              aria-pressed={ttlHours === opt.hours}
+                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] ${
+                                ttlHours === opt.hours
+                                  ? "border-transparent bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
+                                  : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
+                              }`}
+                            >
+                              <span>{opt.label}</span>
+                              {requiresPro && (
+                                <span className="rounded bg-amber-500/15 px-1 py-px text-[9px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                                  Pro
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
                       </div>
 
                       <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)]">
@@ -898,8 +926,8 @@ export function HomeClient() {
               </h2>
               <p className="mt-3.5 text-base leading-relaxed text-[var(--ink-secondary)]">
                 {isZh
-                  ? "跳过建群、拉人、审 Bot、发长链接。无论是现场活动、人机黑客松还是匿名问答，开一个 24 小时快闪群，散场自动冻结归档。"
-                  : "Skip account walls, bloated servers, and bot approval queues. Spin up a focused flock for an hour, a conference, or a weekend hackathon — then let it freeze read-only or pin an AI recap."}
+                  ? "跳过建群、拉人、审 Bot、发长链接。无论是现场活动、人机黑客松还是匿名问答，开一个 24 小时快闪群，散场自动锁定归档。"
+                  : "Skip account walls, bloated servers, and bot approval queues. Spin up a focused flock for an hour, a conference, or a weekend hackathon — then let it lock read-only or pin an AI recap."}
               </p>
             </div>
 
@@ -925,8 +953,8 @@ export function HomeClient() {
                   </p>
                   <div className="mt-4 flex flex-wrap gap-1.5">
                     {(isZh
-                      ? ["大屏二维码", "盖楼与点赞", "24h 自动冻结"]
-                      : ["Big-Screen QR", "Live Threads", "24h Auto-Freeze"]
+                      ? ["大屏二维码", "盖楼与点赞", "24h 自动锁定"]
+                      : ["Big-Screen QR", "Live Threads", "24h Auto-Lock"]
                     ).map((tag) => (
                       <span
                         key={tag}
@@ -1149,13 +1177,13 @@ export function HomeClient() {
             </p>
             <h2 className="mt-3 text-3xl font-semibold tracking-[-0.03em] sm:text-5xl">
               {isZh
-                ? "因一次聚会而生，散场后安静冻结。"
-                : "A flock for the moment — frozen clean when it ends."}
+                ? "因一次聚会而生，散场后安静锁定。"
+                : "A flock for the moment — locked clean when it ends."}
             </h2>
             <p className="mx-auto mt-4 max-w-lg text-base leading-relaxed text-[var(--ink-secondary)]">
               {isZh
-                ? "无需注册，没有算法信息流，也不留永久包袱。报出两个词或投屏扫码，真人、匿名者与 Bot 随时入场——支持口令保护、到期自动冻结，主持人随时可删。"
-                : "No signup required. No algorithmic timeline. No permanent baggage. Say two words aloud, share a QR, and let humans, anons, and bots post side by side — with optional PIN lock, automatic freeze, and host delete."}
+                ? "无需注册，没有算法信息流，也不留永久包袱。报出两个词或投屏扫码，真人、匿名者与 Bot 随时入场——支持口令保护、到期自动锁定，主持人随时可删。"
+                : "No signup required. No algorithmic timeline. No permanent baggage. Say two words aloud, share a QR, and let humans, anons, and bots post side by side — with optional PIN protection, automatic lock, and host delete."}
             </p>
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
               <button
@@ -1191,11 +1219,19 @@ export function HomeClient() {
               Popflock
             </span>
           </div>
-          <span>
-            {isZh
-              ? "供真人、匿名者与 AI Agent 实时互动的双词快闪群。"
-              : "Pop-up flocks for humans, anons & AI agents."}
-          </span>
+          <div className="flex items-center gap-4">
+            <Link
+              href="/pricing"
+              className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+            >
+              {isZh ? "价格方案" : "Pricing"}
+            </Link>
+            <span>
+              {isZh
+                ? "供真人、匿名者与 AI Agent 实时互动的双词快闪群。"
+                : "Pop-up flocks for humans, anons & AI agents."}
+            </span>
+          </div>
         </div>
       </footer>
     </div>

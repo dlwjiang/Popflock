@@ -30,11 +30,14 @@ export function AiOrganizePanel({
   isPinned,
   isHost,
   aiConfigured,
+  aiCallsUsed = 0,
+  aiCallsLimit = null,
   loading,
   error,
   onRun,
   onPinCurrent,
   onUnpin,
+  onUpgrade,
   onClose,
 }: {
   activeSummary: PinnedAiSummary | null;
@@ -42,11 +45,14 @@ export function AiOrganizePanel({
   isPinned: boolean;
   isHost: boolean;
   aiConfigured: boolean;
+  aiCallsUsed?: number;
+  aiCallsLimit?: number | null;
   loading: boolean;
   error: string | null;
   onRun: (mode: AiOrganizeMode, customPrompt: string, pinResult: boolean) => void;
   onPinCurrent?: (summary: PinnedAiSummary) => void;
   onUnpin: () => void;
+  onUpgrade?: () => void;
   onClose: () => void;
 }) {
   const { locale, isZh } = useLocale();
@@ -54,6 +60,10 @@ export function AiOrganizePanel({
   const [customPrompt, setCustomPrompt] = useState("");
   const [copied, setCopied] = useState(false);
   const [morphAfterLoad, setMorphAfterLoad] = useState(false);
+
+  const remainingCalls =
+    aiCallsLimit !== null ? Math.max(0, aiCallsLimit - aiCallsUsed) : null;
+  const isQuotaExhausted = aiConfigured && remainingCalls === 0;
 
   useEffect(() => {
     if (loading) {
@@ -91,9 +101,27 @@ export function AiOrganizePanel({
               {isZh ? "仅你可见的预览" : "Private preview · only visible to you"}
             </span>
           ) : null}
-          {!aiConfigured && (
+          {!aiConfigured ? (
             <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-200">
               {isZh ? "快速大纲模式" : "Quick outline"}
+            </span>
+          ) : aiCallsLimit === null ? (
+            <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+              {isZh ? "Pro · 不限次数" : "Pro · Unlimited"}
+            </span>
+          ) : (
+            <span
+              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium tabular-nums ${
+                remainingCalls === 0
+                  ? "border-rose-300/80 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
+                  : remainingCalls !== null && remainingCalls <= 2
+                    ? "border-amber-300/80 bg-amber-50 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200"
+                    : "border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-muted)]"
+              }`}
+            >
+              {isZh
+                ? `剩余 ${remainingCalls}/${aiCallsLimit} 次免费摘要`
+                : `${remainingCalls}/${aiCallsLimit} free left`}
             </span>
           )}
         </div>
@@ -132,6 +160,10 @@ export function AiOrganizePanel({
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            if (isQuotaExhausted) {
+              onUpgrade?.();
+              return;
+            }
             if (!loading) onRun(mode, customPrompt, false);
           }}
           className="flex flex-col gap-2 sm:flex-row"
@@ -141,23 +173,53 @@ export function AiOrganizePanel({
             maxLength={300}
             value={customPrompt}
             onChange={(e) => setCustomPrompt(e.target.value)}
+            disabled={isQuotaExhausted}
             aria-label={isZh ? "总结重点（可选）" : "Optional focus"}
             placeholder={isZh ? "可选：指定总结重点，例如按可行性选出前三个方案…" : "Optional focus (e.g. rank top 3 ideas by feasibility)…"}
-            className="flex-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-base outline-none focus:border-[var(--ink-primary)] sm:text-xs"
+            className="flex-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-base outline-none focus:border-[var(--ink-primary)] disabled:opacity-50 sm:text-xs"
           />
           <button
             type="submit"
             disabled={loading}
             className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent-ink)] px-3.5 text-xs font-semibold text-[var(--accent-contrast)] transition hover:opacity-90 disabled:opacity-50"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            {loading
-              ? (isZh ? "生成中…" : "Generating…")
-              : activeSummary
-                ? (isZh ? "重新生成" : "Re-run")
-                : (isZh ? "生成摘要" : "Generate recap")}
+            {isQuotaExhausted ? (
+              <>
+                <Sparkles className="h-3.5 w-3.5" />
+                {isZh ? "升级 Pro 解锁不限次" : "Upgrade for unlimited"}
+              </>
+            ) : (
+              <>
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+                {loading
+                  ? (isZh ? "生成中…" : "Generating…")
+                  : activeSummary
+                    ? (isZh ? "重新生成" : "Re-run")
+                    : (isZh ? "生成摘要" : "Generate recap")}
+              </>
+            )}
           </button>
         </form>
+
+        {isQuotaExhausted && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300/70 bg-amber-50/75 px-3 py-2 text-xs text-amber-950 dark:border-amber-800/70 dark:bg-amber-950/35 dark:text-amber-100">
+            <span>
+              {isZh
+                ? `此快闪群的 ${aiCallsLimit} 次免费 AI 摘要已全部用完。升级 Pro 即可不限次数生成摘要。`
+                : `All ${aiCallsLimit} free AI Recaps for this flock have been used. Upgrade to Pro for unlimited recaps.`}
+            </span>
+            {onUpgrade && (
+              <button
+                type="button"
+                onClick={onUpgrade}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--accent-ink)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-contrast)] transition hover:opacity-90"
+              >
+                <Sparkles className="h-3 w-3" />
+                {isZh ? "升级 Pro" : "Upgrade to Pro"}
+              </button>
+            )}
+          </div>
+        )}
 
         {error && (
           <p

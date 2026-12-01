@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Snowflake } from "lucide-react";
+import { Clock, Lock } from "lucide-react";
 import { formatFreezeCountdown } from "@/lib/formatters";
 import { useLocale } from "@/lib/i18n";
 
@@ -63,9 +63,6 @@ function FlipDigit({ digit, tone }: { digit: string; tone: FlipTone }) {
           </span>
         </>
       )}
-
-      {/* Center hinge groove & pins */}
-      <span className="flip-hinge-line" />
     </span>
   );
 }
@@ -131,37 +128,54 @@ export function FreezeCountdownBar({
 
   useEffect(() => {
     if (isFrozen || countdown.isExpired) return;
-    let intervalId: ReturnType<typeof setInterval> | null = null;
+    const expiresMsLocal = Date.parse(expiresAt);
+    if (!Number.isFinite(expiresMsLocal)) return;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let disposed = false;
 
-    const start = () => {
-      if (intervalId !== null) return;
-      intervalId = setInterval(() => {
-        setNowMs(Date.now());
-      }, 1_000);
+    const clear = () => {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
     };
 
-    const stop = () => {
-      if (intervalId !== null) {
-        clearInterval(intervalId);
-        intervalId = null;
+    const scheduleNext = () => {
+      clear();
+      if (disposed || document.visibilityState === "hidden") return;
+      const now = Date.now();
+      const remaining = expiresMsLocal - now;
+      if (remaining <= 0) {
+        setNowMs(now);
+        return;
       }
+      // Align right past the next exact second boundary so flips never skip or double-tick
+      const remainder = remaining % 1_000;
+      const delayMs = Math.min(1_050, Math.max(40, (remainder === 0 ? 1_000 : remainder) + 15));
+      timerId = setTimeout(() => {
+        timerId = null;
+        if (disposed) return;
+        setNowMs(Date.now());
+        scheduleNext();
+      }, delayMs);
     };
 
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
-        stop();
+        clear();
       } else {
         setNowMs(Date.now());
-        start();
+        scheduleNext();
       }
     };
 
     if (document.visibilityState !== "hidden") {
-      start();
+      scheduleNext();
     }
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
-      stop();
+      disposed = true;
+      clear();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [isFrozen, countdown.isExpired, expiresAt]);
@@ -214,7 +228,7 @@ export function FreezeCountdownBar({
 
   const isLocked = isFrozen || countdown.isExpired;
   const surfaceClass = isLocked
-    ? "bg-sky-50/80 text-sky-900 dark:bg-sky-950/35 dark:text-sky-200"
+    ? "bg-[var(--bg-subtle)] text-[var(--ink-primary)]"
     : countdown.isCritical
       ? "bg-rose-50/80 text-rose-900 dark:bg-rose-950/40 dark:text-rose-200"
       : countdown.isUrgent
@@ -222,7 +236,7 @@ export function FreezeCountdownBar({
         : "bg-[var(--bg-canvas)]/75 text-[var(--ink-secondary)]";
 
   const iconClass = isLocked
-    ? "text-sky-600 dark:text-sky-400"
+    ? "text-[var(--ink-secondary)]"
     : countdown.isCritical
       ? "text-rose-600 dark:text-rose-400"
       : countdown.isUrgent
@@ -252,22 +266,22 @@ export function FreezeCountdownBar({
 
   const label = isLocked
     ? isZh
-      ? "快闪群已冻结 · 只读模式"
-      : "Flock frozen · Read-only"
+      ? "快闪群已锁定 · 只读模式"
+      : "Flock locked · Read-only"
     : countdown.isCritical
       ? isZh
-        ? "即将冻结"
-        : "Freezing soon"
+        ? "即将锁定"
+        : "Locking soon"
       : isZh
-        ? "冻结倒计时"
-        : "Freezes in";
+        ? "锁定倒计时"
+        : "Locks in";
 
   const tooltip = isLocked
     ? label
     : exactFreezeTime
       ? isZh
-        ? `将于 ${exactFreezeTime} 冻结为只读`
-        : `Freezes read-only ${exactFreezeTime}`
+        ? `将于 ${exactFreezeTime} 锁定为只读`
+        : `Locks read-only ${exactFreezeTime}`
       : label;
 
   const showHours = countdown.days > 0 || countdown.hours > 0;
@@ -278,27 +292,31 @@ export function FreezeCountdownBar({
       aria-label={isLocked ? label : `${label} ${countdown.formatted}`}
       className={`relative flex min-h-10 items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3 py-1.5 text-xs transition-colors sm:px-4 ${surfaceClass}`}
     >
-      <div className="flex min-w-0 items-center gap-1.5">
-        {!isLocked && (countdown.isCritical || countdown.isUrgent) && (
-          <span
-            aria-hidden="true"
-            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-              countdown.isCritical
-                ? "animate-pulse bg-rose-500 motion-reduce:animate-none"
-                : "bg-amber-500"
-            }`}
-          />
-        )}
-        <Snowflake aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${iconClass}`} />
-        <span className="truncate text-[11px] font-medium tracking-tight">{label}</span>
-      </div>
+      <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {!isLocked && (countdown.isCritical || countdown.isUrgent) && (
+            <span
+              aria-hidden="true"
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                countdown.isCritical
+                  ? "animate-pulse bg-rose-500 motion-reduce:animate-none"
+                  : "bg-amber-500"
+              }`}
+            />
+          )}
+          {isLocked ? (
+            <Lock aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${iconClass}`} />
+          ) : (
+            <Clock aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${iconClass}`} />
+          )}
+          <span className="truncate text-[11px] font-medium tracking-tight">{label}</span>
+        </div>
 
-      <div className="flex shrink-0 items-center gap-2">
         {!isLocked && (
           <time
             dateTime={expiresAt}
             aria-live="off"
-            className="inline-flex items-center gap-0.5"
+            className="inline-flex shrink-0 items-center gap-0.5"
           >
             <span className="sr-only">{countdown.formatted}</span>
             {countdown.days > 0 && (
@@ -323,27 +341,31 @@ export function FreezeCountdownBar({
             <FlipUnitGroup value={countdown.seconds} unitKey="sec" tone={flipTone} />
           </time>
         )}
-
-        {isHost && isLocked && onUnfreezeClick && (
-          <button
-            type="button"
-            onClick={onUnfreezeClick}
-            className="rounded-full border border-sky-300/80 bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-sky-800 transition hover:bg-sky-100/70 active:scale-[0.97] dark:border-sky-800 dark:text-sky-200 dark:hover:bg-sky-900/50 sm:px-2 sm:py-0.5"
-          >
-            {isZh ? "解除冻结" : "Unfreeze"}
-          </button>
-        )}
-
-        {isHost && !isLocked && onExtendClick && (
-          <button
-            type="button"
-            onClick={onExtendClick}
-            className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)]/90 px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] active:scale-[0.97] sm:px-2 sm:py-0.5"
-          >
-            {isZh ? "延长" : "Extend"}
-          </button>
-        )}
       </div>
+
+      {isHost && ((isLocked && onUnfreezeClick) || (!isLocked && onExtendClick)) && (
+        <div className="flex shrink-0 items-center">
+          {isLocked && onUnfreezeClick && (
+            <button
+              type="button"
+              onClick={onUnfreezeClick}
+              className="rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-primary)] transition hover:bg-[var(--bg-canvas)] active:scale-[0.97] sm:px-2 sm:py-0.5"
+            >
+              {isZh ? "解锁" : "Unlock"}
+            </button>
+          )}
+
+          {!isLocked && onExtendClick && (
+            <button
+              type="button"
+              onClick={onExtendClick}
+              className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)]/90 px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] active:scale-[0.97] sm:px-2 sm:py-0.5"
+            >
+              {isZh ? "延长" : "Extend"}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Integrated 1.5px Ephemeral Lifespan Fuse */}
       {!isLocked && (

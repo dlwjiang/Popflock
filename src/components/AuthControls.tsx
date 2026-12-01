@@ -5,12 +5,14 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
   ChevronUp,
+  CreditCard,
   Crown,
   ExternalLink,
   Loader2,
+  Lock,
   LogIn,
   LogOut,
-  Snowflake,
+  Sparkles,
   X,
 } from "lucide-react";
 import { AvatarBadge } from "./AvatarBadge";
@@ -276,16 +278,22 @@ export function AuthControls({
   const {
     loading,
     user,
+    profile,
+    isPro,
+    hasBillingPortal,
     myCaches,
     effectiveDisplayName,
     effectiveAvatarId,
     openSignInModal,
+    openUpgradeModal,
+    openBillingPortal,
     signOut,
     refreshAccount,
   } = useAuth();
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [openingPortal, setOpeningPortal] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   // Close dropdown on click-outside or Escape
@@ -415,6 +423,11 @@ export function AuthControls({
                   <p className="truncate text-xs font-semibold text-[var(--ink-primary)]">
                     {displayName}
                   </p>
+                  {isPro && (
+                    <span className="shrink-0 rounded-full bg-[var(--accent-ink)] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-[var(--accent-contrast)]">
+                      Pro
+                    </span>
+                  )}
                   <span className="shrink-0 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
                     {formatProviderLabel(user.provider)}
                   </span>
@@ -461,9 +474,9 @@ export function AuthControls({
                             />
                           )}
                           {item.isFrozen && (
-                            <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-sky-500/10 px-1.5 py-px text-[9px] font-medium text-sky-700 dark:text-sky-300">
-                              <Snowflake className="h-2.5 w-2.5" aria-hidden="true" />
-                              {isZh ? "已冻结" : "Frozen"}
+                            <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--bg-subtle)] px-1.5 py-px text-[9px] font-medium text-[var(--ink-secondary)]">
+                              <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+                              {isZh ? "已锁定" : "Locked"}
                             </span>
                           )}
                         </div>
@@ -481,6 +494,48 @@ export function AuthControls({
             </div>
 
             <div className="my-1 border-t border-[var(--border-hairline)]" />
+
+            {hasBillingPortal && (isPro || profile?.subscriptionStatus === "past_due" || profile?.subscriptionStatus === "unpaid") ? (
+              <button
+                type="button"
+                role="menuitem"
+                disabled={openingPortal}
+                onClick={async () => {
+                  setOpeningPortal(true);
+                  const res = await openBillingPortal();
+                  if (res.error) setOpeningPortal(false);
+                }}
+                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+              >
+                {openingPortal ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CreditCard className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {!isPro
+                    ? isZh
+                      ? "更新支付方式"
+                      : "Update billing"
+                    : isZh
+                      ? "管理 Pro 订阅"
+                      : "Manage Pro billing"}
+                </span>
+              </button>
+            ) : !isPro ? (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  openUpgradeModal("general");
+                }}
+                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[var(--ink-primary)] transition hover:bg-[var(--bg-subtle)]"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                <span>{isZh ? "升级 Popflock Pro" : "Upgrade to Pro"}</span>
+              </button>
+            ) : null}
 
             <button
               type="button"

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  claimCacheHost,
   createCache,
   createPost,
   deleteCache,
@@ -11,6 +12,7 @@ import {
   toggleVote,
   updateHostSettings,
   updateSlot,
+  updateUserBilling,
   type AuthContext,
   type UpdateSlotInput,
 } from "@/lib/store";
@@ -397,14 +399,27 @@ describe("host controls and store lifecycle", () => {
       status: 423, code: "CACHE_FROZEN",
     });
 
-    // Additive extendHours reopens the expired flock
-    const extended = await updateHostSettings(slug, hostAuth, { extendHours: 24 });
+    // Free flock cannot extend past 24h from creation, but can extend within 24h
+    await expect(updateHostSettings(slug, hostAuth, { extendHours: 24 })).rejects.toMatchObject({
+      status: 403, code: "PRO_REQUIRED",
+    });
+
+    const freeExtended = await updateHostSettings(slug, hostAuth, { extendHours: 6 });
+    expect(freeExtended.isFrozen).toBe(false);
+    expect(Date.parse(freeExtended.expiresAt)).toBe(expiry + 6 * 3_600_000);
+
+    // Once linked to a Pro user, additive extendHours works past 24h
+    await updateUserBilling("pro-host-1", { plan: "pro", subscriptionStatus: "active" });
+    await claimCacheHost(slug, { ...hostAuth, userId: "pro-host-1" });
+    const proAuth: AuthContext = { userId: "pro-host-1" };
+
+    const extended = await updateHostSettings(slug, proAuth, { extendHours: 24 });
     expect(extended.isFrozen).toBe(false);
-    expect(Date.parse(extended.expiresAt)).toBe(expiry + 24 * 3_600_000);
+    expect(Date.parse(extended.expiresAt)).toBe(expiry + 30 * 3_600_000);
 
     // Extending again adds to the existing future expiresAt
-    const extendedAgain = await updateHostSettings(slug, hostAuth, { extendHours: 24 });
-    expect(Date.parse(extendedAgain.expiresAt)).toBe(expiry + 48 * 3_600_000);
+    const extendedAgain = await updateHostSettings(slug, proAuth, { extendHours: 24 });
+    expect(Date.parse(extendedAgain.expiresAt)).toBe(expiry + 54 * 3_600_000);
 
     // Non-host cannot delete
     await expect(deleteCache(slug, guestAuth)).rejects.toMatchObject({
@@ -436,7 +451,7 @@ describe("host controls and store lifecycle", () => {
     );
     expect(Date.parse(extended.expiresAt)).toBe(startMs + 30 * 60_000);
 
-    // Values below 15m clamp up to 15m (0.25h); values above 30d clamp to 720h
+    // Values below 15m clamp up to 15m (0.25h); free flocks cap at 24h, Pro clamps to 720h
     const clampedMin = await updateHostSettings(
       slug,
       { hostToken: sprint.hostToken },
@@ -444,9 +459,15 @@ describe("host controls and store lifecycle", () => {
     );
     expect(Date.parse(clampedMin.expiresAt)).toBe(startMs + 15 * 60_000);
 
+    await expect(
+      updateHostSettings(slug, { hostToken: sprint.hostToken }, { ttlHours: 999 })
+    ).rejects.toMatchObject({ status: 403, code: "PRO_REQUIRED" });
+
+    await updateUserBilling("pro-clamp-user", { plan: "pro", subscriptionStatus: "active" });
+    await claimCacheHost(slug, { hostToken: sprint.hostToken, userId: "pro-clamp-user" });
     const clampedMax = await updateHostSettings(
       slug,
-      { hostToken: sprint.hostToken },
+      { userId: "pro-clamp-user" },
       { ttlHours: 999 }
     );
     expect(Date.parse(clampedMax.expiresAt)).toBe(startMs + 720 * 3_600_000);

@@ -1,11 +1,13 @@
 import { NextResponse } from "next/server";
 import { handleApiError, parseJsonBody } from "@/lib/http";
+import { isProfilePro } from "@/lib/plans";
 import {
   ApiError,
   getUserProfile,
   listUserCaches,
   upsertUserProfile,
 } from "@/lib/store";
+import { isStripeConfigured } from "@/lib/stripe";
 import {
   getAuthenticatedUser,
   isSupabaseAuthConfigured,
@@ -16,9 +18,18 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   try {
     const authEnabled = isSupabaseAuthConfigured();
+    const billingConfigured = isStripeConfigured();
     if (!authEnabled) {
       return NextResponse.json(
-        { authEnabled: false, user: null, profile: null, myCaches: [] },
+        {
+          authEnabled: false,
+          billingConfigured,
+          isPro: false,
+          hasBillingPortal: false,
+          user: null,
+          profile: null,
+          myCaches: [],
+        },
         { status: 200, headers: { "Cache-Control": "no-store" } }
       );
     }
@@ -26,7 +37,15 @@ export async function GET() {
     const user = await getAuthenticatedUser();
     if (!user) {
       return NextResponse.json(
-        { authEnabled: true, user: null, profile: null, myCaches: [] },
+        {
+          authEnabled: true,
+          billingConfigured,
+          isPro: false,
+          hasBillingPortal: false,
+          user: null,
+          profile: null,
+          myCaches: [],
+        },
         { status: 200, headers: { "Cache-Control": "no-store" } }
       );
     }
@@ -36,11 +55,26 @@ export async function GET() {
       listUserCaches(user.id),
     ]);
 
+    const safeProfile = profile
+      ? {
+          id: profile.id,
+          displayName: profile.displayName,
+          avatarId: profile.avatarId,
+          plan: profile.plan ?? "free",
+          subscriptionStatus: profile.subscriptionStatus ?? null,
+          currentPeriodEnd: profile.currentPeriodEnd ?? null,
+          updatedAt: profile.updatedAt,
+        }
+      : null;
+
     return NextResponse.json(
       {
         authEnabled: true,
+        billingConfigured,
+        isPro: isProfilePro(profile),
+        hasBillingPortal: Boolean(profile?.stripeCustomerId),
         user,
-        profile,
+        profile: safeProfile,
         myCaches,
       },
       { status: 200, headers: { "Cache-Control": "no-store" } }

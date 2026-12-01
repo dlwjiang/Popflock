@@ -745,7 +745,7 @@ export const AuthorCard = React.memo(function AuthorCard({
                 <span aria-hidden="true">·</span>
                 <span>
                   {isFrozen
-                    ? isZh ? "快闪群已冻结" : "Flock frozen"
+                    ? isZh ? "快闪群已锁定" : "Flock locked"
                     : !votingEnabled
                       ? isZh ? "投票已暂停" : "Polls paused"
                       : pollSummary.myVotedOptionId

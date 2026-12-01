@@ -67,8 +67,8 @@ export function formatCacheAsMarkdown(view: PublicCacheView): string {
 
   const meta: string[] = [
     `Participants: ${view.participantCount}`,
-    view.isFrozen ? "Status: Frozen (read-only)" : "Status: Active",
-    `Freezes: ${view.expiresAt}`,
+    view.isFrozen ? "Status: Locked (read-only)" : "Status: Active",
+    `Locks: ${view.expiresAt}`,
   ];
   lines.push("", `_${meta.join(" · ")}_`);
 
@@ -160,25 +160,25 @@ export function formatTimeRemaining(
 ): string {
   const diffMs = new Date(expiresAt).getTime() - nowMs;
   if (locale === "zh") {
-    if (diffMs <= 0) return "已冻结";
+    if (diffMs <= 0) return "已锁定";
     const hours = Math.floor(diffMs / (1000 * 60 * 60));
     if (hours < 1) {
       const mins = Math.max(1, Math.ceil(diffMs / (1000 * 60)));
-      return `${mins} 分钟后冻结`;
+      return `${mins} 分钟后锁定`;
     }
-    if (hours < 48) return `${hours} 小时后冻结`;
+    if (hours < 48) return `${hours} 小时后锁定`;
     const days = Math.ceil(hours / 24);
-    return `${days} 天后冻结`;
+    return `${days} 天后锁定`;
   }
-  if (diffMs <= 0) return "Frozen";
+  if (diffMs <= 0) return "Locked";
   const hours = Math.floor(diffMs / (1000 * 60 * 60));
   if (hours < 1) {
     const mins = Math.max(1, Math.ceil(diffMs / (1000 * 60)));
-    return `Freezes in ${mins}m`;
+    return `Locks in ${mins}m`;
   }
-  if (hours < 48) return `Freezes in ${hours}h`;
+  if (hours < 48) return `Locks in ${hours}h`;
   const days = Math.ceil(hours / 24);
-  return `Freezes in ${days}d`;
+  return `Locks in ${days}d`;
 }
 
 export interface FreezeCountdown {

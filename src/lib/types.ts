@@ -39,6 +39,7 @@ export interface PinnedAiSummary {
 }
 
 export type OAuthProviderId = "google" | "github";
+export type UserPlan = "free" | "pro";
 
 export interface AuthUserSummary {
   id: string;
@@ -52,6 +53,11 @@ export interface UserProfileRecord {
   id: string;
   displayName: string | null;
   avatarId: string | null;
+  plan?: UserPlan;
+  stripeCustomerId?: string | null;
+  stripeSubscriptionId?: string | null;
+  subscriptionStatus?: string | null;
+  currentPeriodEnd?: string | null;
   updatedAt: string;
 }
 
@@ -75,6 +81,7 @@ export interface CacheRecord {
   votingEnabled: boolean;
   maxVotesPerAuthor: number; // 0 = unlimited
   pinnedAiSummary: PinnedAiSummary | null;
+  aiCallCount?: number;
   expiresAt: string;
   createdAt: string;
   updatedAt: string;
@@ -162,10 +169,14 @@ export interface PublicCacheView {
   maxVotesPerAuthor: number;
   myVotesUsed: number;
   isHost: boolean;
+  hasOwner?: boolean;
+  ownerIsPro?: boolean;
   mySlotId: string | null;
   me: PublicAuthorIdentity | null;
   participantCount: number;
   pinnedAiSummary: PinnedAiSummary | null;
+  aiCallsUsed?: number;
+  aiCallsLimit?: number | null;
   expiresAt: string;
   createdAt: string;
   updatedAt: string;

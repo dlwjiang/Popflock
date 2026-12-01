@@ -21,13 +21,13 @@ import {
   Crown,
   Feather,
   Home,
+  KeyRound,
   Lock,
   Moon,
   PenLine,
   Plus,
   Search,
   Share2,
-  Snowflake,
   Sparkles,
   Sun,
   Trash2,
@@ -121,7 +121,7 @@ const ZH_API_ERRORS: Record<string, string> = {
   NOT_FOUND: "找不到此快闪群，可能尚未创建或已被删除。",
   PIN_REQUIRED: "请输入正确的访问口令。",
   INVALID_PIN: "访问口令必须为 4 至 16 个字符。",
-  CACHE_FROZEN: "此快闪群已冻结，当前为只读模式。",
+  CACHE_FROZEN: "此快闪群已锁定，当前为只读模式。",
   JOIN_REQUIRED: "请先加入快闪群再试。",
   HOST_REQUIRED: "只有主持人可以更改快闪群设置。",
   VOTING_DISABLED: "主持人已暂停投票。",
@@ -139,6 +139,10 @@ const ZH_API_ERRORS: Record<string, string> = {
   AI_TIMEOUT: "AI 摘要超时，请稍后重试。",
   AI_UPSTREAM_ERROR: "AI 服务暂时不可用，请稍后重试。",
   AI_EMPTY_RESPONSE: "AI 未返回摘要结果，请重试。",
+  AI_LIMIT_REACHED: "此快闪群已用完 10 次免费 AI 摘要。升级 Popflock Pro 即可不限次数使用。",
+  PRO_REQUIRED: "超过 24 小时的快闪群或续期需要升级 Popflock Pro。",
+  ALREADY_CLAIMED: "此快闪群的主持人权限已绑定到其他账号。",
+  AUTH_REQUIRED: "请先登录账号再继续。",
 };
 
 function apiMessage(data: { error?: string; code?: string }, fallback: Message): Message {
@@ -164,11 +168,32 @@ function applyHostPatch(view: PublicCacheView, patch: HostPatchInput): PublicCac
     });
   }
 
+  const nowMs = Date.now();
+  const currentExpiryMs = Date.parse(view.expiresAt);
+  const wasExpired = Number.isFinite(currentExpiryMs) && currentExpiryMs <= nowMs;
+  let expiresAt = view.expiresAt;
+  let isFrozen = patch.isFrozen ?? view.isFrozen;
+
+  const clampOptHours = (hours: number) =>
+    Math.max(0.25, Math.min(720, Math.round(hours * 4) / 4));
+
+  if (patch.extendHours !== undefined && Number.isFinite(patch.extendHours)) {
+    const baseMs = Number.isFinite(currentExpiryMs) ? Math.max(nowMs, currentExpiryMs) : nowMs;
+    expiresAt = new Date(baseMs + clampOptHours(patch.extendHours) * 3_600_000).toISOString();
+    if (wasExpired && patch.isFrozen === undefined) isFrozen = false;
+  } else if (patch.ttlHours !== undefined && Number.isFinite(patch.ttlHours)) {
+    expiresAt = new Date(nowMs + clampOptHours(patch.ttlHours) * 3_600_000).toISOString();
+    if (wasExpired && patch.isFrozen === undefined) isFrozen = false;
+  } else if (patch.isFrozen === false && wasExpired) {
+    expiresAt = new Date(nowMs + 24 * 3_600_000).toISOString();
+  }
+
   return {
     ...view,
     isBlind: false,
     pinnedAiSummary,
-    isFrozen: patch.isFrozen ?? view.isFrozen,
+    isFrozen,
+    expiresAt,
     votingEnabled: patch.votingEnabled ?? view.votingEnabled,
     maxVotesPerAuthor: 0,
     prompt: patch.prompt?.trim() ?? view.prompt,
@@ -793,9 +818,13 @@ function CacheRoomContent({ slug }: { slug: string }) {
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const seenPostIdsRef = useRef<Set<string> | null>(null);
   const postKeysRef = useRef(new Map<string, string>());
+  const localToServerIdRef = useRef(new Map<string, string>());
   const [poppingIds, setPoppingIds] = useState<Set<string>>(() => new Set());
   const popTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
   const [sortMode, setSortMode] = useState<SortMode>("recent");
+  const threadSectionRefs = useRef(new Map<string, HTMLElement>());
+  const threadFlipAnimsRef = useRef(new Map<string, Animation>());
+  const pendingFlipRef = useRef<Map<string, { top: number; bottom: number }> | null>(null);
   const [collapsedThreadIds, setCollapsedThreadIds] = useState<Set<string>>(() => new Set());
   const [searchQuery, setSearchQuery] = useState("");
   const deferredSearchQuery = useDeferredValue(searchQuery);
@@ -811,6 +840,9 @@ function CacheRoomContent({ slug }: { slug: string }) {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<Message | null>(null);
   const [copiedSlug, setCopiedSlug] = useState(false);
+  const [backupLinkCopied, setBackupLinkCopied] = useState(false);
+  const [claimingHost, setClaimingHost] = useState(false);
+  const claimedAttemptKeyRef = useRef<string | null>(null);
   const [toast, setToast] = useState<{ message: Message; id: number } | null>(null);
   const toastIdRef = useRef(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -930,9 +962,9 @@ function CacheRoomContent({ slug }: { slug: string }) {
   );
 
   const ensureJoined = useCallback(
-    async (overridePin?: string): Promise<boolean> => {
+    async (overridePin?: string, opts?: { force?: boolean }): Promise<boolean> => {
       const curr = currentViewRef.current;
-      if (curr?.mySlotId) return true;
+      if (!opts?.force && curr?.mySlotId) return true;
       if (curr?.isFrozen) return false;
       if (joinPromiseRef.current) return joinPromiseRef.current;
 
@@ -961,6 +993,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
             saveCacheCredentials(slug, { authorToken: joined.authorToken });
           }
           if (joined.view) {
+            roomRevisionRef.current++;
             confirmedViewRef.current = joined.view;
             if (!pendingRoomUpdatesRef.current.length) {
               lastSyncedJsonRef.current = JSON.stringify(joined.view);
@@ -982,7 +1015,11 @@ function CacheRoomContent({ slug }: { slug: string }) {
   );
 
   const syncViewFromServer = useCallback(
-    async (opts?: { overridePin?: string; autoJoin?: boolean }) => {
+    async (opts?: {
+      overridePin?: string;
+      autoJoin?: boolean;
+      candidateHostToken?: string;
+    }): Promise<PublicCacheView | null> => {
       if (pendingRoomUpdatesRef.current.length) return null;
       const readSeq = ++readSeqRef.current;
       const revision = roomRevisionRef.current;
@@ -991,8 +1028,13 @@ function CacheRoomContent({ slug }: { slug: string }) {
         revision !== roomRevisionRef.current ||
         pendingRoomUpdatesRef.current.length > 0;
       try {
+        const sentCreds = loadCacheCredentials(slug);
+        const headers = new Headers(buildAuthHeaders(opts?.overridePin));
+        if (opts?.candidateHostToken) {
+          headers.set("X-Host-Token", opts.candidateHostToken);
+        }
         const res = await fetch(`/api/caches/${slug}`, {
-          headers: buildAuthHeaders(opts?.overridePin),
+          headers,
           cache: "no-store",
         });
         if (isStaleRead()) return null;
@@ -1029,6 +1071,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
         // Skip JSON parsing, state cloning, and full-feed re-render when background poll returns identical data
         if (
           !opts?.overridePin &&
+          !opts?.candidateHostToken &&
           !opts?.autoJoin &&
           rawJson === lastSyncedJsonRef.current &&
           confirmedViewRef.current
@@ -1044,12 +1087,38 @@ function CacheRoomContent({ slug }: { slug: string }) {
           setPinError(false);
         }
 
-        // Clear stale local credentials if the server rejected them
-        const storedCreds = loadCacheCredentials(slug);
-        if (storedCreds.authorToken && !data.me) {
+        // Verify candidate #host=<token> from URL hash before persisting or clearing anything.
+        if (opts?.candidateHostToken) {
+          if (data.isHost) {
+            saveCacheCredentials(slug, { hostToken: opts.candidateHostToken });
+            showToast(["Host access restored on this browser.", "已在此浏览器恢复主持人权限。"]);
+          } else {
+            showToast([
+              "That host backup link is invalid or outdated.",
+              "此主持人备份链接无效或已过期。",
+            ]);
+            // If this browser already had a valid local host token, re-sync with it instead of dropping host UI.
+            if (sentCreds.hostToken && sentCreds.hostToken !== opts.candidateHostToken) {
+              return syncViewFromServer({ autoJoin: opts.autoJoin });
+            }
+          }
+        }
+
+        // Clear stale local credentials only if the server rejected the exact token sent on this request
+        const currentCreds = loadCacheCredentials(slug);
+        if (
+          sentCreds.authorToken &&
+          currentCreds.authorToken === sentCreds.authorToken &&
+          !data.me
+        ) {
           clearCacheCredentialField(slug, "authorToken");
         }
-        if (storedCreds.hostToken && !data.isHost) {
+        if (
+          !opts?.candidateHostToken &&
+          sentCreds.hostToken &&
+          currentCreds.hostToken === sentCreds.hostToken &&
+          !data.isHost
+        ) {
           clearCacheCredentialField(slug, "hostToken");
         }
 
@@ -1088,7 +1157,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
         return null;
       }
     },
-    [slug, buildAuthHeaders, confirmRoomView, ensureJoined]
+    [slug, buildAuthHeaders, confirmRoomView, ensureJoined, showToast]
   );
 
   useCacheRealtime(
@@ -1098,11 +1167,88 @@ function CacheRoomContent({ slug }: { slug: string }) {
     syncViewFromServer
   );
 
-  // Initial load + non-blocking background auto-join
+  // Initial load + restore secret #host=<token> backup link + non-blocking background auto-join
   useEffect(() => {
+    let candidateHostToken: string | undefined;
+    if (typeof window !== "undefined" && window.location.hash.startsWith("#host=")) {
+      try {
+        const decoded = decodeURIComponent(window.location.hash.slice("#host=".length)).trim();
+        if (decoded) candidateHostToken = decoded;
+      } catch {
+        // Malformed percent-encoding in hash; ignore cleanly without crashing room load.
+      }
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${window.location.search}`
+      );
+    }
     setStatus("loading");
-    void syncViewFromServer({ autoJoin: true });
-  }, [syncViewFromServer]);
+    void syncViewFromServer({ autoJoin: true, candidateHostToken });
+  }, [slug, syncViewFromServer]);
+
+  const handleClaimHost = useCallback(async (silent = false) => {
+    const creds = loadCacheCredentials(slug);
+    if (!creds.hostToken) return;
+    setClaimingHost(true);
+    try {
+      const res = await fetch(`/api/caches/${slug}/claim`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (!silent) {
+          showToast(apiMessage(data, ["Could not save host access.", "未能绑定主持人权限。"]));
+        }
+        return;
+      }
+      if (data.view) {
+        confirmRoomView(data.view as PublicCacheView, true);
+      }
+      if (data.claimed) {
+        showToast([
+          "Host access saved to your account.",
+          "主持人权限已永久绑定到你的账号。",
+        ]);
+        void auth.refreshAccount();
+      }
+    } catch {
+      if (!silent) {
+        showToast(["Network error saving host access.", "网络连接失败，未能绑定主持人权限。"]);
+      }
+    } finally {
+      setClaimingHost(false);
+    }
+  }, [slug, buildAuthHeaders, confirmRoomView, showToast, auth]);
+
+  // Automatically link an anonymous host's flock as soon as they sign in.
+  useEffect(() => {
+    if (!auth.user || !view?.isHost || view.hasOwner) return;
+    const creds = loadCacheCredentials(slug);
+    if (!creds.hostToken) return;
+    const attemptKey = `${slug}:${auth.user.id}`;
+    if (claimedAttemptKeyRef.current === attemptKey) return;
+    claimedAttemptKeyRef.current = attemptKey;
+    void handleClaimHost(true);
+  }, [auth.user, view?.isHost, view?.hasOwner, slug, handleClaimHost]);
+
+  const handleCopyBackupHostLink = useCallback(async () => {
+    const creds = loadCacheCredentials(slug);
+    if (!creds.hostToken || typeof window === "undefined") return;
+    try {
+      const url = `${window.location.origin}/${slug}#host=${encodeURIComponent(creds.hostToken)}`;
+      await navigator.clipboard.writeText(url);
+      setBackupLinkCopied(true);
+      showToast([
+        "Secret host backup link copied — keep it private.",
+        "已复制私密主持人备份链接，请妥善保管。",
+      ]);
+      window.setTimeout(() => setBackupLinkCopied(false), 2400);
+    } catch {
+      showToast(["Could not copy backup link.", "未能复制备份链接。"]);
+    }
+  }, [slug, showToast]);
 
   // If the flock transitions from frozen -> unfrozen while viewer hasn't joined yet, auto-join in background
   useEffect(() => {
@@ -1177,7 +1323,12 @@ function CacheRoomContent({ slug }: { slug: string }) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !avatarPickerOpen && !auth.signInModalOpen) {
+      if (
+        e.key === "Escape" &&
+        !avatarPickerOpen &&
+        !auth.signInModalOpen &&
+        !auth.upgradeModalOpen
+      ) {
         setOverlay(null);
       }
       if ((e.metaKey || e.ctrlKey) && e.key === ".") {
@@ -1187,7 +1338,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [avatarPickerOpen, auth.signInModalOpen]);
+  }, [avatarPickerOpen, auth.signInModalOpen, auth.upgradeModalOpen]);
 
   const writePost = useCallback(
     async (
@@ -1325,9 +1476,13 @@ function CacheRoomContent({ slug }: { slug: string }) {
           };
         },
         async (confirmed) => {
+          const resolvedParentId = parentId
+            ? localToServerIdRef.current.get(parentId) ?? parentId
+            : null;
+          if (resolvedParentId?.startsWith(LOCAL_POST_PREFIX)) return null;
           const result = await writePost("create", {
             content,
-            parentId,
+            parentId: resolvedParentId,
             pollOptions: hasPoll ? cleanPollOptions : undefined,
             displayName: confirmed.me ? undefined : preferredName || undefined,
             avatarId: confirmed.me ? undefined : preferredAvatar || undefined,
@@ -1336,6 +1491,17 @@ function CacheRoomContent({ slug }: { slug: string }) {
           if (result.postId) {
             seenPostIdsRef.current?.add(result.postId);
             postKeysRef.current.set(result.postId, tempId);
+            localToServerIdRef.current.set(tempId, result.postId);
+            if (hasPoll) {
+              const serverOptions = result.view.slots
+                .filter(
+                  (s) => s.parentId === result.postId && isPollOptionContent(s.content)
+                )
+                .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+              serverOptions.forEach((optSlot, idx) => {
+                localToServerIdRef.current.set(`${tempId}:opt:${idx}`, optSlot.id);
+              });
+            }
           }
           return result.view;
         }
@@ -1400,7 +1566,11 @@ function CacheRoomContent({ slug }: { slug: string }) {
               : slot
           ),
         }),
-        async () => (await writePost("edit", { postId, content }))?.view ?? null
+        async () => {
+          const resolvedPostId = localToServerIdRef.current.get(postId) ?? postId;
+          if (resolvedPostId.startsWith(LOCAL_POST_PREFIX)) return null;
+          return (await writePost("edit", { postId: resolvedPostId, content }))?.view ?? null;
+        }
       );
     },
     [queueRoomUpdate, writePost]
@@ -1422,7 +1592,20 @@ function CacheRoomContent({ slug }: { slug: string }) {
           isHost: base.isHost,
           isAgent: false,
         },
-        slots: base.slots.map((slot) => slot.isMine ? { ...slot, displayName } : slot),
+        slots: base.slots.map((slot) => {
+          const voters =
+            base.me && slot.voters?.some((v) => v.authorId === base.me?.slotId)
+              ? slot.voters.map((v) =>
+                  v.authorId === base.me?.slotId ? { ...v, displayName } : v
+                )
+              : slot.voters;
+          if (!slot.isMine && voters === slot.voters) return slot;
+          return {
+            ...slot,
+            ...(slot.isMine ? { displayName } : {}),
+            ...(voters !== slot.voters ? { voters } : {}),
+          };
+        }),
       }),
       async () => {
         const result = await writePost("rename", { displayName });
@@ -1461,7 +1644,20 @@ function CacheRoomContent({ slug }: { slug: string }) {
               isHost: base.isHost,
               isAgent: false,
             },
-        slots: base.slots.map((slot) => (slot.isMine ? { ...slot, avatarId } : slot)),
+        slots: base.slots.map((slot) => {
+          const voters =
+            base.me && slot.voters?.some((v) => v.authorId === base.me?.slotId)
+              ? slot.voters.map((v) =>
+                  v.authorId === base.me?.slotId ? { ...v, avatarId } : v
+                )
+              : slot.voters;
+          if (!slot.isMine && voters === slot.voters) return slot;
+          return {
+            ...slot,
+            ...(slot.isMine ? { avatarId } : {}),
+            ...(voters !== slot.voters ? { voters } : {}),
+          };
+        }),
       }),
       async () => {
         const result = await writePost("avatar", { avatarId });
@@ -1552,7 +1748,11 @@ function CacheRoomContent({ slug }: { slug: string }) {
           };
         },
         async (confirmed) => {
-          if (confirmed.slots.find((slot) => slot.id === targetSlotId)?.votedByMe === votedByMe) {
+          const resolvedTargetId = localToServerIdRef.current.get(targetSlotId) ?? targetSlotId;
+          if (resolvedTargetId.startsWith(LOCAL_POST_PREFIX)) return null;
+          if (
+            confirmed.slots.find((slot) => slot.id === resolvedTargetId)?.votedByMe === votedByMe
+          ) {
             return confirmed;
           }
           if (!confirmed.mySlotId) {
@@ -1569,7 +1769,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
                 "Content-Type": "application/json",
                 ...buildAuthHeaders(),
               },
-              body: JSON.stringify({ targetSlotId }),
+              body: JSON.stringify({ targetSlotId: resolvedTargetId }),
             });
             const data = await res.json();
             if (!res.ok) {
@@ -1597,6 +1797,23 @@ function CacheRoomContent({ slug }: { slug: string }) {
       return queueRoomUpdate(
         (base) => applyHostPatch(base, patch),
         async () => {
+          const resolvedHideId = patch.hideSlotId
+            ? localToServerIdRef.current.get(patch.hideSlotId) ?? patch.hideSlotId
+            : undefined;
+          const resolvedUnhideId = patch.unhideSlotId
+            ? localToServerIdRef.current.get(patch.unhideSlotId) ?? patch.unhideSlotId
+            : undefined;
+          if (
+            resolvedHideId?.startsWith(LOCAL_POST_PREFIX) ||
+            resolvedUnhideId?.startsWith(LOCAL_POST_PREFIX)
+          ) {
+            return null;
+          }
+          const outboundPatch: HostPatchInput = {
+            ...patch,
+            ...(resolvedHideId !== undefined ? { hideSlotId: resolvedHideId } : {}),
+            ...(resolvedUnhideId !== undefined ? { unhideSlotId: resolvedUnhideId } : {}),
+          };
           try {
             const res = await fetch(`/api/caches/${slug}/host`, {
               method: "PATCH",
@@ -1604,10 +1821,13 @@ function CacheRoomContent({ slug }: { slug: string }) {
                 "Content-Type": "application/json",
                 ...buildAuthHeaders(),
               },
-              body: JSON.stringify(patch),
+              body: JSON.stringify(outboundPatch),
             });
             const data = await res.json();
             if (!res.ok) {
+              if (data?.code === "PRO_REQUIRED") {
+                auth.openUpgradeModal("lifespan");
+              }
               showToast(apiMessage(data, ["Host update failed.", "未能更新主持人设置。"]));
               return null;
             }
@@ -1625,8 +1845,8 @@ function CacheRoomContent({ slug }: { slug: string }) {
               if (patch.isFrozen !== undefined) {
                 showToast(
                   patch.isFrozen
-                    ? ["Flock frozen (read-only).", "快闪群已冻结（只读）。"]
-                    : ["Flock reopened.", "快闪群已解除冻结。"]
+                    ? ["Flock locked (read-only).", "快闪群已锁定（只读）。"]
+                    : ["Flock unlocked.", "快闪群已解锁。"]
                 );
               } else if (patch.votingEnabled !== undefined) {
                 showToast(
@@ -1658,7 +1878,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
         }
       );
     },
-    [slug, buildAuthHeaders, queueRoomUpdate, showToast]
+    [slug, auth, buildAuthHeaders, queueRoomUpdate, showToast]
   );
 
   const handleDeleteFlock = async (): Promise<boolean> => {
@@ -1694,17 +1914,40 @@ function CacheRoomContent({ slug }: { slug: string }) {
     try {
       await roomQueueRef.current;
 
+      const curr = currentViewRef.current;
+      if (curr && !curr.isHost && !curr.mySlotId && !curr.isFrozen) {
+        await ensureJoined();
+      }
+
       const hostSequence = hostSeqRef.current;
-      const res = await fetch(`/api/caches/${slug}/ai`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...buildAuthHeaders(),
-        },
-        body: JSON.stringify({ mode, customPrompt, pinResult, locale }),
-      });
-      const data = await res.json();
+      const runAiRequest = () =>
+        fetch(`/api/caches/${slug}/ai`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...buildAuthHeaders(),
+          },
+          body: JSON.stringify({ mode, customPrompt, pinResult, locale }),
+        });
+
+      let res = await runAiRequest();
+      let data = await res.json();
+      if (
+        res.status === 403 &&
+        (data?.code === "JOIN_REQUIRED" || data?.code === "INVALID_AUTHOR_TOKEN") &&
+        !currentViewRef.current?.isFrozen
+      ) {
+        clearCacheCredentialField(slug, "authorToken");
+        const joined = await ensureJoined(undefined, { force: true });
+        if (joined) {
+          res = await runAiRequest();
+          data = await res.json();
+        }
+      }
       if (!res.ok) {
+        if (data?.code === "AI_LIMIT_REACHED") {
+          auth.openUpgradeModal("ai");
+        }
         setAiError(apiMessage(data, ["AI Recap failed.", "AI 摘要生成失败。"]));
         return;
       }
@@ -1714,11 +1957,24 @@ function CacheRoomContent({ slug }: { slug: string }) {
           const pinnedAiSummary = data.view.pinnedAiSummary as PinnedAiSummary;
           lastPinnedKeyRef.current = pinnedAiSummary.generatedAt;
           setLocalAiResult(null);
-          confirmRoomView({ ...confirmed, pinnedAiSummary });
+          confirmRoomView({
+            ...confirmed,
+            pinnedAiSummary,
+            aiCallsUsed: data.view.aiCallsUsed ?? confirmed.aiCallsUsed,
+            aiCallsLimit: data.view.aiCallsLimit !== undefined ? data.view.aiCallsLimit : confirmed.aiCallsLimit,
+          });
         }
         showToast(["AI recap pinned for everyone.", "AI 摘要已置顶，所有人可见。"]);
       } else {
         setLocalAiResult(data.summary as PinnedAiSummary);
+        const confirmed = confirmedViewRef.current;
+        if (confirmed && typeof data.view?.aiCallsUsed === "number") {
+          confirmRoomView({
+            ...confirmed,
+            aiCallsUsed: data.view.aiCallsUsed,
+            aiCallsLimit: data.view.aiCallsLimit !== undefined ? data.view.aiCallsLimit : confirmed.aiCallsLimit,
+          });
+        }
       }
     } catch {
       setAiError(["Network error running AI Recap.", "网络连接失败，未能生成 AI 摘要。"]);
@@ -1757,8 +2013,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
         authorToken: data.authorToken,
       });
       if (data.slug === slug && data.view) {
-        lastSyncedJsonRef.current = JSON.stringify(data.view);
-        confirmRoomView(data.view as PublicCacheView, false);
+        confirmRoomView(data.view as PublicCacheView, true);
         setStatus("ready");
         setClaimingEmpty(false);
         return;
@@ -1895,6 +2150,27 @@ function CacheRoomContent({ slug }: { slug: string }) {
   );
 
   const activeSort = sortMode;
+  const handleSortChange = useCallback(
+    (nextMode: SortMode) => {
+      if (nextMode === sortMode) return;
+      const reducedMotion =
+        typeof window !== "undefined" &&
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      if (!reducedMotion && threadSectionRefs.current.size > 0) {
+        const snapshot = new Map<string, { top: number; bottom: number }>();
+        threadSectionRefs.current.forEach((el, key) => {
+          const rect = el.getBoundingClientRect();
+          snapshot.set(key, { top: rect.top, bottom: rect.bottom });
+        });
+        pendingFlipRef.current = snapshot;
+      } else {
+        pendingFlipRef.current = null;
+      }
+      setSortMode(nextMode);
+    },
+    [sortMode]
+  );
+
   const visibleThreads = useMemo(() => {
     const query = deferredSearchQuery.trim().toLowerCase();
     const matches = (slot: PublicSlotView) => {
@@ -1923,6 +2199,182 @@ function CacheRoomContent({ slug }: { slug: string }) {
       return b.latestActivity - a.latestActivity;
     });
   }, [activeAuthorFilter, activeSort, deferredSearchQuery, threads]);
+
+  useLayoutEffect(() => {
+    const firstRects = pendingFlipRef.current;
+    if (!firstRects) return;
+    pendingFlipRef.current = null;
+
+    // Cancel any in-flight FLIP animations before measuring target layout coordinates
+    threadFlipAnimsRef.current.forEach((anim, key) => {
+      anim.cancel();
+      const node = threadSectionRefs.current.get(key);
+      if (node) delete node.dataset.flipping;
+    });
+    threadFlipAnimsRef.current.clear();
+
+    if (typeof window === "undefined") return;
+    const viewportHeight = window.innerHeight || 800;
+    const viewTop = -120;
+    const viewBottom = viewportHeight + 120;
+
+    interface FlipPlan {
+      key: string;
+      el: HTMLElement;
+      direction: "up" | "down" | "enter";
+      fromY: number;
+      toY: number;
+      fromOpacity: number;
+      toOpacity: number;
+      distance: number;
+    }
+
+    const plans: FlipPlan[] = [];
+
+    // Batch all layout reads first
+    for (const { root } of visibleThreads) {
+      const threadKey = postKeysRef.current.get(root.id) ?? root.id;
+      const el = threadSectionRefs.current.get(threadKey);
+      if (!el || typeof el.animate !== "function") continue;
+
+      const lastRect = el.getBoundingClientRect();
+      const isVisible = lastRect.bottom > viewTop && lastRect.top < viewBottom;
+      const prevRect = firstRects.get(threadKey);
+
+      if (!prevRect) {
+        if (!isVisible) continue;
+        plans.push({
+          key: threadKey,
+          el,
+          direction: "enter",
+          fromY: 14,
+          toY: 0,
+          fromOpacity: 0,
+          toOpacity: 1,
+          distance: 14,
+        });
+        continue;
+      }
+
+      const wasVisible = prevRect.bottom > viewTop && prevRect.top < viewBottom;
+      if (!wasVisible && !isVisible) continue;
+
+      const rawDelta = prevRect.top - lastRect.top;
+      if (Math.abs(rawDelta) < 1) continue;
+
+      if (wasVisible && isVisible) {
+        plans.push({
+          key: threadKey,
+          el,
+          direction: rawDelta > 0 ? "up" : "down",
+          fromY: rawDelta,
+          toY: 0,
+          fromOpacity: 1,
+          toOpacity: 1,
+          distance: Math.abs(rawDelta),
+        });
+      } else if (!wasVisible && isVisible) {
+        const clampedFromY =
+          rawDelta > 0
+            ? Math.min(rawDelta, Math.max(180, viewportHeight - lastRect.top + 48))
+            : Math.max(rawDelta, Math.min(-180, -(lastRect.bottom + 48)));
+        plans.push({
+          key: threadKey,
+          el,
+          direction: rawDelta > 0 ? "up" : "down",
+          fromY: clampedFromY,
+          toY: 0,
+          fromOpacity: 0.2,
+          toOpacity: 1,
+          distance: Math.abs(clampedFromY),
+        });
+      } else {
+        // Was visible, now off-screen: slide out smoothly from exact prior screen position
+        const exitDist =
+          rawDelta < 0
+            ? Math.min(Math.abs(rawDelta), Math.max(180, viewportHeight - prevRect.top + 64))
+            : Math.min(Math.abs(rawDelta), Math.max(180, prevRect.bottom + 64));
+        const toY = rawDelta < 0 ? rawDelta + exitDist : rawDelta - exitDist;
+        plans.push({
+          key: threadKey,
+          el,
+          direction: "down",
+          fromY: rawDelta,
+          toY,
+          fromOpacity: 1,
+          toOpacity: 0,
+          distance: exitDist,
+        });
+      }
+    }
+
+    // Batch all animation writes
+    for (const plan of plans) {
+      const { key, el, direction, fromY, toY, fromOpacity, toOpacity, distance } = plan;
+      el.dataset.flipping = direction;
+
+      const duration =
+        direction === "enter"
+          ? 340
+          : Math.round(380 + Math.min(180, distance * 0.3));
+
+      const keyframes: Keyframe[] =
+        direction === "up"
+          ? [
+              {
+                transform: `translate3d(0, ${fromY}px, 0)`,
+                opacity: fromOpacity,
+                boxShadow: "0 2px 10px -2px rgba(0, 0, 0, 0.08)",
+                offset: 0,
+              },
+              {
+                boxShadow: "0 12px 28px -8px rgba(0, 0, 0, 0.14)",
+                offset: 0.25,
+              },
+              {
+                transform: `translate3d(0, ${toY}px, 0)`,
+                opacity: toOpacity,
+                boxShadow: "0 0 0 0 rgba(0, 0, 0, 0)",
+                offset: 1,
+              },
+            ]
+          : [
+              {
+                transform: `translate3d(0, ${fromY}px, 0)`,
+                opacity: fromOpacity,
+              },
+              {
+                transform: `translate3d(0, ${toY}px, 0)`,
+                opacity: toOpacity,
+              },
+            ];
+
+      const anim = el.animate(keyframes, {
+        duration,
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+      });
+      threadFlipAnimsRef.current.set(key, anim);
+
+      const cleanup = () => {
+        if (threadFlipAnimsRef.current.get(key) === anim) {
+          threadFlipAnimsRef.current.delete(key);
+          delete el.dataset.flipping;
+        }
+      };
+      anim.onfinish = cleanup;
+      anim.oncancel = cleanup;
+    }
+  }, [visibleThreads]);
+
+  useEffect(() => {
+    const anims = threadFlipAnimsRef.current;
+    return () => {
+      for (const anim of anims.values()) {
+        anim.cancel();
+      }
+      anims.clear();
+    };
+  }, []);
 
   const openAvatarPicker = useCallback(() => {
     if (currentViewRef.current?.isFrozen) return;
@@ -2346,7 +2798,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
                 </p>
               </div>
               {view.hasPin ? (
-                <Lock className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
+                <KeyRound className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
               ) : (
                 <Share2 className="h-4 w-4 shrink-0 text-[var(--ink-muted)] transition group-hover:text-[var(--ink-primary)]" />
               )}
@@ -2415,9 +2867,24 @@ function CacheRoomContent({ slug }: { slug: string }) {
                 <button
                   type="button"
                   onClick={() => openOverlay("host")}
+                  title={
+                    !auth.user && !view.hasOwner
+                      ? isZh
+                        ? "主持人权限尚未绑定账号，点击查看备份方式"
+                        : "Host access isn't backed up yet — open Host Controls to save it"
+                      : undefined
+                  }
                   className="flex w-full items-center gap-3.5 rounded-full px-3.5 py-2.5 text-[15px] font-medium text-[var(--ink-secondary)] transition active:scale-[0.98] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
                 >
-                  <Crown className="h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span className="relative inline-flex shrink-0">
+                    <Crown className="h-5 w-5 text-amber-600 dark:text-amber-400" />
+                    {!auth.user && !view.hasOwner && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-[var(--bg-canvas)]"
+                      />
+                    )}
+                  </span>
                   <span>{isZh ? "主持人设置" : "Host Controls"}</span>
                 </button>
               )}
@@ -2551,7 +3018,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
                   <span className="font-mono-code truncate text-xs font-bold text-[var(--ink-primary)]">
                     /{view.slug}
                   </span>
-                  {view.hasPin && <Lock className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />}
+                  {view.hasPin && <KeyRound className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />}
                 </button>
                 <button
                   type="button"
@@ -2573,9 +3040,22 @@ function CacheRoomContent({ slug }: { slug: string }) {
                     type="button"
                     onClick={() => openOverlay("host")}
                     aria-label={isZh ? "主持人设置" : "Host controls"}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] text-amber-600 transition active:scale-95 dark:text-amber-400"
+                    title={
+                      !auth.user && !view.hasOwner
+                        ? isZh
+                          ? "主持人权限尚未绑定账号，点击备份"
+                          : "Host access isn't backed up yet"
+                        : undefined
+                    }
+                    className="relative inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] text-amber-600 transition active:scale-95 dark:text-amber-400"
                   >
                     <Crown className="h-3.5 w-3.5" />
+                    {!auth.user && !view.hasOwner && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-amber-500"
+                      />
+                    )}
                   </button>
                 )}
                 <LocaleToggle className="shrink-0" />
@@ -2614,7 +3094,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
                     /{view.slug}
                   </h1>
                   {view.hasPin && (
-                    <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+                    <KeyRound className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
                   )}
                 </div>
                 <p className="text-xs text-[var(--ink-muted)]">
@@ -2629,7 +3109,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
             <div
               role="tablist"
               aria-label={isZh ? "时间线筛选" : "Timeline tabs"}
-              className="grid"
+              className="relative grid"
               style={{ gridTemplateColumns: `repeat(${sortTabs.length}, minmax(0, 1fr))` }}
             >
               {sortTabs.map((tab, idx) => {
@@ -2644,13 +3124,13 @@ function CacheRoomContent({ slug }: { slug: string }) {
                     role="tab"
                     tabIndex={active ? 0 : -1}
                     aria-selected={active}
-                    onClick={() => setSortMode(tab.id)}
+                    onClick={() => handleSortChange(tab.id)}
                     onKeyDown={(e) => {
                       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
                       e.preventDefault();
                       const delta = e.key === "ArrowRight" ? 1 : -1;
                       const nextIdx = (idx + delta + sortTabs.length) % sortTabs.length;
-                      setSortMode(sortTabs[nextIdx].id);
+                      handleSortChange(sortTabs[nextIdx].id);
                       sortTabRefs.current[nextIdx]?.focus();
                     }}
                     className="relative flex h-11 items-center justify-center text-sm transition hover:bg-[var(--bg-subtle)]/50"
@@ -2658,22 +3138,31 @@ function CacheRoomContent({ slug }: { slug: string }) {
                     <span
                       className={
                         active
-                          ? "font-bold text-[var(--ink-primary)]"
-                          : "font-medium text-[var(--ink-muted)]"
+                          ? "font-bold text-[var(--ink-primary)] transition-colors duration-200"
+                          : "font-medium text-[var(--ink-muted)] transition-colors duration-200"
                       }
                     >
                       {tab.label}
                     </span>
-                    {active && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute bottom-0 h-[3px] w-14 rounded-full"
-                        style={{ backgroundColor: "var(--room-accent)" }}
-                      />
-                    )}
                   </button>
                 );
               })}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute bottom-0 left-0 flex justify-center transition-transform duration-300 ease-spring motion-reduce:transition-none"
+                style={{
+                  width: `${100 / Math.max(1, sortTabs.length)}%`,
+                  transform: `translate3d(${Math.max(
+                    0,
+                    sortTabs.findIndex((t) => t.id === activeSort)
+                  ) * 100}%, 0, 0)`,
+                }}
+              >
+                <span
+                  className="h-[3px] w-14 rounded-full"
+                  style={{ backgroundColor: "var(--room-accent)" }}
+                />
+              </span>
             </div>
           </header>
 
@@ -2900,8 +3389,8 @@ function CacheRoomContent({ slug }: { slug: string }) {
               role="status"
               className="flex items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 px-4 py-3 text-xs font-medium text-[var(--ink-secondary)]"
             >
-              <Snowflake aria-hidden="true" className="size-4 text-sky-600 dark:text-sky-400" />
-              {isZh ? "此快闪群已冻结，当前为只读模式。" : "This flock is frozen and read-only."}
+              <Lock aria-hidden="true" className="size-4 text-[var(--ink-muted)]" />
+              {isZh ? "此快闪群已锁定，当前为只读模式。" : "This flock is locked and read-only."}
             </div>
           ) : (
             <section
@@ -2949,6 +3438,8 @@ function CacheRoomContent({ slug }: { slug: string }) {
                 isPinned={isAiSummaryPinned}
                 isHost={view.isHost}
                 aiConfigured={view.aiConfigured}
+                aiCallsUsed={view.aiCallsUsed ?? 0}
+                aiCallsLimit={view.aiCallsLimit ?? null}
                 loading={aiLoading}
                 error={aiError?.[isZh ? 1 : 0] ?? null}
                 onRun={handleRunAi}
@@ -2958,6 +3449,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
                     : undefined
                 }
                 onUnpin={() => { void handleHostPatch({ pinnedAiSummary: null }); }}
+                onUpgrade={() => auth.openUpgradeModal("ai")}
                 onClose={() => setShowAiPanel(false)}
               />
             </div>
@@ -2996,10 +3488,15 @@ function CacheRoomContent({ slug }: { slug: string }) {
                 const rootColorHex = getAuthorColor(root.colorId).hex;
                 const rootLineColor = `color-mix(in srgb, ${rootColorHex} 26%, var(--border-hairline))`;
                 const rootDrawerCollapsed = isRootCollapsed && !showRootComposer;
+                const threadKey = postKeysRef.current.get(root.id) ?? root.id;
                 return (
                   <section
-                    key={postKeysRef.current.get(root.id) ?? root.id}
-                    className="min-w-0 [content-visibility:auto] [contain-intrinsic-size:auto_140px]"
+                    key={threadKey}
+                    ref={(el) => {
+                      if (el) threadSectionRefs.current.set(threadKey, el);
+                      else threadSectionRefs.current.delete(threadKey);
+                    }}
+                    className="feed-thread-item min-w-0 [content-visibility:auto] [contain-intrinsic-size:auto_140px]"
                   >
                     {renderPost(root, root.id, {
                       pollOptions,
@@ -3226,8 +3723,8 @@ function CacheRoomContent({ slug }: { slug: string }) {
                 <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-muted)]">
                   {view.isFrozen ? (
                     <>
-                      <Snowflake className="h-3 w-3 text-sky-600 dark:text-sky-400" />
-                      {isZh ? "已冻结" : "Frozen"}
+                      <Lock className="h-3 w-3 text-[var(--ink-muted)]" />
+                      {isZh ? "已锁定" : "Locked"}
                     </>
                   ) : (
                     <>
@@ -3392,7 +3889,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
           <button
             type="button"
             onClick={() => {
-              setSortMode("recent");
+              handleSortChange("recent");
               setSelectedAuthorId(null);
               setMobileSearchOpen(false);
               setShowAiPanel(false);
@@ -3543,6 +4040,11 @@ function CacheRoomContent({ slug }: { slug: string }) {
         <HostDrawer
           open
           view={view}
+          hasLocalHostToken={Boolean(loadCacheCredentials(slug).hostToken)}
+          backupLinkCopied={backupLinkCopied}
+          claimingHost={claimingHost}
+          onCopyBackupLink={() => { void handleCopyBackupHostLink(); }}
+          onClaimHost={() => handleClaimHost(false)}
           onPatch={handleHostPatch}
           onDelete={handleDeleteFlock}
           onClose={closeOverlay}

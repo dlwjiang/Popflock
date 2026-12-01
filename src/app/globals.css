@@ -653,6 +653,22 @@ body {
 }
 
 /* Thread collapse/expand rail & drawer choreography */
+.feed-thread-item[data-flipping] {
+  position: relative;
+  background-color: var(--bg-card);
+  will-change: transform, opacity;
+  content-visibility: visible !important;
+}
+
+.feed-thread-item[data-flipping="up"] {
+  z-index: 2;
+}
+
+.feed-thread-item[data-flipping="down"],
+.feed-thread-item[data-flipping="enter"] {
+  z-index: 1;
+}
+
 .thread-upper-rail {
   transform-origin: top center;
   transform: scaleY(1);
@@ -740,8 +756,6 @@ body {
   --flip-bottom-bg: #1d1c19;
   --flip-fg: #faf9f6;
   --flip-border: rgba(24, 24, 27, 0.28);
-  --flip-crease: rgba(0, 0, 0, 0.56);
-  --flip-hinge: rgba(255, 255, 255, 0.24);
   --flip-sheen: rgba(255, 255, 255, 0.09);
 
   position: relative;
@@ -770,8 +784,6 @@ body {
   --flip-bottom-bg: #21201d;
   --flip-fg: #f4f4f0;
   --flip-border: rgba(255, 255, 255, 0.12);
-  --flip-crease: rgba(0, 0, 0, 0.7);
-  --flip-hinge: rgba(255, 255, 255, 0.2);
   --flip-sheen: rgba(255, 255, 255, 0.08);
 }
 
@@ -780,7 +792,6 @@ body {
   --flip-bottom-bg: #361504;
   --flip-fg: #fef3c7;
   --flip-border: rgba(217, 119, 6, 0.45);
-  --flip-hinge: rgba(251, 191, 36, 0.45);
 }
 
 .flip-clock-digit[data-tone="critical"] {
@@ -788,7 +799,6 @@ body {
   --flip-bottom-bg: #420718;
   --flip-fg: #ffe4e6;
   --flip-border: rgba(225, 29, 72, 0.5);
-  --flip-hinge: rgba(251, 113, 133, 0.48);
 }
 
 .flip-half {
@@ -849,38 +859,6 @@ body {
   transform-origin: center top;
   will-change: transform, filter;
   animation: flipFlapBottom 195ms cubic-bezier(0.15, 0.45, 0.28, 1) 180ms both;
-}
-
-/* Horizontal mechanical split line and side hinge pins */
-.flip-hinge-line {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  height: 1px;
-  margin-top: -0.5px;
-  background-color: var(--flip-crease);
-  z-index: 6;
-  pointer-events: none;
-}
-
-.flip-hinge-line::before,
-.flip-hinge-line::after {
-  content: "";
-  position: absolute;
-  top: -1px;
-  width: 1.5px;
-  height: 3px;
-  border-radius: 0.5px;
-  background-color: var(--flip-hinge);
-}
-
-.flip-hinge-line::before {
-  left: 0.5px;
-}
-
-.flip-hinge-line::after {
-  right: 0.5px;
 }
 
 @media (prefers-reduced-motion: reduce) {

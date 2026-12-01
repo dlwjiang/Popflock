@@ -7,6 +7,11 @@ import { sanitizeAvatarId } from "./avatars";
 import { pickNextColorId } from "./colors";
 import { generateToken, hashPin, hashSecret, safeHashEqual } from "./crypto";
 import {
+  FREE_AI_CALLS_PER_FLOCK,
+  FREE_MAX_TTL_HOURS,
+  isProfilePro,
+} from "./plans";
+import {
   encodePollOption,
   isPollOptionContent,
   MIN_POLL_OPTIONS,
@@ -23,6 +28,7 @@ import {
   type PublicVoter,
   type SlotRecord,
   type UserCacheSummary,
+  type UserPlan,
   type UserProfileRecord,
   type VoteRecord,
 } from "./types";
@@ -146,6 +152,25 @@ type SlotPatch = Partial<
 
 type SlotVersion = Pick<SlotRecord, "updatedAt" | "originalContent" | "editedAt">;
 
+export interface UserBillingPatch {
+  plan?: UserPlan;
+  stripeCustomerId?: string | null;
+  stripeSubscriptionId?: string | null;
+  subscriptionStatus?: string | null;
+  currentPeriodEnd?: string | null;
+}
+
+export interface ClaimCacheResult {
+  claimed: boolean;
+  alreadyOwned: boolean;
+  view: PublicCacheView;
+}
+
+export interface ConsumeAiCallResult {
+  allowed: boolean;
+  aiCallCount: number;
+}
+
 interface CacheBackend {
   mode: "supabase" | "local";
   slugExists(slug: string): Promise<boolean>;
@@ -178,17 +203,31 @@ interface CacheBackend {
       Pick<
         CacheRecord,
         | "prompt"
+        | "ownerUserId"
         | "pinHash"
         | "isBlind"
         | "isFrozen"
         | "votingEnabled"
         | "maxVotesPerAuthor"
         | "pinnedAiSummary"
+        | "aiCallCount"
         | "expiresAt"
         | "updatedAt"
       >
     >
   ): Promise<void>;
+  claimCacheOwner(
+    slug: string,
+    userId: string,
+    updatedAt: string
+  ): Promise<boolean>;
+  linkAuthorSlotsToUser(
+    slug: string,
+    authorTokenHash: string,
+    userId: string
+  ): Promise<void>;
+  consumeAiCall(slug: string, limit: number): Promise<ConsumeAiCallResult>;
+  refundAiCall(slug: string): Promise<number>;
   addVote(vote: VoteRecord): Promise<void>;
   removeVote(slug: string, voterSlotId: string, targetSlotId: string): Promise<void>;
   replaceVote(
@@ -199,9 +238,16 @@ interface CacheBackend {
   ): Promise<void>;
   listUserCaches(userId: string): Promise<UserCacheSummary[]>;
   getUserProfile(userId: string): Promise<UserProfileRecord | null>;
+  getUserProfiles(userIds: string[]): Promise<Map<string, UserProfileRecord>>;
+  findUserProfileByStripeCustomerId(customerId: string): Promise<UserProfileRecord | null>;
+  findUserProfileByStripeSubscriptionId(subscriptionId: string): Promise<UserProfileRecord | null>;
   upsertUserProfile(
     userId: string,
     patch: { displayName?: string | null; avatarId?: string | null }
+  ): Promise<UserProfileRecord | null>;
+  updateUserBilling(
+    userId: string,
+    patch: UserBillingPatch
   ): Promise<UserProfileRecord | null>;
 }
 
@@ -505,12 +551,14 @@ class LocalFileCacheBackend implements CacheBackend {
       Pick<
         CacheRecord,
         | "prompt"
+        | "ownerUserId"
         | "pinHash"
         | "isBlind"
         | "isFrozen"
         | "votingEnabled"
         | "maxVotesPerAuthor"
         | "pinnedAiSummary"
+        | "aiCallCount"
         | "expiresAt"
         | "updatedAt"
       >
@@ -520,6 +568,62 @@ class LocalFileCacheBackend implements CacheBackend {
       const cache = data.caches[slug];
       if (!cache) return;
       Object.assign(cache, patch);
+    });
+  }
+
+  async claimCacheOwner(
+    slug: string,
+    userId: string,
+    updatedAt: string
+  ): Promise<boolean> {
+    return mutateLocalStore((data) => {
+      const cache = data.caches[slug];
+      if (!cache) return false;
+      if (cache.ownerUserId && cache.ownerUserId !== userId) {
+        return false;
+      }
+      cache.ownerUserId = userId;
+      cache.updatedAt = updatedAt;
+      return true;
+    });
+  }
+
+  async linkAuthorSlotsToUser(
+    slug: string,
+    authorTokenHash: string,
+    userId: string
+  ): Promise<void> {
+    await mutateLocalStore((data) => {
+      const slots = data.slots[slug] ?? [];
+      for (const slot of slots) {
+        if (!slot.userId && safeHashEqual(slot.authorTokenHash, authorTokenHash)) {
+          slot.userId = userId;
+        }
+      }
+    });
+  }
+
+  async consumeAiCall(slug: string, limit: number): Promise<ConsumeAiCallResult> {
+    return mutateLocalStore((data) => {
+      const cache = data.caches[slug];
+      if (!cache) return { allowed: false, aiCallCount: 0 };
+      const current = cache.aiCallCount ?? 0;
+      if (limit > 0 && current >= limit) {
+        return { allowed: false, aiCallCount: current };
+      }
+      const next = current + 1;
+      cache.aiCallCount = next;
+      return { allowed: true, aiCallCount: next };
+    });
+  }
+
+  async refundAiCall(slug: string): Promise<number> {
+    return mutateLocalStore((data) => {
+      const cache = data.caches[slug];
+      if (!cache) return 0;
+      const next = Math.max(0, (cache.aiCallCount ?? 0) - 1);
+      cache.aiCallCount = next;
+      return next;
     });
   }
 
@@ -599,6 +703,38 @@ class LocalFileCacheBackend implements CacheBackend {
     return data.profiles?.[userId] ?? null;
   }
 
+  async getUserProfiles(userIds: string[]): Promise<Map<string, UserProfileRecord>> {
+    const result = new Map<string, UserProfileRecord>();
+    if (userIds.length === 0) return result;
+    await localWriteQueue.catch(() => {});
+    const data = await readLocalStore();
+    for (const id of userIds) {
+      const profile = data.profiles?.[id];
+      if (profile) result.set(id, profile);
+    }
+    return result;
+  }
+
+  async findUserProfileByStripeCustomerId(customerId: string): Promise<UserProfileRecord | null> {
+    await localWriteQueue.catch(() => {});
+    const data = await readLocalStore();
+    for (const profile of Object.values(data.profiles ?? {})) {
+      if (profile.stripeCustomerId === customerId) return profile;
+    }
+    return null;
+  }
+
+  async findUserProfileByStripeSubscriptionId(
+    subscriptionId: string
+  ): Promise<UserProfileRecord | null> {
+    await localWriteQueue.catch(() => {});
+    const data = await readLocalStore();
+    for (const profile of Object.values(data.profiles ?? {})) {
+      if (profile.stripeSubscriptionId === subscriptionId) return profile;
+    }
+    return null;
+  }
+
   async upsertUserProfile(
     userId: string,
     patch: { displayName?: string | null; avatarId?: string | null }
@@ -614,6 +750,46 @@ class LocalFileCacheBackend implements CacheBackend {
             : existing?.displayName ?? null,
         avatarId:
           patch.avatarId !== undefined ? patch.avatarId : existing?.avatarId ?? null,
+        plan: existing?.plan ?? "free",
+        stripeCustomerId: existing?.stripeCustomerId ?? null,
+        stripeSubscriptionId: existing?.stripeSubscriptionId ?? null,
+        subscriptionStatus: existing?.subscriptionStatus ?? null,
+        currentPeriodEnd: existing?.currentPeriodEnd ?? null,
+        updatedAt: new Date().toISOString(),
+      };
+      data.profiles[userId] = next;
+      return next;
+    });
+  }
+
+  async updateUserBilling(
+    userId: string,
+    patch: UserBillingPatch
+  ): Promise<UserProfileRecord | null> {
+    return mutateLocalStore((data) => {
+      if (!data.profiles) data.profiles = {};
+      const existing = data.profiles[userId];
+      const next: UserProfileRecord = {
+        id: userId,
+        displayName: existing?.displayName ?? null,
+        avatarId: existing?.avatarId ?? null,
+        plan: patch.plan !== undefined ? patch.plan : existing?.plan ?? "free",
+        stripeCustomerId:
+          patch.stripeCustomerId !== undefined
+            ? patch.stripeCustomerId
+            : existing?.stripeCustomerId ?? null,
+        stripeSubscriptionId:
+          patch.stripeSubscriptionId !== undefined
+            ? patch.stripeSubscriptionId
+            : existing?.stripeSubscriptionId ?? null,
+        subscriptionStatus:
+          patch.subscriptionStatus !== undefined
+            ? patch.subscriptionStatus
+            : existing?.subscriptionStatus ?? null,
+        currentPeriodEnd:
+          patch.currentPeriodEnd !== undefined
+            ? patch.currentPeriodEnd
+            : existing?.currentPeriodEnd ?? null,
         updatedAt: new Date().toISOString(),
       };
       data.profiles[userId] = next;
@@ -637,6 +813,7 @@ interface DbCacheRow {
   voting_enabled: boolean;
   max_votes_per_author: number;
   pinned_ai_summary: PinnedAiSummary | null;
+  ai_call_count?: number;
   expires_at: string;
   created_at: string;
   updated_at: string;
@@ -664,7 +841,26 @@ interface DbProfileRow {
   id: string;
   display_name: string | null;
   avatar_id: string | null;
+  plan?: UserPlan | null;
+  stripe_customer_id?: string | null;
+  stripe_subscription_id?: string | null;
+  subscription_status?: string | null;
+  current_period_end?: string | null;
   updated_at: string;
+}
+
+function mapDbProfile(row: DbProfileRow): UserProfileRecord {
+  return {
+    id: row.id,
+    displayName: row.display_name,
+    avatarId: sanitizeAvatarId(row.avatar_id),
+    plan: row.plan === "pro" ? "pro" : "free",
+    stripeCustomerId: row.stripe_customer_id ?? null,
+    stripeSubscriptionId: row.stripe_subscription_id ?? null,
+    subscriptionStatus: row.subscription_status ?? null,
+    currentPeriodEnd: row.current_period_end ?? null,
+    updatedAt: row.updated_at,
+  };
 }
 
 function isMissingSchemaError(err: { code?: string; message?: string } | null | undefined): boolean {
@@ -722,6 +918,7 @@ function mapDbCache(row: DbCacheRow): CacheRecord {
     votingEnabled: row.voting_enabled,
     maxVotesPerAuthor: row.max_votes_per_author,
     pinnedAiSummary: row.pinned_ai_summary,
+    aiCallCount: typeof row.ai_call_count === "number" ? row.ai_call_count : 0,
     expiresAt: row.expires_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -795,9 +992,14 @@ function getSupabaseServerClient(): SupabaseClient {
 }
 
 const CACHE_COLUMNS =
+  "slug, prompt, host_token_hash, owner_user_id, pin_hash, is_blind, is_frozen, voting_enabled, max_votes_per_author, pinned_ai_summary, ai_call_count, expires_at, created_at, updated_at";
+const CACHE_COLUMNS_NO_AI =
   "slug, prompt, host_token_hash, owner_user_id, pin_hash, is_blind, is_frozen, voting_enabled, max_votes_per_author, pinned_ai_summary, expires_at, created_at, updated_at";
 const CACHE_COLUMNS_LEGACY =
   "slug, prompt, host_token_hash, pin_hash, is_blind, is_frozen, voting_enabled, max_votes_per_author, pinned_ai_summary, expires_at, created_at, updated_at";
+const PROFILE_COLUMNS =
+  "id, display_name, avatar_id, plan, stripe_customer_id, stripe_subscription_id, subscription_status, current_period_end, updated_at";
+const PROFILE_COLUMNS_LEGACY = "id, display_name, avatar_id, updated_at";
 const SLOT_COLUMNS =
   "id, cache_slug, author_token_hash, user_id, display_name, color_id, content, original_content, parent_id, edited_at, is_host, is_agent, is_hidden, created_at, updated_at";
 const SLOT_COLUMNS_LEGACY =
@@ -829,6 +1031,16 @@ class SupabaseCacheBackend implements CacheBackend {
       .select(CACHE_COLUMNS)
       .eq("slug", slug)
       .maybeSingle();
+
+    if (cacheErr && isMissingSchemaError(cacheErr)) {
+      const retryNoAi = await this.db
+        .from("geocache_caches")
+        .select(CACHE_COLUMNS_NO_AI)
+        .eq("slug", slug)
+        .maybeSingle();
+      cacheRow = retryNoAi.data as typeof cacheRow;
+      cacheErr = retryNoAi.error;
+    }
 
     if (cacheErr && isMissingSchemaError(cacheErr)) {
       const retry = await this.db
@@ -1090,12 +1302,14 @@ class SupabaseCacheBackend implements CacheBackend {
       Pick<
         CacheRecord,
         | "prompt"
+        | "ownerUserId"
         | "pinHash"
         | "isBlind"
         | "isFrozen"
         | "votingEnabled"
         | "maxVotesPerAuthor"
         | "pinnedAiSummary"
+        | "aiCallCount"
         | "expiresAt"
         | "updatedAt"
       >
@@ -1103,6 +1317,7 @@ class SupabaseCacheBackend implements CacheBackend {
   ): Promise<void> {
     const dbPatch: Record<string, unknown> = {};
     if (patch.prompt !== undefined) dbPatch.prompt = patch.prompt;
+    if (patch.ownerUserId !== undefined) dbPatch.owner_user_id = patch.ownerUserId;
     if (patch.pinHash !== undefined) dbPatch.pin_hash = patch.pinHash;
     if (patch.isBlind !== undefined) dbPatch.is_blind = patch.isBlind;
     if (patch.isFrozen !== undefined) dbPatch.is_frozen = patch.isFrozen;
@@ -1113,6 +1328,7 @@ class SupabaseCacheBackend implements CacheBackend {
     if (patch.pinnedAiSummary !== undefined) {
       dbPatch.pinned_ai_summary = patch.pinnedAiSummary;
     }
+    if (patch.aiCallCount !== undefined) dbPatch.ai_call_count = patch.aiCallCount;
     if (patch.expiresAt !== undefined) dbPatch.expires_at = patch.expiresAt;
     if (patch.updatedAt !== undefined) dbPatch.updated_at = patch.updatedAt;
 
@@ -1124,6 +1340,132 @@ class SupabaseCacheBackend implements CacheBackend {
     if (error) {
       throw new ApiError(500, "DB_ERROR", `Failed to update cache: ${error.message}`);
     }
+  }
+
+  async claimCacheOwner(
+    slug: string,
+    userId: string,
+    updatedAt: string
+  ): Promise<boolean> {
+    const { data, error } = await this.db
+      .from("geocache_caches")
+      .update({ owner_user_id: userId, updated_at: updatedAt })
+      .eq("slug", slug)
+      .is("owner_user_id", null)
+      .select("slug")
+      .maybeSingle();
+
+    if (error) {
+      if (isMissingSchemaError(error)) {
+        throw new ApiError(
+          503,
+          "SCHEMA_MIGRATION_REQUIRED",
+          "Account host claiming requires running supabase/schema.sql first."
+        );
+      }
+      throw new ApiError(500, "DB_ERROR", `Failed to claim flock host: ${error.message}`);
+    }
+    return data !== null;
+  }
+
+  async linkAuthorSlotsToUser(
+    slug: string,
+    authorTokenHash: string,
+    userId: string
+  ): Promise<void> {
+    const { error } = await this.db
+      .from("geocache_slots")
+      .update({ user_id: userId })
+      .eq("cache_slug", slug)
+      .eq("author_token_hash", authorTokenHash)
+      .is("user_id", null);
+
+    if (error && !isMissingSchemaError(error)) {
+      throw new ApiError(500, "DB_ERROR", `Failed to link slots to account: ${error.message}`);
+    }
+  }
+
+  async consumeAiCall(slug: string, limit: number): Promise<ConsumeAiCallResult> {
+    const { data, error } = await this.db.rpc("geocache_consume_ai_call", {
+      p_cache_slug: slug,
+      p_limit: limit,
+    });
+
+    if (!error && data) {
+      const row = (Array.isArray(data) ? data[0] : data) as
+        | { allowed?: boolean; ai_call_count?: number }
+        | undefined;
+      if (row && typeof row.allowed === "boolean") {
+        return {
+          allowed: row.allowed,
+          aiCallCount: typeof row.ai_call_count === "number" ? row.ai_call_count : 0,
+        };
+      }
+    }
+
+    // Fallback if RPC isn't migrated yet: optimistic read-then-update on ai_call_count
+    if (error && !isMissingSchemaError(error)) {
+      throw new ApiError(500, "DB_ERROR", `Failed to consume AI call: ${error.message}`);
+    }
+
+    const { data: currentRow, error: readErr } = await this.db
+      .from("geocache_caches")
+      .select("ai_call_count")
+      .eq("slug", slug)
+      .maybeSingle();
+
+    if (readErr) {
+      if (isMissingSchemaError(readErr)) {
+        // Schema not yet migrated — fail open so existing deployments don't break.
+        return { allowed: true, aiCallCount: 1 };
+      }
+      throw new ApiError(500, "DB_ERROR", `Failed to read AI call count: ${readErr.message}`);
+    }
+
+    const current =
+      typeof (currentRow as { ai_call_count?: number } | null)?.ai_call_count === "number"
+        ? (currentRow as { ai_call_count: number }).ai_call_count
+        : 0;
+    if (limit > 0 && current >= limit) {
+      return { allowed: false, aiCallCount: current };
+    }
+    const next = current + 1;
+    const { error: updateErr } = await this.db
+      .from("geocache_caches")
+      .update({ ai_call_count: next })
+      .eq("slug", slug);
+
+    if (updateErr && !isMissingSchemaError(updateErr)) {
+      throw new ApiError(500, "DB_ERROR", `Failed to update AI call count: ${updateErr.message}`);
+    }
+    return { allowed: true, aiCallCount: next };
+  }
+
+  async refundAiCall(slug: string): Promise<number> {
+    const { data, error } = await this.db.rpc("geocache_refund_ai_call", {
+      p_cache_slug: slug,
+    });
+    if (!error && typeof data === "number") {
+      return data;
+    }
+    if (error && !isMissingSchemaError(error)) {
+      throw new ApiError(500, "DB_ERROR", `Failed to refund AI call: ${error.message}`);
+    }
+    const { data: currentRow } = await this.db
+      .from("geocache_caches")
+      .select("ai_call_count")
+      .eq("slug", slug)
+      .maybeSingle();
+    const current =
+      typeof (currentRow as { ai_call_count?: number } | null)?.ai_call_count === "number"
+        ? (currentRow as { ai_call_count: number }).ai_call_count
+        : 0;
+    const next = Math.max(0, current - 1);
+    await this.db
+      .from("geocache_caches")
+      .update({ ai_call_count: next })
+      .eq("slug", slug);
+    return next;
   }
 
   async addVote(vote: VoteRecord): Promise<void> {
@@ -1280,24 +1622,96 @@ class SupabaseCacheBackend implements CacheBackend {
   }
 
   async getUserProfile(userId: string): Promise<UserProfileRecord | null> {
-    const { data, error } = await this.db
+    let { data, error } = await this.db
       .from("profiles")
-      .select("id, display_name, avatar_id, updated_at")
+      .select(PROFILE_COLUMNS)
       .eq("id", userId)
       .maybeSingle();
+
+    if (error && isMissingSchemaError(error)) {
+      const retry = await this.db
+        .from("profiles")
+        .select(PROFILE_COLUMNS_LEGACY)
+        .eq("id", userId)
+        .maybeSingle();
+      data = retry.data as typeof data;
+      error = retry.error;
+    }
 
     if (error) {
       if (isMissingSchemaError(error)) return null;
       throw new ApiError(500, "DB_ERROR", `Failed to load profile: ${error.message}`);
     }
     if (!data) return null;
-    const row = data as DbProfileRow;
-    return {
-      id: row.id,
-      displayName: row.display_name,
-      avatarId: sanitizeAvatarId(row.avatar_id),
-      updatedAt: row.updated_at,
-    };
+    return mapDbProfile(data as unknown as DbProfileRow);
+  }
+
+  async getUserProfiles(userIds: string[]): Promise<Map<string, UserProfileRecord>> {
+    const unique = Array.from(new Set(userIds.filter(Boolean)));
+    const result = new Map<string, UserProfileRecord>();
+    if (unique.length === 0) return result;
+
+    let { data, error } = await this.db
+      .from("profiles")
+      .select(PROFILE_COLUMNS)
+      .in("id", unique);
+
+    if (error && isMissingSchemaError(error)) {
+      const retry = await this.db
+        .from("profiles")
+        .select(PROFILE_COLUMNS_LEGACY)
+        .in("id", unique);
+      data = retry.data as typeof data;
+      error = retry.error;
+    }
+
+    if (error) {
+      if (isMissingSchemaError(error)) return result;
+      throw new ApiError(500, "DB_ERROR", `Failed to load profiles: ${error.message}`);
+    }
+    for (const row of (data ?? []) as unknown as DbProfileRow[]) {
+      const mapped = mapDbProfile(row);
+      result.set(mapped.id, mapped);
+    }
+    return result;
+  }
+
+  async findUserProfileByStripeCustomerId(customerId: string): Promise<UserProfileRecord | null> {
+    if (!customerId.trim()) return null;
+    const { data, error } = await this.db
+      .from("profiles")
+      .select(PROFILE_COLUMNS)
+      .eq("stripe_customer_id", customerId.trim())
+      .maybeSingle();
+
+    if (error) {
+      if (isMissingSchemaError(error)) return null;
+      throw new ApiError(500, "DB_ERROR", `Failed to look up billing customer: ${error.message}`);
+    }
+    if (!data) return null;
+    return mapDbProfile(data as unknown as DbProfileRow);
+  }
+
+  async findUserProfileByStripeSubscriptionId(
+    subscriptionId: string
+  ): Promise<UserProfileRecord | null> {
+    if (!subscriptionId.trim()) return null;
+    const { data, error } = await this.db
+      .from("profiles")
+      .select(PROFILE_COLUMNS)
+      .eq("stripe_subscription_id", subscriptionId.trim())
+      .maybeSingle();
+
+    if (error) {
+      if (isMissingSchemaError(error)) return null;
+      throw new ApiError(
+        500,
+        "DB_ERROR",
+        `Failed to look up billing subscription: ${error.message}`
+      );
+    }
+    if (!data) return null;
+    return mapDbProfile(data as unknown as DbProfileRow);
   }
 
   async upsertUserProfile(
@@ -1314,7 +1728,7 @@ class SupabaseCacheBackend implements CacheBackend {
     const avatarId =
       patch.avatarId !== undefined ? patch.avatarId : existing?.avatarId ?? null;
 
-    const { data, error } = await this.db
+    let { data, error } = await this.db
       .from("profiles")
       .upsert(
         {
@@ -1325,21 +1739,72 @@ class SupabaseCacheBackend implements CacheBackend {
         },
         { onConflict: "id" }
       )
-      .select("id, display_name, avatar_id, updated_at")
+      .select(PROFILE_COLUMNS)
       .maybeSingle();
+
+    if (error && isMissingSchemaError(error)) {
+      const retry = await this.db
+        .from("profiles")
+        .upsert(
+          {
+            id: userId,
+            display_name: displayName,
+            avatar_id: avatarId,
+            updated_at: nowIso,
+          },
+          { onConflict: "id" }
+        )
+        .select(PROFILE_COLUMNS_LEGACY)
+        .maybeSingle();
+      data = retry.data as typeof data;
+      error = retry.error;
+    }
 
     if (error) {
       if (isMissingSchemaError(error)) return null;
       throw new ApiError(500, "DB_ERROR", `Failed to save profile: ${error.message}`);
     }
     if (!data) return null;
-    const row = data as DbProfileRow;
-    return {
-      id: row.id,
-      displayName: row.display_name,
-      avatarId: sanitizeAvatarId(row.avatar_id),
-      updatedAt: row.updated_at,
+    return mapDbProfile(data as unknown as DbProfileRow);
+  }
+
+  async updateUserBilling(
+    userId: string,
+    patch: UserBillingPatch
+  ): Promise<UserProfileRecord | null> {
+    const nowIso = new Date().toISOString();
+    const payload: Record<string, unknown> = {
+      id: userId,
+      updated_at: nowIso,
     };
+    if (patch.plan !== undefined) payload.plan = patch.plan;
+    if (patch.stripeCustomerId !== undefined) payload.stripe_customer_id = patch.stripeCustomerId;
+    if (patch.stripeSubscriptionId !== undefined) {
+      payload.stripe_subscription_id = patch.stripeSubscriptionId;
+    }
+    if (patch.subscriptionStatus !== undefined) {
+      payload.subscription_status = patch.subscriptionStatus;
+    }
+    if (patch.currentPeriodEnd !== undefined) payload.current_period_end = patch.currentPeriodEnd;
+
+    const { data, error } = await this.db
+      .from("profiles")
+      .upsert(payload, { onConflict: "id" })
+      .select(PROFILE_COLUMNS)
+      .maybeSingle();
+
+    if (error) {
+      if (isMissingSchemaError(error)) {
+        throw new ApiError(
+          503,
+          "SCHEMA_MIGRATION_REQUIRED",
+          "Billing columns are missing from public.profiles. Run supabase/schema.sql first."
+        );
+      }
+      throw new ApiError(500, "DB_ERROR", `Failed to update billing profile: ${error.message}`);
+    }
+    if (!data) return null;
+    return mapDbProfile(data as unknown as DbProfileRow);
   }
 }
 
@@ -1433,12 +1898,92 @@ function resolveIdentity(bundle: RawCacheBundle, auth: AuthContext) {
   };
 }
 
+interface ViewPlanFlags {
+  hasOwner: boolean;
+  ownerIsPro: boolean;
+  callerIsPro: boolean;
+}
+
+const PLAN_CACHE_TTL_MS = 30_000;
+const PLAN_CACHE_MAX_ENTRIES = 500;
+const proStatusCache = new Map<string, { isPro: boolean; expiresAt: number }>();
+
+function getPlanCacheKey(backend: CacheBackend, userId: string): string {
+  const scope = backend.mode === "local" ? getLocalFilePath() : "supabase";
+  return `${scope}:${userId}`;
+}
+
+function invalidateProStatusCache(backend: CacheBackend, userId: string): void {
+  proStatusCache.delete(getPlanCacheKey(backend, userId));
+}
+
+async function resolveViewPlanFlags(
+  backend: CacheBackend,
+  bundle: RawCacheBundle,
+  callerUserId?: string | null,
+  options?: { fresh?: boolean }
+): Promise<ViewPlanFlags> {
+  const ownerId = bundle.cache.ownerUserId?.trim() || null;
+  const callerId = callerUserId?.trim() || null;
+  const now = Date.now();
+  const useCache = !options?.fresh;
+
+  const neededIds: string[] = [];
+  let ownerIsPro: boolean | null = ownerId ? null : false;
+  let callerIsPro: boolean | null = callerId ? null : false;
+
+  if (ownerId) {
+    const cached = useCache ? proStatusCache.get(getPlanCacheKey(backend, ownerId)) : undefined;
+    if (cached && cached.expiresAt > now) {
+      ownerIsPro = cached.isPro;
+    } else {
+      neededIds.push(ownerId);
+    }
+  }
+
+  if (callerId) {
+    if (callerId === ownerId && ownerIsPro !== null) {
+      callerIsPro = ownerIsPro;
+    } else if (callerId !== ownerId) {
+      const cached = useCache ? proStatusCache.get(getPlanCacheKey(backend, callerId)) : undefined;
+      if (cached && cached.expiresAt > now) {
+        callerIsPro = cached.isPro;
+      } else {
+        neededIds.push(callerId);
+      }
+    }
+  }
+
+  if (neededIds.length > 0) {
+    const profiles = await backend.getUserProfiles(neededIds);
+    if (proStatusCache.size > PLAN_CACHE_MAX_ENTRIES) {
+      proStatusCache.clear();
+    }
+    for (const id of neededIds) {
+      const isPro = isProfilePro(profiles.get(id) ?? null, now);
+      proStatusCache.set(getPlanCacheKey(backend, id), {
+        isPro,
+        expiresAt: now + PLAN_CACHE_TTL_MS,
+      });
+      if (id === ownerId) ownerIsPro = isPro;
+      if (id === callerId) callerIsPro = isPro;
+    }
+  }
+
+  return {
+    hasOwner: Boolean(ownerId),
+    ownerIsPro: Boolean(ownerIsPro),
+    callerIsPro: Boolean(callerIsPro),
+  };
+}
+
 function buildPublicView(
   bundle: RawCacheBundle,
   mode: "supabase" | "local",
   isHost: boolean,
   mySlot: SlotRecord | null,
-  mySlots?: SlotRecord[]
+  mySlots?: SlotRecord[],
+  planFlags?: ViewPlanFlags
 ): PublicCacheView {
   const ownedSlots = mySlots && mySlots.length > 0 ? mySlots : mySlot ? [mySlot] : [];
   const ownedAuthorHashes = Array.from(new Set(ownedSlots.map((slot) => slot.authorTokenHash)));
@@ -1548,6 +2093,14 @@ function buildPublicView(
     });
   }
 
+  const hasOwner = planFlags?.hasOwner ?? Boolean(bundle.cache.ownerUserId);
+  const ownerIsPro = planFlags?.ownerIsPro ?? false;
+  const callerIsPro = planFlags?.callerIsPro ?? false;
+  const aiCallsUsed =
+    typeof bundle.cache.aiCallCount === "number" && Number.isFinite(bundle.cache.aiCallCount)
+      ? Math.max(0, Math.floor(bundle.cache.aiCallCount))
+      : 0;
+
   return {
     slug: bundle.cache.slug,
     prompt: bundle.cache.prompt,
@@ -1558,6 +2111,10 @@ function buildPublicView(
     maxVotesPerAuthor: 0,
     myVotesUsed: myVotedTargets.size,
     isHost,
+    hasOwner,
+    ownerIsPro,
+    aiCallsUsed,
+    aiCallsLimit: ownerIsPro || callerIsPro ? null : FREE_AI_CALLS_PER_FLOCK,
     mySlotId: mySlot?.id ?? null,
     me: mySlot && {
       slotId: mySlot.id,
@@ -1584,6 +2141,18 @@ export async function createCache(input: CreateCacheInput): Promise<CreateCacheR
   const now = new Date();
   const nowIso = now.toISOString();
   const ttlHours = clampTtlHours(input.ttlHours);
+  const ownerUserId = input.ownerUserId?.trim() || null;
+  const ownerProfile = ownerUserId ? await backend.getUserProfile(ownerUserId) : null;
+  const ownerIsPro = isProfilePro(ownerProfile);
+
+  if (ttlHours > FREE_MAX_TTL_HOURS && !ownerIsPro) {
+    throw new ApiError(
+      403,
+      "PRO_REQUIRED",
+      `Flocks lasting over ${FREE_MAX_TTL_HOURS} hours require Popflock Pro.`
+    );
+  }
+
   const expiresAt = new Date(now.getTime() + ttlHours * 60 * 60 * 1000).toISOString();
 
   let chosenSlug = "";
@@ -1631,13 +2200,14 @@ export async function createCache(input: CreateCacheInput): Promise<CreateCacheR
     slug: chosenSlug,
     prompt: sanitizePrompt(input.prompt),
     hostTokenHash: hashSecret(hostToken),
-    ownerUserId: input.ownerUserId?.trim() || null,
+    ownerUserId,
     pinHash,
     isBlind: false,
     isFrozen: false,
     votingEnabled: input.votingEnabled ?? true,
     maxVotesPerAuthor: 0,
     pinnedAiSummary: null,
+    aiCallCount: 0,
     expiresAt,
     createdAt: nowIso,
     updatedAt: nowIso,
@@ -1656,7 +2226,7 @@ export async function createCache(input: CreateCacheInput): Promise<CreateCacheR
     id: randomUUID(),
     cacheSlug: chosenSlug,
     authorTokenHash: hashSecret(authorToken),
-    userId: input.ownerUserId?.trim() || null,
+    userId: ownerUserId,
     displayName: sanitizeName(input.displayName, generateDefaultAuthorName()),
     colorId: pickNextColorId([]),
     avatarId: sanitizeAvatarId(input.avatarId),
@@ -1707,7 +2277,8 @@ export async function createCache(input: CreateCacheInput): Promise<CreateCacheR
     backend.mode,
     true,
     initialSlot,
-    initialSlots
+    initialSlots,
+    { hasOwner: Boolean(ownerUserId), ownerIsPro, callerIsPro: ownerIsPro }
   );
 
   return { slug: chosenSlug, hostToken, authorToken, view };
@@ -1715,7 +2286,8 @@ export async function createCache(input: CreateCacheInput): Promise<CreateCacheR
 
 export async function getCacheView(
   rawSlug: string,
-  auth: AuthContext
+  auth: AuthContext,
+  options?: { freshPlan?: boolean }
 ): Promise<GetCacheViewResult> {
   const backend = getBackend();
   const bundle = await loadActiveBundle(backend, rawSlug);
@@ -1728,9 +2300,13 @@ export async function getCacheView(
     return { status: "pin_required", slug: bundle.cache.slug, hasPin: true };
   }
 
+  const planFlags = await resolveViewPlanFlags(backend, bundle, auth.userId, {
+    fresh: options?.freshPlan,
+  });
+
   return {
     status: "ok",
-    view: buildPublicView(bundle, backend.mode, isHost, mySlot, mySlots),
+    view: buildPublicView(bundle, backend.mode, isHost, mySlot, mySlots, planFlags),
   };
 }
 
@@ -1750,16 +2326,18 @@ export async function joinCache(
     throw new ApiError(401, "PIN_REQUIRED", "Enter the flock PIN to join.");
   }
 
+  const planFlags = await resolveViewPlanFlags(backend, bundle, auth.userId);
+
   if (mySlot) {
     return {
       authorToken: auth.authorToken?.trim() ?? "",
       slotId: mySlot.id,
-      view: buildPublicView(bundle, backend.mode, isHost, mySlot, mySlots),
+      view: buildPublicView(bundle, backend.mode, isHost, mySlot, mySlots, planFlags),
     };
   }
 
   if (isEffectivelyFrozen(bundle.cache) && !isHost) {
-    throw new ApiError(423, "CACHE_FROZEN", "This flock is frozen (read-only).");
+    throw new ApiError(423, "CACHE_FROZEN", "This flock is locked (read-only).");
   }
 
   const nowIso = new Date().toISOString();
@@ -1781,7 +2359,7 @@ export async function joinCache(
   return {
     authorToken,
     slotId: newSlot.id,
-    view: buildPublicView(bundle, backend.mode, isHost, newSlot, [newSlot]),
+    view: buildPublicView(bundle, backend.mode, isHost, newSlot, [newSlot], planFlags),
   };
 }
 
@@ -1796,7 +2374,7 @@ async function loadWritableBundle(backend: CacheBackend, rawSlug: string, auth: 
     throw new ApiError(401, "PIN_REQUIRED", "Valid PIN required.");
   }
   if (isEffectivelyFrozen(bundle.cache)) {
-    throw new ApiError(423, "CACHE_FROZEN", "This flock is frozen and cannot be edited.");
+    throw new ApiError(423, "CACHE_FROZEN", "This flock is locked and cannot be edited.");
   }
 
   const authorToken = auth.authorToken?.trim();
@@ -1996,12 +2574,13 @@ export async function createPost(
       }
       bundle.cache.updatedAt = finalIso;
 
+      const planFlags = await resolveViewPlanFlags(backend, bundle, auth.userId);
       return {
         authorToken: authorToken ?? "",
         slotId: mySlot.id,
         postId,
         created,
-        view: buildPublicView(bundle, backend.mode, isHost, mySlot, mySlots),
+        view: buildPublicView(bundle, backend.mode, isHost, mySlot, mySlots, planFlags),
       };
     }
 
@@ -2021,12 +2600,13 @@ export async function createPost(
     const finalIso = await appendPollOptions(post, post.id, nowIso);
     bundle.cache.updatedAt = finalIso;
 
+    const planFlags = await resolveViewPlanFlags(backend, bundle, auth.userId);
     return {
       authorToken: newToken,
       slotId: post.id,
       postId: post.id,
       created: true,
-      view: buildPublicView(bundle, backend.mode, isHost, post, [post]),
+      view: buildPublicView(bundle, backend.mode, isHost, post, [post], planFlags),
     };
   }
 }
@@ -2120,11 +2700,12 @@ export async function updateSlot(
       await backend.updateCacheRow(bundle.cache.slug, { updatedAt: nowIso });
       bundle.cache.updatedAt = nowIso;
 
+      const planFlags = await resolveViewPlanFlags(backend, bundle, auth.userId);
       return {
         authorToken: authorToken ?? "",
         slotId: mySlot.id,
         created: false,
-        view: buildPublicView(bundle, backend.mode, isHost, mySlot, mySlots),
+        view: buildPublicView(bundle, backend.mode, isHost, mySlot, mySlots, planFlags),
       };
     }
 
@@ -2148,11 +2729,12 @@ export async function updateSlot(
     bundle.slots.push(newSlot);
     bundle.cache.updatedAt = nowIso;
 
+    const planFlags = await resolveViewPlanFlags(backend, bundle, auth.userId);
     return {
       authorToken: newToken,
       slotId: newSlot.id,
       created: true,
-      view: buildPublicView(bundle, backend.mode, isHost, newSlot, [newSlot]),
+      view: buildPublicView(bundle, backend.mode, isHost, newSlot, [newSlot], planFlags),
     };
   }
 }
@@ -2176,7 +2758,7 @@ export async function toggleVote(
     throw new ApiError(403, "JOIN_REQUIRED", "Join the flock before liking or voting.");
   }
   if (isEffectivelyFrozen(bundle.cache)) {
-    throw new ApiError(423, "CACHE_FROZEN", "This flock is frozen (read-only).");
+    throw new ApiError(423, "CACHE_FROZEN", "This flock is locked (read-only).");
   }
 
   const target = bundle.slots.find((s) => s.id === targetSlotId && !s.isHidden);
@@ -2259,7 +2841,8 @@ export async function toggleVote(
     bundle.votes.push(vote);
   }
 
-  return buildPublicView(bundle, backend.mode, isHost, mySlot, mySlots);
+  const planFlags = await resolveViewPlanFlags(backend, bundle, auth.userId);
+  return buildPublicView(bundle, backend.mode, isHost, mySlot, mySlots, planFlags);
 }
 
 export async function updateHostSettings(
@@ -2278,10 +2861,16 @@ export async function updateHostSettings(
     throw new ApiError(403, "HOST_REQUIRED", "Only the flock host can change settings.");
   }
 
+  const planFlags = await resolveViewPlanFlags(backend, bundle, auth.userId, { fresh: true });
+  const isFlockPro = planFlags.ownerIsPro || planFlags.callerIsPro;
+
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const cachePatch: Partial<CacheRecord> = { updatedAt: nowIso };
   const wasExpired = isExpired(bundle.cache);
+  const createdAtMs = Date.parse(bundle.cache.createdAt);
+  const maxFreeExpiryMs =
+    (Number.isFinite(createdAtMs) ? createdAtMs : nowMs) + FREE_MAX_TTL_HOURS * 60 * 60 * 1000;
 
   if (patch.prompt !== undefined) {
     cachePatch.prompt = sanitizePrompt(patch.prompt);
@@ -2305,19 +2894,46 @@ export async function updateHostSettings(
     const baseMs = Number.isFinite(currentExpiryMs)
       ? Math.max(nowMs, currentExpiryMs)
       : nowMs;
-    cachePatch.expiresAt = new Date(baseMs + hours * 60 * 60 * 1000).toISOString();
+    const nextExpiryMs = baseMs + hours * 60 * 60 * 1000;
+    if (!isFlockPro && nextExpiryMs > maxFreeExpiryMs + 5_000) {
+      throw new ApiError(
+        403,
+        "PRO_REQUIRED",
+        `Extending a flock past ${FREE_MAX_TTL_HOURS} hours requires Popflock Pro.`
+      );
+    }
+    cachePatch.expiresAt = new Date(nextExpiryMs).toISOString();
     if (wasExpired && patch.isFrozen === undefined) {
       cachePatch.isFrozen = false;
     }
   } else if (patch.ttlHours !== undefined) {
     const ttl = clampTtlHours(patch.ttlHours);
-    cachePatch.expiresAt = new Date(nowMs + ttl * 60 * 60 * 1000).toISOString();
+    const nextExpiryMs = nowMs + ttl * 60 * 60 * 1000;
+    if (!isFlockPro && (ttl > FREE_MAX_TTL_HOURS || nextExpiryMs > maxFreeExpiryMs + 5_000)) {
+      throw new ApiError(
+        403,
+        "PRO_REQUIRED",
+        `Flocks lasting over ${FREE_MAX_TTL_HOURS} hours require Popflock Pro.`
+      );
+    }
+    cachePatch.expiresAt = new Date(nextExpiryMs).toISOString();
     if (wasExpired && patch.isFrozen === undefined) {
       cachePatch.isFrozen = false;
     }
   } else if (patch.isFrozen === false && wasExpired) {
-    // Unfreezing an expired flock gives it a fresh 24h window so it becomes active again.
-    cachePatch.expiresAt = new Date(nowMs + 24 * 60 * 60 * 1000).toISOString();
+    if (isFlockPro) {
+      // Unlocking an expired Pro flock gives it a fresh 24h window so it becomes active again.
+      cachePatch.expiresAt = new Date(nowMs + 24 * 60 * 60 * 1000).toISOString();
+    } else {
+      if (nowMs >= maxFreeExpiryMs) {
+        throw new ApiError(
+          403,
+          "PRO_REQUIRED",
+          `Reopening a flock past its ${FREE_MAX_TTL_HOURS}-hour window requires Popflock Pro.`
+        );
+      }
+      cachePatch.expiresAt = new Date(maxFreeExpiryMs).toISOString();
+    }
   }
   if (patch.pinnedAiSummary !== undefined) {
     cachePatch.pinnedAiSummary = sanitizePinnedAiSummary(patch.pinnedAiSummary);
@@ -2382,7 +2998,111 @@ export async function updateHostSettings(
   await backend.updateCacheRow(bundle.cache.slug, cachePatch);
   Object.assign(bundle.cache, cachePatch);
 
-  return buildPublicView(bundle, backend.mode, true, mySlot, mySlots);
+  return buildPublicView(bundle, backend.mode, true, mySlot, mySlots, planFlags);
+}
+
+export async function claimCacheHost(
+  rawSlug: string,
+  auth: AuthContext
+): Promise<ClaimCacheResult> {
+  const userId = auth.userId?.trim();
+  if (!userId) {
+    throw new ApiError(401, "AUTH_REQUIRED", "Sign in to save host access to your account.");
+  }
+
+  const backend = getBackend();
+  const bundle = await loadActiveBundle(backend, rawSlug);
+  if (!bundle) {
+    throw new ApiError(404, "NOT_FOUND", "This flock does not exist.");
+  }
+
+  const hostHash = auth.hostToken?.trim() ? hashSecret(auth.hostToken.trim()) : null;
+  const tokenMatches = safeHashEqual(hostHash, bundle.cache.hostTokenHash);
+
+  if (bundle.cache.ownerUserId) {
+    if (bundle.cache.ownerUserId !== userId) {
+      throw new ApiError(
+        409,
+        "ALREADY_CLAIMED",
+        "This flock is already linked to another account."
+      );
+    }
+
+    const { mySlot, mySlots } = resolveIdentity(bundle, auth);
+    const planFlags = await resolveViewPlanFlags(backend, bundle, userId);
+    return {
+      claimed: false,
+      alreadyOwned: true,
+      view: buildPublicView(bundle, backend.mode, true, mySlot, mySlots, planFlags),
+    };
+  }
+
+  if (!tokenMatches) {
+    throw new ApiError(
+      403,
+      "HOST_REQUIRED",
+      "Valid host access is required to link this flock to your account."
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const claimed = await backend.claimCacheOwner(bundle.cache.slug, userId, nowIso);
+  if (!claimed) {
+    throw new ApiError(
+      409,
+      "ALREADY_CLAIMED",
+      "This flock is already linked to another account."
+    );
+  }
+  bundle.cache.ownerUserId = userId;
+  bundle.cache.updatedAt = nowIso;
+
+  // Link the host's anonymous author slots to this user so edits/votes follow them too.
+  const authorHash = auth.authorToken?.trim() ? hashSecret(auth.authorToken.trim()) : null;
+  const hashesToLink = new Set<string>();
+  for (const slot of bundle.slots) {
+    if (slot.userId) continue;
+    if (slot.isHost || (authorHash && safeHashEqual(authorHash, slot.authorTokenHash))) {
+      hashesToLink.add(slot.authorTokenHash);
+    }
+  }
+  await Promise.all(
+    [...hashesToLink].map((hash) =>
+      backend.linkAuthorSlotsToUser(bundle.cache.slug, hash, userId)
+    )
+  );
+  for (const slot of bundle.slots) {
+    if (!slot.userId && hashesToLink.has(slot.authorTokenHash)) {
+      slot.userId = userId;
+    }
+  }
+
+  const { mySlot, mySlots } = resolveIdentity(bundle, auth);
+  const planFlags = await resolveViewPlanFlags(backend, bundle, userId);
+  return {
+    claimed: true,
+    alreadyOwned: false,
+    view: buildPublicView(bundle, backend.mode, true, mySlot, mySlots, planFlags),
+  };
+}
+
+export async function consumeCacheAiCall(
+  rawSlug: string,
+  limit = FREE_AI_CALLS_PER_FLOCK
+): Promise<ConsumeAiCallResult> {
+  const slug = normalizeSlug(rawSlug);
+  if (!isValidSlug(slug)) {
+    throw new ApiError(404, "NOT_FOUND", "This flock does not exist.");
+  }
+  const backend = getBackend();
+  return backend.consumeAiCall(slug, limit);
+}
+
+export async function refundCacheAiCall(rawSlug: string): Promise<number> {
+  const slug = normalizeSlug(rawSlug);
+  if (!isValidSlug(slug)) return 0;
+  const backend = getBackend();
+  return backend.refundAiCall(slug);
 }
 
 export async function deleteCache(
@@ -2414,6 +3134,40 @@ export async function getUserProfile(userId: string): Promise<UserProfileRecord 
   if (!userId.trim()) return null;
   const backend = getBackend();
   return backend.getUserProfile(userId.trim());
+}
+
+export async function isUserPro(userId: string | null | undefined): Promise<boolean> {
+  if (!userId?.trim()) return false;
+  const profile = await getUserProfile(userId.trim());
+  return isProfilePro(profile);
+}
+
+export async function findUserProfileByStripeCustomerId(
+  customerId: string
+): Promise<UserProfileRecord | null> {
+  if (!customerId.trim()) return null;
+  const backend = getBackend();
+  return backend.findUserProfileByStripeCustomerId(customerId.trim());
+}
+
+export async function findUserProfileByStripeSubscriptionId(
+  subscriptionId: string
+): Promise<UserProfileRecord | null> {
+  if (!subscriptionId.trim()) return null;
+  const backend = getBackend();
+  return backend.findUserProfileByStripeSubscriptionId(subscriptionId.trim());
+}
+
+export async function updateUserBilling(
+  userId: string,
+  patch: UserBillingPatch
+): Promise<UserProfileRecord | null> {
+  if (!userId.trim()) return null;
+  const backend = getBackend();
+  const trimmedId = userId.trim();
+  const updated = await backend.updateUserBilling(trimmedId, patch);
+  invalidateProStatusCache(backend, trimmedId);
+  return updated;
 }
 
 export async function upsertUserProfile(
