@@ -43,6 +43,14 @@ import { FlockLoader } from "./FlockLoader";
 import { FreezeCountdownBar } from "./FreezeCountdownBar";
 import { MentionText } from "./MentionText";
 import { PinGate } from "./PinGate";
+import { SidebarQrCard, type PortalJoinEvent } from "./SidebarQrCard";
+
+interface PortalFlight extends PortalJoinEvent {
+  startX: number;
+  startY: number;
+  dx: number;
+  dy: number;
+}
 import { useAuth } from "@/lib/auth-context";
 import { getAvatarForAuthor } from "@/lib/avatars";
 import {
@@ -74,6 +82,7 @@ import {
   partitionThreadChildren,
   sanitizePollOptions,
 } from "@/lib/polls";
+import { getRecapKey, packAiRecaps, unpackAiRecaps } from "@/lib/recaps";
 import {
   buildReplyBranches,
   countDescendantReplies,
@@ -114,7 +123,7 @@ function scrollToTopSmooth() {
 }
 
 type SortMode = "mine" | "recent" | "votes";
-type RoomOverlay = "share" | "host" | "compose";
+type RoomOverlay = "share" | "share-qr" | "host" | "compose";
 type RoomUpdate = (view: PublicCacheView) => PublicCacheView;
 type Message = [en: string, zh: string];
 
@@ -151,8 +160,8 @@ function apiMessage(data: { error?: string; code?: string }, fallback: Message):
 }
 
 function applyHostPatch(view: PublicCacheView, patch: HostPatchInput): PublicCacheView {
-  let pinnedAiSummary = patch.pinnedAiSummary === undefined
-    ? view.pinnedAiSummary
+  let packedRecaps = patch.pinnedAiSummary === undefined
+    ? packAiRecaps(view.aiRecaps ?? unpackAiRecaps(view.pinnedAiSummary))
     : patch.pinnedAiSummary;
   let hiddenCount = view.hiddenCount;
   let slots = view.slots;
@@ -162,12 +171,14 @@ function applyHostPatch(view: PublicCacheView, patch: HostPatchInput): PublicCac
       const isHidden = slot.id === patch.unhideSlotId || slot.id === patch.hideSlotId
         ? slot.id !== patch.unhideSlotId
         : slot.isHidden;
-      if (slot.id === patch.hideSlotId) pinnedAiSummary = null;
+      if (slot.id === patch.hideSlotId) packedRecaps = null;
       if (isHidden === slot.isHidden) return slot;
       hiddenCount += isHidden ? 1 : -1;
       return { ...slot, isHidden };
     });
   }
+  const aiRecaps = unpackAiRecaps(packedRecaps);
+  const pinnedAiSummary = aiRecaps[0] ?? null;
 
   const nowMs = Date.now();
   const currentExpiryMs = Date.parse(view.expiresAt);
@@ -200,6 +211,7 @@ function applyHostPatch(view: PublicCacheView, patch: HostPatchInput): PublicCac
     ...view,
     isBlind: false,
     pinnedAiSummary,
+    aiRecaps,
     isFrozen,
     expiresAt,
     votingEnabled: patch.votingEnabled ?? view.votingEnabled,
@@ -841,10 +853,10 @@ function CacheRoomContent({ slug }: { slug: string }) {
   const roomRef = useRef<HTMLDivElement>(null);
   const overlayTriggerRef = useRef<HTMLElement | null>(null);
   const sortTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const [showAiPanel, setShowAiPanel] = useState(false);
+  const [showAiGenerator, setShowAiGenerator] = useState(false);
+  const [aiShelfExpanded, setAiShelfExpanded] = useState(true);
   const [editingPromptInline, setEditingPromptInline] = useState(false);
   const [inlinePromptDraft, setInlinePromptDraft] = useState("");
-  const [localAiResult, setLocalAiResult] = useState<PinnedAiSummary | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<Message | null>(null);
   const [copiedSlug, setCopiedSlug] = useState(false);
@@ -1131,24 +1143,15 @@ function CacheRoomContent({ slug }: { slug: string }) {
         }
 
         lastSyncedJsonRef.current = rawJson;
-        const prevHiddenCount = confirmedViewRef.current?.hiddenCount ?? 0;
         confirmRoomView(data, false);
         setStatus("ready");
-        if (data.hiddenCount > prevHiddenCount) {
-          setLocalAiResult(null);
-        }
 
-        const nextPinnedKey = data.pinnedAiSummary?.generatedAt ?? null;
+        const nextPinnedKey = data.pinnedAiSummary ? getRecapKey(data.pinnedAiSummary) : null;
         const prevPinnedKey = lastPinnedKeyRef.current;
         if (nextPinnedKey !== prevPinnedKey) {
           lastPinnedKeyRef.current = nextPinnedKey;
           if (nextPinnedKey) {
-            setLocalAiResult(null);
-            setShowAiPanel(true);
-          } else if (prevPinnedKey) {
-            setLocalAiResult((curr) =>
-              curr?.generatedAt === prevPinnedKey ? null : curr
-            );
+            setAiShelfExpanded(true);
           }
         }
 
@@ -1340,13 +1343,29 @@ function CacheRoomContent({ slug }: { slug: string }) {
         setOverlay(null);
       }
       if ((e.metaKey || e.ctrlKey) && e.key === ".") {
-        e.preventDefault();
-        setShowAiPanel((v) => !v);
+        if (view?.isHost) {
+          e.preventDefault();
+          setAiShelfExpanded(true);
+          setShowAiGenerator((v) => !v);
+        } else if (
+          (view?.aiRecaps?.length ?? 0) > 0 ||
+          Boolean(view?.pinnedAiSummary)
+        ) {
+          e.preventDefault();
+          setAiShelfExpanded((v) => !v);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [avatarPickerOpen, auth.signInModalOpen, auth.upgradeModalOpen]);
+  }, [
+    avatarPickerOpen,
+    auth.signInModalOpen,
+    auth.upgradeModalOpen,
+    view?.isHost,
+    view?.aiRecaps?.length,
+    view?.pinnedAiSummary,
+  ]);
 
   const writePost = useCallback(
     async (
@@ -1867,16 +1886,17 @@ function CacheRoomContent({ slug }: { slug: string }) {
               } else if (patch.pinnedAiSummary !== undefined) {
                 showToast(
                   patch.pinnedAiSummary
-                    ? ["AI recap pinned for everyone.", "AI 摘要已置顶，所有人可见。"]
-                    : ["AI recap unpinned.", "已取消置顶 AI 摘要。"]
+                    ? ["AI recaps updated.", "AI 摘要已更新。"]
+                    : ["AI recaps cleared.", "已清除 AI 摘要。"]
                 );
               }
             }
 
             const confirmed = data.view as PublicCacheView;
             if (patch.pinnedAiSummary !== undefined || patch.hideSlotId) {
-              lastPinnedKeyRef.current = confirmed.pinnedAiSummary?.generatedAt ?? null;
-              setLocalAiResult(null);
+              lastPinnedKeyRef.current = confirmed.pinnedAiSummary
+                ? getRecapKey(confirmed.pinnedAiSummary)
+                : null;
             }
             return confirmed;
           } catch {
@@ -1914,44 +1934,27 @@ function CacheRoomContent({ slug }: { slug: string }) {
 
   const handleRunAi = async (
     mode: AiOrganizeMode,
-    customPrompt: string,
-    pinResult: boolean
+    customPrompt: string
   ) => {
+    if (!currentViewRef.current?.isHost) {
+      setAiError(["Only the host can generate AI Recaps.", "仅主持人可以生成 AI 摘要。"]);
+      return;
+    }
     setAiLoading(true);
     setAiError(null);
     try {
       await roomQueueRef.current;
 
-      const curr = currentViewRef.current;
-      if (curr && !curr.isHost && !curr.mySlotId && !curr.isFrozen) {
-        await ensureJoined();
-      }
-
       const hostSequence = hostSeqRef.current;
-      const runAiRequest = () =>
-        fetch(`/api/caches/${slug}/ai`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...buildAuthHeaders(),
-          },
-          body: JSON.stringify({ mode, customPrompt, pinResult, locale }),
-        });
-
-      let res = await runAiRequest();
-      let data = await res.json();
-      if (
-        res.status === 403 &&
-        (data?.code === "JOIN_REQUIRED" || data?.code === "INVALID_AUTHOR_TOKEN") &&
-        !currentViewRef.current?.isFrozen
-      ) {
-        clearCacheCredentialField(slug, "authorToken");
-        const joined = await ensureJoined(undefined, { force: true });
-        if (joined) {
-          res = await runAiRequest();
-          data = await res.json();
-        }
-      }
+      const res = await fetch(`/api/caches/${slug}/ai`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...buildAuthHeaders(),
+        },
+        body: JSON.stringify({ mode, customPrompt, pinResult: true, locale }),
+      });
+      const data = await res.json();
       if (!res.ok) {
         if (data?.code === "AI_LIMIT_REACHED") {
           auth.openUpgradeModal("ai");
@@ -1963,18 +1966,20 @@ function CacheRoomContent({ slug }: { slug: string }) {
         const confirmed = confirmedViewRef.current;
         if (confirmed && hostSequence === hostSeqRef.current) {
           const pinnedAiSummary = data.view.pinnedAiSummary as PinnedAiSummary;
-          lastPinnedKeyRef.current = pinnedAiSummary.generatedAt;
-          setLocalAiResult(null);
+          const aiRecaps = (data.view.aiRecaps as PinnedAiSummary[] | undefined) ?? unpackAiRecaps(pinnedAiSummary);
+          lastPinnedKeyRef.current = getRecapKey(pinnedAiSummary);
           confirmRoomView({
             ...confirmed,
             pinnedAiSummary,
+            aiRecaps,
             aiCallsUsed: data.view.aiCallsUsed ?? confirmed.aiCallsUsed,
             aiCallsLimit: data.view.aiCallsLimit !== undefined ? data.view.aiCallsLimit : confirmed.aiCallsLimit,
           });
         }
-        showToast(["AI recap pinned for everyone.", "AI 摘要已置顶，所有人可见。"]);
+        setShowAiGenerator(false);
+        setAiShelfExpanded(true);
+        showToast(["AI recap published for everyone.", "AI 摘要已公开发布，所有人可见。"]);
       } else {
-        setLocalAiResult(data.summary as PinnedAiSummary);
         const confirmed = confirmedViewRef.current;
         if (confirmed && typeof data.view?.aiCallsUsed === "number") {
           confirmRoomView({
@@ -2057,7 +2062,20 @@ function CacheRoomContent({ slug }: { slug: string }) {
   };
 
   const handleToggleAiPanel = () => {
-    setShowAiPanel((v) => !v);
+    const hasRecaps =
+      (view?.aiRecaps?.length ?? 0) > 0 || Boolean(view?.pinnedAiSummary);
+    if (view?.isHost) {
+      if (hasRecaps) {
+        setAiShelfExpanded(true);
+        setShowAiGenerator((v) => !v);
+      } else {
+        setShowAiGenerator((v) => !v);
+      }
+      scrollToTopSmooth();
+    } else if (hasRecaps) {
+      setAiShelfExpanded(true);
+      scrollToTopSmooth();
+    }
   };
 
   const handleSaveInlinePrompt = async (e: React.FormEvent) => {
@@ -2151,6 +2169,163 @@ function CacheRoomContent({ slug }: { slug: string }) {
       return b.lastActiveMs - a.lastActiveMs;
     });
   }, [view, poppingIds]);
+
+  const qrPortalOriginRef = useRef<HTMLButtonElement | null>(null);
+  const membersCardRef = useRef<HTMLDivElement | null>(null);
+  const knownParticipantIdsRef = useRef<Set<string> | null>(null);
+  const portalTimersRef = useRef<number[]>([]);
+  const portalSeqRef = useRef(0);
+  const [portalFlights, setPortalFlights] = useState<PortalFlight[]>([]);
+  const [portalPulseKey, setPortalPulseKey] = useState(0);
+  const [latestPortalJoiner, setLatestPortalJoiner] = useState<PortalJoinEvent | null>(null);
+  const [inFlightMemberIds, setInFlightMemberIds] = useState<Set<string>>(() => new Set());
+  const [landedMemberIds, setLandedMemberIds] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    knownParticipantIdsRef.current = null;
+    portalTimersRef.current.forEach((id) => window.clearTimeout(id));
+    portalTimersRef.current = [];
+    setPortalFlights([]);
+    setLatestPortalJoiner(null);
+    setInFlightMemberIds(new Set());
+    setLandedMemberIds(new Set());
+    return () => {
+      portalTimersRef.current.forEach((id) => window.clearTimeout(id));
+      portalTimersRef.current = [];
+    };
+  }, [slug]);
+
+  useEffect(() => {
+    if (!view) return;
+    if (knownParticipantIdsRef.current === null) {
+      knownParticipantIdsRef.current = new Set(participants.map((p) => p.authorId));
+      return;
+    }
+
+    const newJoiners = participants.filter((p) => !knownParticipantIdsRef.current!.has(p.authorId));
+    if (newJoiners.length === 0) return;
+
+    for (const joiner of newJoiners) {
+      knownParticipantIdsRef.current.add(joiner.authorId);
+    }
+
+    const scheduleTimer = (fn: () => void, ms: number) => {
+      const id = window.setTimeout(() => {
+        portalTimersRef.current = portalTimersRef.current.filter((t) => t !== id);
+        fn();
+      }, ms);
+      portalTimersRef.current.push(id);
+    };
+
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+
+    newJoiners.slice(0, 6).forEach((joiner, idx) => {
+      const colorHex = getAuthorColor(joiner.colorId).hex;
+      const eventId = `portal-${++portalSeqRef.current}-${joiner.authorId}`;
+      const event: PortalJoinEvent = {
+        eventId,
+        authorId: joiner.authorId,
+        displayName: joiner.displayName,
+        avatarId: joiner.avatarId,
+        isAgent: joiner.isAgent,
+        colorHex,
+      };
+
+      scheduleTimer(() => {
+        setLatestPortalJoiner(event);
+        setPortalPulseKey((k) => k + 1);
+        scheduleTimer(() => {
+          setLatestPortalJoiner((curr) => (curr?.eventId === eventId ? null : curr));
+        }, 2200);
+
+        if (reducedMotion) {
+          setLandedMemberIds((prev) => {
+            const next = new Set(prev);
+            next.add(joiner.authorId);
+            return next;
+          });
+          scheduleTimer(() => {
+            setLandedMemberIds((prev) => {
+              const next = new Set(prev);
+              next.delete(joiner.authorId);
+              return next;
+            });
+          }, 950);
+          return;
+        }
+
+        const qrRect = qrPortalOriginRef.current?.getBoundingClientRect();
+        if (!qrRect || qrRect.width === 0 || qrRect.height === 0) {
+          return;
+        }
+
+        const startX = qrRect.left + qrRect.width / 2;
+        const startY = qrRect.top + qrRect.height / 2;
+
+        const memberAvatars = membersCardRef.current
+          ? Array.from(membersCardRef.current.querySelectorAll<HTMLElement>("[data-member-avatar]"))
+          : [];
+        const targetEl = memberAvatars.find((el) => el.dataset.memberAvatar === joiner.authorId);
+        const membersRect = membersCardRef.current?.getBoundingClientRect();
+
+        let targetX = startX;
+        let targetY = startY + 190;
+        if (targetEl) {
+          const rect = targetEl.getBoundingClientRect();
+          targetX = rect.left + rect.width / 2;
+          targetY = rect.top + rect.height / 2;
+        } else if (membersRect && membersRect.width > 0) {
+          targetX = membersRect.left + 32;
+          targetY = membersRect.top + 68;
+        }
+
+        const maxVisibleY = Math.max(startY + 90, window.innerHeight - 28);
+        const clampedTargetY = Math.min(Math.max(targetY, startY + 48), maxVisibleY);
+
+        const flight: PortalFlight = {
+          ...event,
+          startX,
+          startY,
+          dx: targetX - startX,
+          dy: clampedTargetY - startY,
+        };
+
+        setInFlightMemberIds((prev) => {
+          const next = new Set(prev);
+          next.add(joiner.authorId);
+          return next;
+        });
+        setPortalFlights((prev) => [...prev, flight]);
+
+        scheduleTimer(() => {
+          setInFlightMemberIds((prev) => {
+            const next = new Set(prev);
+            next.delete(joiner.authorId);
+            return next;
+          });
+          setLandedMemberIds((prev) => {
+            const next = new Set(prev);
+            next.add(joiner.authorId);
+            return next;
+          });
+        }, 860);
+
+        scheduleTimer(() => {
+          setPortalFlights((prev) => prev.filter((item) => item.eventId !== eventId));
+        }, 1180);
+
+        scheduleTimer(() => {
+          setLandedMemberIds((prev) => {
+            const next = new Set(prev);
+            next.delete(joiner.authorId);
+            return next;
+          });
+        }, 1780);
+      }, idx * 220);
+    });
+  }, [participants, view]);
 
   const activeAuthorFilter = useMemo(
     () => (selectedAuthorId && participants.some((p) => p.authorId === selectedAuthorId) ? selectedAuthorId : null),
@@ -2530,12 +2705,15 @@ function CacheRoomContent({ slug }: { slug: string }) {
     );
   }
 
-  const activeAiSummary = localAiResult ?? view.pinnedAiSummary;
-  const isAiSummaryPinned = Boolean(
-    view.pinnedAiSummary &&
-      activeAiSummary &&
-      view.pinnedAiSummary.generatedAt === activeAiSummary.generatedAt
-  );
+  const publicAiRecaps = view.aiRecaps ?? unpackAiRecaps(view.pinnedAiSummary);
+  const canShowAiNav = view.isHost || publicAiRecaps.length > 0;
+  const showTopAiShelf = publicAiRecaps.length > 0 || (view.isHost && showAiGenerator);
+  const handleDeleteAiRecap = (target: PinnedAiSummary) => {
+    if (!view.isHost) return;
+    const targetKey = getRecapKey(target);
+    const remaining = publicAiRecaps.filter((item) => getRecapKey(item) !== targetKey);
+    void handleHostPatch({ pinnedAiSummary: packAiRecaps(remaining) });
+  };
   const myName = view.me?.displayName ?? (preferredName || (isZh ? "你" : "You"));
   const myColor = getAuthorColor(view.me?.colorId ?? "slate").hex;
   const myAvatarId = view.me?.avatarId ?? (preferredAvatar || undefined);
@@ -2574,7 +2752,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
   ];
 
   const focusDesktopComposer = () => {
-    setShowAiPanel(false);
+    setShowAiGenerator(false);
     scrollToTopSmooth();
     window.setTimeout(() => composerRef.current?.focus(), 80);
   };
@@ -2818,11 +2996,11 @@ function CacheRoomContent({ slug }: { slug: string }) {
                 type="button"
                 onClick={() => {
                   setSelectedAuthorId(null);
-                  setShowAiPanel(false);
+                  setShowAiGenerator(false);
                   scrollToTopSmooth();
                 }}
                 className={`flex w-full items-center gap-3.5 rounded-full px-3.5 py-2.5 text-[15px] transition active:scale-[0.98] hover:bg-[var(--bg-subtle)] ${
-                  !showAiPanel && !selectedAuthorId
+                  !showAiGenerator && !selectedAuthorId
                     ? "font-bold text-[var(--ink-primary)]"
                     : "font-medium text-[var(--ink-secondary)]"
                 }`}
@@ -2848,19 +3026,28 @@ function CacheRoomContent({ slug }: { slug: string }) {
                 <span>{isZh ? "搜索" : "Search"}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={handleToggleAiPanel}
-                aria-expanded={showAiPanel}
-                className={`flex w-full items-center gap-3.5 rounded-full px-3.5 py-2.5 text-[15px] transition active:scale-[0.98] hover:bg-[var(--bg-subtle)] ${
-                  showAiPanel || view.pinnedAiSummary
-                    ? "font-bold text-[var(--ink-primary)]"
-                    : "font-medium text-[var(--ink-secondary)]"
-                }`}
-              >
-                <Sparkles className="h-5 w-5 shrink-0" />
-                <span>{isZh ? "AI 摘要" : "AI Recap"}</span>
-              </button>
+              {canShowAiNav && (
+                <button
+                  type="button"
+                  onClick={handleToggleAiPanel}
+                  aria-expanded={showTopAiShelf}
+                  className={`flex w-full items-center justify-between gap-2 rounded-full px-3.5 py-2.5 text-[15px] transition active:scale-[0.98] hover:bg-[var(--bg-subtle)] ${
+                    showAiGenerator || publicAiRecaps.length > 0
+                      ? "font-bold text-[var(--ink-primary)]"
+                      : "font-medium text-[var(--ink-secondary)]"
+                  }`}
+                >
+                  <span className="flex items-center gap-3.5">
+                    <Sparkles className="h-5 w-5 shrink-0" />
+                    <span>{isZh ? "AI 摘要" : publicAiRecaps.length > 1 ? "AI Recaps" : "AI Recap"}</span>
+                  </span>
+                  {publicAiRecaps.length > 0 && (
+                    <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2 py-0.5 font-mono-code text-[10px] font-semibold tabular-nums text-[var(--ink-secondary)]">
+                      {publicAiRecaps.length}
+                    </span>
+                  )}
+                </button>
+              )}
 
               <button
                 type="button"
@@ -3391,6 +3578,30 @@ function CacheRoomContent({ slug }: { slug: string }) {
             </div>
           )}
 
+          {/* Public Browsable AI Recaps Shelf (always visible at top when host publishes recaps; host-only generator) */}
+          {showTopAiShelf && (
+            <div className="border-b border-[var(--border-hairline)] p-3 sm:p-4">
+              <AiOrganizePanel
+                recaps={publicAiRecaps}
+                mentions={roomMentions}
+                isHost={view.isHost}
+                showGenerator={showAiGenerator}
+                expanded={aiShelfExpanded}
+                aiConfigured={view.aiConfigured}
+                aiCallsUsed={view.aiCallsUsed ?? 0}
+                aiCallsLimit={view.aiCallsLimit ?? null}
+                loading={aiLoading}
+                error={aiError?.[isZh ? 1 : 0] ?? null}
+                onToggleGenerator={setShowAiGenerator}
+                onToggleExpanded={setAiShelfExpanded}
+                onRun={handleRunAi}
+                onDeleteRecap={view.isHost ? handleDeleteAiRecap : undefined}
+                onUpgrade={() => auth.openUpgradeModal("ai")}
+                onCloseEmpty={() => setShowAiGenerator(false)}
+              />
+            </div>
+          )}
+
           {/* Twitter-style Inline Composer (Desktop lg+; mobile uses the FAB compose sheet) */}
           {view.isFrozen ? (
             <div
@@ -3435,32 +3646,6 @@ function CacheRoomContent({ slug }: { slug: string }) {
                 </div>
               </div>
             </section>
-          )}
-
-          {/* Collapsible AI Recap Panel */}
-          {showAiPanel && (
-            <div className="border-b border-[var(--border-hairline)] p-3 sm:p-4">
-              <AiOrganizePanel
-                activeSummary={activeAiSummary}
-                mentions={roomMentions}
-                isPinned={isAiSummaryPinned}
-                isHost={view.isHost}
-                aiConfigured={view.aiConfigured}
-                aiCallsUsed={view.aiCallsUsed ?? 0}
-                aiCallsLimit={view.aiCallsLimit ?? null}
-                loading={aiLoading}
-                error={aiError?.[isZh ? 1 : 0] ?? null}
-                onRun={handleRunAi}
-                onPinCurrent={
-                  view.isHost
-                    ? (summary) => handleHostPatch({ pinnedAiSummary: summary })
-                    : undefined
-                }
-                onUnpin={() => { void handleHostPatch({ pinnedAiSummary: null }); }}
-                onUpgrade={() => auth.openUpgradeModal("ai")}
-                onClose={() => setShowAiPanel(false)}
-              />
-            </div>
           )}
 
           {/* Active Author Filter Banner */}
@@ -3763,8 +3948,22 @@ function CacheRoomContent({ slug }: { slug: string }) {
               </div>
             </div>
 
+            {/* Always-visible QR Code Card */}
+            <SidebarQrCard
+              slug={view.slug}
+              hasPin={view.hasPin}
+              portalOriginRef={qrPortalOriginRef}
+              portalActive={portalFlights.length > 0 || Boolean(latestPortalJoiner)}
+              portalPulseKey={portalPulseKey}
+              recentJoinerName={latestPortalJoiner?.displayName ?? null}
+              onOpenBigScreen={() => openOverlay("share-qr")}
+            />
+
             {/* Members Card */}
-            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]/95 p-4">
+            <div
+              ref={membersCardRef}
+              className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]/95 p-4"
+            >
               <div className="mb-3 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <h2 className="text-sm font-bold tracking-tight text-[var(--ink-primary)]">
@@ -3793,6 +3992,8 @@ function CacheRoomContent({ slug }: { slug: string }) {
                   const color = getAuthorColor(participant.colorId);
                   const isSelected = activeAuthorFilter === participant.authorId;
                   const isRecentlyActive = isParticipantActive(participant);
+                  const isPortalInFlight = inFlightMemberIds.has(participant.authorId);
+                  const isPortalLanded = landedMemberIds.has(participant.authorId);
                   const delayMs = (idx * 340) % 2400;
                   return (
                     <button
@@ -3813,10 +4014,15 @@ function CacheRoomContent({ slug }: { slug: string }) {
                         isSelected
                           ? "bg-[var(--bg-subtle)] ring-1 ring-[var(--border-strong)]"
                           : "hover:bg-[var(--bg-subtle)]/60"
+                      } ${isPortalInFlight ? "scale-[0.97] opacity-35" : ""} ${
+                        isPortalLanded ? "animate-member-land" : ""
                       }`}
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
-                        <span className="relative shrink-0">
+                        <span
+                          data-member-avatar={participant.authorId}
+                          className="relative shrink-0"
+                        >
                           <AvatarBadge
                             seed={participant.authorId}
                             avatarId={participant.avatarId ?? undefined}
@@ -3893,19 +4099,19 @@ function CacheRoomContent({ slug }: { slug: string }) {
         aria-label={isZh ? "移动端导航" : "Mobile navigation"}
         className="safe-pb fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/95 backdrop-blur-md lg:hidden"
       >
-        <div className="mx-auto grid h-13 max-w-[600px] grid-cols-4">
+        <div className={`mx-auto grid h-13 max-w-[600px] ${canShowAiNav ? "grid-cols-4" : "grid-cols-3"}`}>
           <button
             type="button"
             onClick={() => {
               handleSortChange("recent");
               setSelectedAuthorId(null);
               setMobileSearchOpen(false);
-              setShowAiPanel(false);
+              setShowAiGenerator(false);
               scrollToTopSmooth();
             }}
             aria-label={isZh ? "动态" : "Feed"}
             className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition active:scale-95 ${
-              !mobileSearchOpen && !showAiPanel
+              !mobileSearchOpen && !showAiGenerator
                 ? "text-[var(--ink-primary)]"
                 : "text-[var(--ink-muted)]"
             }`}
@@ -3932,20 +4138,30 @@ function CacheRoomContent({ slug }: { slug: string }) {
             <span>{isZh ? "搜索" : "Search"}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleToggleAiPanel}
-            aria-expanded={showAiPanel}
-            aria-label={isZh ? "AI 摘要" : "AI Recap"}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition active:scale-95 ${
-              showAiPanel || view.pinnedAiSummary
-                ? "text-[var(--ink-primary)]"
-                : "text-[var(--ink-muted)]"
-            }`}
-          >
-            <Sparkles className="h-5 w-5" />
-            <span>{isZh ? "AI 摘要" : "Recap"}</span>
-          </button>
+          {canShowAiNav && (
+            <button
+              type="button"
+              onClick={handleToggleAiPanel}
+              aria-expanded={showTopAiShelf}
+              aria-label={isZh ? "AI 摘要" : "AI Recaps"}
+              className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition active:scale-95 ${
+                showAiGenerator || publicAiRecaps.length > 0
+                  ? "text-[var(--ink-primary)]"
+                  : "text-[var(--ink-muted)]"
+              }`}
+            >
+              <Sparkles className="h-5 w-5" />
+              <span>
+                {publicAiRecaps.length > 0
+                  ? isZh
+                    ? `摘要 (${publicAiRecaps.length})`
+                    : `Recaps (${publicAiRecaps.length})`
+                  : isZh
+                    ? "AI 摘要"
+                    : "Recap"}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -4037,10 +4253,12 @@ function CacheRoomContent({ slug }: { slug: string }) {
           onClose={() => setAvatarPickerOpen(false)}
         />
       )}
-      {overlay === "share" && (
+      {(overlay === "share" || overlay === "share-qr") && (
         <ShareModal
           open
+          initialBigScreen={overlay === "share-qr"}
           view={view}
+          latestPortalJoiner={latestPortalJoiner}
           onClose={closeOverlay}
         />
       )}
@@ -4057,6 +4275,38 @@ function CacheRoomContent({ slug }: { slug: string }) {
           onDelete={handleDeleteFlock}
           onClose={closeOverlay}
         />
+      )}
+
+      {portalFlights.length > 0 && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-40 overflow-hidden"
+        >
+          {portalFlights.map((flight) => (
+            <div
+              key={flight.eventId}
+              className="qr-portal-drop-flight fixed"
+              style={
+                {
+                  left: `${flight.startX}px`,
+                  top: `${flight.startY}px`,
+                  "--drop-dx": `${flight.dx}px`,
+                  "--drop-dy": `${flight.dy}px`,
+                } as React.CSSProperties
+              }
+            >
+              <AvatarBadge
+                seed={flight.authorId}
+                avatarId={flight.avatarId ?? undefined}
+                isAgent={flight.isAgent}
+                colorHex={flight.colorHex}
+                size="md"
+                eager
+                className="rounded-full shadow-[0_10px_24px_rgba(0,0,0,0.28)] ring-2 ring-white"
+              />
+            </div>
+          ))}
+        </div>
       )}
 
       {floatingToast}

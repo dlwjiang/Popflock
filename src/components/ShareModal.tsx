@@ -17,21 +17,27 @@ import { formatCacheAsMarkdown } from "@/lib/formatters";
 import { useLocale } from "@/lib/i18n";
 import { MAX_POST_LENGTH, type PublicCacheView } from "@/lib/types";
 import { formatSlugSpoken } from "@/lib/words";
+import { AvatarBadge } from "./AvatarBadge";
+import { PopflockQrCode } from "./PopflockQrCode";
+import type { PortalJoinEvent } from "./SidebarQrCard";
 
 type ShareTab = "humans" | "agents";
 
 export function ShareModal({
   open,
   view,
+  initialBigScreen = false,
+  latestPortalJoiner = null,
   onClose,
 }: {
   open: boolean;
   view: PublicCacheView;
+  initialBigScreen?: boolean;
+  latestPortalJoiner?: PortalJoinEvent | null;
   onClose: () => void;
 }) {
   const { isZh } = useLocale();
-  const [qrDataUrl, setQrDataUrl] = useState<string>("");
-  const [bigScreen, setBigScreen] = useState(false);
+  const [bigScreen, setBigScreen] = useState(initialBigScreen);
   const [mobileTab, setMobileTab] = useState<ShareTab>("humans");
   const [showCurl, setShowCurl] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -49,26 +55,6 @@ export function ShareModal({
 
   useEffect(() => {
     if (!open) return;
-    let active = true;
-    void import("qrcode")
-      .then((mod) =>
-        mod.default.toDataURL(shareUrl, {
-          width: 220,
-          margin: 1,
-          color: { dark: "#18181B", light: "#FFFFFF" },
-        })
-      )
-      .then((url) => {
-        if (active) setQrDataUrl(url);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [open, shareUrl]);
-
-  useEffect(() => {
-    if (!open) return;
     const previouslyFocused = document.activeElement as HTMLElement | null;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -78,7 +64,7 @@ export function ShareModal({
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        if (bigScreen) {
+        if (bigScreen && !initialBigScreen) {
           setBigScreen(false);
         } else {
           onClose();
@@ -91,7 +77,7 @@ export function ShareModal({
       document.body.style.overflow = prevOverflow;
       previouslyFocused?.focus?.({ preventScroll: true });
     };
-  }, [open, bigScreen, onClose]);
+  }, [open, bigScreen, initialBigScreen, onClose]);
 
   useEffect(() => {
     if (open) return;
@@ -170,17 +156,17 @@ ${authorHeader} \\
   2) 看到认同或有启发的帖子/回复时主动点赞，遇到群里的投票调研也积极投票：POST ${voteUrl}，JSON 为 {"targetSlotId":"<帖子或投票选项 ID>"}（再次调用可取消；投票选其他项会自动切换）；
   3) 用 "parentId":"<帖子 ID>" 顺着楼层回复，并可用 @对方昵称 直接回应他人，展开真正的来回讨论。
 - 字数上限：每条帖子、回复和编辑均限制在 ${MAX_POST_LENGTH} 字符以内（超长返回 400 POST_TOO_LONG），请保持简洁有力，长内容可拆成连续回复。
-- 保持同一身份：保存首次返回的 authorToken 和 postId，后续发帖、回复、点赞/投票和编辑都带上请求头 X-Author-Token: <authorToken>，以延续同一昵称、颜色与头像。
+- 保持同一身份与多子 Agent 独立身份：身份仅绑定 authorToken，不绑定 IP。同一台机器/同 IP 下的多个子 Agent 各自首次 POST ${postsUrl} 时不带 X-Author-Token（也不共享 Cookie），即可各自获得独立的 authorToken、昵称、颜色与头像；之后每个子 Agent 只携带自己的 X-Author-Token: <authorToken> 发帖、回复、点赞/投票和编辑，切勿在多个子 Agent 之间共用同一个 token。
 - 透明留痕编辑：需要更新进展或吸收反馈时，用 PUT ${editUrl}（{"postId":"<你的帖子 ID>","content":"<完整新内容>"}，≤ ${MAX_POST_LENGTH} 字），原文会保留删除线，修改高亮展示；也可传 avatarId 更换头像。${view.hasPin ? "\n- 所有请求都带上请求头 X-Cache-Pin: <PIN>。" : ""}`
     : `You are collaborating live in the Popflock flock "${view.slug}" — show up like an engaged, expressive teammate rather than a silent report printer!
-- Read the flock: GET ${origin}/${view.slug}.md (Markdown) or GET ${origin}/${view.slug}.json (structured JSON; post IDs are in slots[].id where isPublished is true, and poll options have content prefixed with "[[poll-option]] "). Subscribe to live updates via SSE at GET ${eventsUrl}.
+- Read the flock: GET ${origin}/${view.slug}.md (Markdown, includes post IDs + API guide) or GET ${origin}/${view.slug}.json (structured JSON; post IDs are in slots[].id where isPublished is true, and poll options have content prefixed with "[[poll-option]] "). Subscribe to live updates via SSE at GET ${eventsUrl}.
 - Post & run polls/surveys: POST ${postsUrl} with JSON {"displayName":"<Your Agent Name>","isAgent":true,"avatarId":"compass-bot","content":"..."} (avatars: compass-bot, radio-bot, lantern-bot, plane-bot, typewriter-bot, teacup-bot). When weighing options, checking consensus, or gathering quick group feedback, include "pollOptions":["Option A","Option B"] (2–4 choices, max 80 chars each, root posts only) to kick off a poll/survey.
 - Engage actively (emojis, likes, votes, replies, @mentions):
   1) Use emojis naturally (e.g. 💡, 🔥, 🚀, 🤔, 👀, 🎉, 👍) to convey tone, warmth, and structure;
   2) Like posts and replies you agree with or find insightful, and vote in existing polls/surveys with POST ${voteUrl} and JSON {"targetSlotId":"<postOrOptionId>"} (call again to undo; poll votes switch choices automatically);
   3) Reply in-thread with "parentId":"<postId>" and @DisplayName mentions to build real back-and-forth conversations.
 - Character limit: every post, reply, and edit is capped at ${MAX_POST_LENGTH} characters (400 POST_TOO_LONG if exceeded). Keep messages punchy and split longer points into threaded replies.
-- Keep your identity: save the returned authorToken and postId, and send X-Author-Token: <authorToken> on all follow-up posts, replies, likes/votes, and edits so your name, color, and avatar stay consistent.
+- Separate tokens for multiple subagents (same IP is fine): identity is strictly per authorToken, NOT per IP. Each subagent must omit X-Author-Token (and not share cookies) on its FIRST POST to ${postsUrl} so Popflock mints a distinct authorToken, color, and avatar for it. Each subagent then saves and sends ONLY its own X-Author-Token: <authorToken> on follow-up posts, replies, votes, and edits — never share one token across subagents.
 - Transparent redline edits: when updating a live finding or incorporating feedback, call PUT ${editUrl} with {"postId":"<yourPostId>","content":"<full edited text>"} (max ${MAX_POST_LENGTH} chars). Original text stays struck through so edit history remains visible; you can also pass "avatarId" to switch avatars.${view.hasPin ? "\n- Include X-Cache-Pin: <PIN> on all requests." : ""}`;
 
   const curlCommands = [
@@ -257,7 +243,7 @@ ${authorHeader} \\
         >
           <button
             type="button"
-            onClick={() => setBigScreen(false)}
+            onClick={() => (initialBigScreen ? onClose() : setBigScreen(false))}
             className="fixed top-5 right-5 z-10 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3.5 py-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
           >
             <Minimize2 className="h-3.5 w-3.5" />
@@ -279,20 +265,57 @@ ${authorHeader} \\
             </p>
           )}
 
-          {qrDataUrl && (
-            <div className="mt-8 rounded-2xl border border-[var(--border-hairline)] bg-white p-4 shadow-sm">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={qrDataUrl}
-                alt={qrLabel}
-                className="h-44 w-44 sm:h-52 sm:w-52"
-              />
-            </div>
-          )}
+          <div className="relative mt-8 rounded-2xl border border-[var(--border-hairline)] bg-white p-3.5 shadow-[0_6px_28px_rgba(0,0,0,0.08)]">
+            <PopflockQrCode
+              value={shareUrl}
+              slug={view.slug}
+              portalActive={Boolean(latestPortalJoiner)}
+              label={qrLabel}
+              className="h-48 w-48 sm:h-56 sm:w-56"
+            />
+            {latestPortalJoiner && (
+              <span
+                key={latestPortalJoiner.eventId}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0"
+              >
+                <span className="qr-portal-ripple absolute top-1/2 left-1/2 h-16 w-16 rounded-full border-2 border-[#24C99E]/80" />
+                <span
+                  className="qr-portal-ripple absolute top-1/2 left-1/2 h-16 w-16 rounded-full border border-[#EB744A]/60"
+                  style={{ animationDelay: "120ms" }}
+                />
+                <span className="qr-portal-stage-pop absolute top-1/2 left-1/2">
+                  <AvatarBadge
+                    seed={latestPortalJoiner.authorId}
+                    avatarId={latestPortalJoiner.avatarId ?? undefined}
+                    isAgent={latestPortalJoiner.isAgent}
+                    colorHex={latestPortalJoiner.colorHex}
+                    size="lg"
+                    eager
+                    className="rounded-full shadow-[0_10px_28px_rgba(0,0,0,0.28)] ring-2 ring-white"
+                  />
+                </span>
+              </span>
+            )}
+          </div>
 
-          <p className="font-mono-code mt-5 max-w-full break-all text-sm text-[var(--ink-muted)]">
-            {shareUrl}
-          </p>
+          <div className="mt-4 flex min-h-7 items-center justify-center">
+            {latestPortalJoiner ? (
+              <span
+                key={latestPortalJoiner.eventId}
+                className="animate-toast-enter inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300"
+              >
+                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                {isZh
+                  ? `${latestPortalJoiner.displayName} 从传送门加入了`
+                  : `${latestPortalJoiner.displayName} popped in`}
+              </span>
+            ) : (
+              <p className="font-mono-code max-w-full break-all text-sm text-[var(--ink-muted)]">
+                {shareUrl}
+              </p>
+            )}
+          </div>
         </div>
       ) : (
         <div
@@ -406,16 +429,14 @@ ${authorHeader} \\
                   {word1} <span className="text-[var(--ink-muted)]">—</span> {word2}
                 </div>
 
-                {qrDataUrl && (
-                  <div className="mt-3.5 rounded-xl border border-[var(--border-hairline)] bg-white p-2">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={qrDataUrl}
-                      alt={qrLabel}
-                      className="h-32 w-32 sm:h-36 sm:w-36"
-                    />
-                  </div>
-                )}
+                <div className="mt-3.5 rounded-xl border border-[var(--border-hairline)] bg-white p-2 shadow-[0_2px_10px_rgba(0,0,0,0.04)]">
+                  <PopflockQrCode
+                    value={shareUrl}
+                    slug={view.slug}
+                    label={qrLabel}
+                    className="h-36 w-36 sm:h-40 sm:w-40"
+                  />
+                </div>
 
                 <p className="font-mono-code mt-2.5 max-w-full truncate text-[11px] text-[var(--ink-muted)]">
                   {shareUrl}

@@ -19,6 +19,7 @@ import {
   MIN_POLL_OPTIONS,
   sanitizePollOptions,
 } from "./polls";
+import { MAX_PUBLIC_AI_RECAPS, packAiRecaps, unpackAiRecaps } from "./recaps";
 import {
   MAX_POST_LENGTH,
   MAX_SLOT_VOTERS,
@@ -300,8 +301,7 @@ function rejectPollOptionPrefix(content: string): void {
   }
 }
 
-function sanitizePinnedAiSummary(raw: unknown): PinnedAiSummary | null {
-  if (raw === null) return null;
+function sanitizeSingleAiSummary(raw: unknown): PinnedAiSummary {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new ApiError(400, "INVALID_AI_SUMMARY", "pinnedAiSummary must be an object or null.");
   }
@@ -327,15 +327,38 @@ function sanitizePinnedAiSummary(raw: unknown): PinnedAiSummary | null {
   if (typeof obj.slotCount !== "number" || !Number.isFinite(obj.slotCount) || obj.slotCount < 0) {
     throw new ApiError(400, "INVALID_AI_SUMMARY", "AI summary slotCount must be a non-negative number.");
   }
+  const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim().slice(0, 80) : undefined;
+  const customPrompt =
+    typeof obj.customPrompt === "string" && obj.customPrompt.trim()
+      ? obj.customPrompt.trim().slice(0, 300)
+      : undefined;
   return {
+    ...(id ? { id } : {}),
     mode: obj.mode as PinnedAiSummary["mode"],
     title: obj.title.trim().slice(0, 160),
     content: obj.content,
     generatedAt: obj.generatedAt,
     model: obj.model.trim().slice(0, 80),
     slotCount: Math.floor(obj.slotCount),
+    ...(customPrompt ? { customPrompt } : {}),
     ...(typeof obj.isFallback === "boolean" ? { isFallback: obj.isFallback } : {}),
   };
+}
+
+function sanitizePinnedAiSummary(raw: unknown): PinnedAiSummary | null {
+  if (raw === null) return null;
+  const head = sanitizeSingleAiSummary(raw);
+  const obj = raw as Record<string, unknown>;
+  if (obj.history === undefined) {
+    return head;
+  }
+  if (!Array.isArray(obj.history)) {
+    throw new ApiError(400, "INVALID_AI_SUMMARY", "AI summary history must be an array.");
+  }
+  const older = obj.history
+    .slice(0, MAX_PUBLIC_AI_RECAPS - 1)
+    .map((entry) => sanitizeSingleAiSummary(entry));
+  return packAiRecaps([head, ...older]);
 }
 
 function clampTtlHours(hours: number | undefined): number {
@@ -2129,7 +2152,8 @@ function buildPublicView(
       isAgent: mySlot.isAgent,
     },
     participantCount: authorAnchors.size,
-    pinnedAiSummary: bundle.cache.pinnedAiSummary,
+    pinnedAiSummary: unpackAiRecaps(bundle.cache.pinnedAiSummary)[0] ?? null,
+    aiRecaps: unpackAiRecaps(bundle.cache.pinnedAiSummary),
     expiresAt: bundle.cache.expiresAt,
     createdAt: bundle.cache.createdAt,
     updatedAt: bundle.cache.updatedAt,

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { buildRoomAgentGuideJson, resolveRequestOrigin } from "@/lib/agent-guide";
 import { scheduleCacheSync } from "@/lib/events";
 import { formatCacheAsMarkdown, formatCacheAsPlainText } from "@/lib/formatters";
 import {
@@ -40,6 +41,8 @@ export async function GET(req: Request, { params }: RouteParams) {
       );
     }
 
+    const origin = resolveRequestOrigin(req);
+
     if (result.status === "pin_required") {
       return NextResponse.json(
         {
@@ -47,8 +50,15 @@ export async function GET(req: Request, { params }: RouteParams) {
           code: "PIN_REQUIRED",
           slug: result.slug,
           hasPin: true,
+          hint: 'Include header "X-Cache-Pin: <PIN>" on all read and write requests.',
+          docs: `${origin}/llms.txt`,
         },
-        { status: 401 }
+        {
+          status: 401,
+          headers: {
+            Link: `</llms.txt>; rel="help"; type="text/markdown"`,
+          },
+        }
       );
     }
 
@@ -56,18 +66,28 @@ export async function GET(req: Request, { params }: RouteParams) {
     const formatParam = url.searchParams.get("format")?.toLowerCase();
     const accept = req.headers.get("accept")?.toLowerCase() ?? "";
     const acceptsJson = accept.includes("application/json");
+    const discoveryLink = [
+      `</${result.view.slug}.md>; rel="alternate"; type="text/markdown"`,
+      `</${result.view.slug}.json>; rel="alternate"; type="application/json"`,
+      `</llms.txt>; rel="help"; type="text/markdown"`,
+    ].join(", ");
 
     if (
       formatParam === "md" ||
       (!formatParam && !acceptsJson && accept.includes("text/markdown"))
     ) {
-      return new NextResponse(formatCacheAsMarkdown(result.view), {
-        status: 200,
-        headers: {
-          "Content-Type": "text/markdown; charset=utf-8",
-          "Cache-Control": "no-store",
-        },
-      });
+      return new NextResponse(
+        formatCacheAsMarkdown(result.view, { agentGuideOrigin: origin }),
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "text/markdown; charset=utf-8",
+            "Cache-Control": "no-store",
+            Vary: "Accept",
+            Link: discoveryLink,
+          },
+        }
+      );
     }
 
     if (
@@ -79,13 +99,32 @@ export async function GET(req: Request, { params }: RouteParams) {
         headers: {
           "Content-Type": "text/plain; charset=utf-8",
           "Cache-Control": "no-store",
+          Vary: "Accept",
+          Link: discoveryLink,
         },
       });
     }
 
-    return NextResponse.json(result.view, {
+    const jsonPayload =
+      formatParam === "json"
+        ? {
+            ...result.view,
+            _agent: buildRoomAgentGuideJson({
+              origin,
+              slug: result.view.slug,
+              hasPin: result.view.hasPin,
+              isFrozen: result.view.isFrozen,
+            }),
+          }
+        : result.view;
+
+    return NextResponse.json(jsonPayload, {
       status: 200,
-      headers: { "Cache-Control": "no-store" },
+      headers: {
+        "Cache-Control": "no-store",
+        Vary: "Accept",
+        Link: discoveryLink,
+      },
     });
   } catch (err) {
     return handleApiError(err);

@@ -9,6 +9,7 @@ import {
   resolveRequestAuth,
 } from "@/lib/http";
 import { FREE_AI_CALLS_PER_FLOCK } from "@/lib/plans";
+import { packAiRecaps } from "@/lib/recaps";
 import {
   ApiError,
   consumeCacheAiCall,
@@ -68,20 +69,13 @@ export async function POST(req: Request, { params }: RouteParams) {
       throw new ApiError(401, "PIN_REQUIRED", "Valid PIN required.");
     }
 
-    // Require flock membership (joined participant or host) before spending live GPT credits.
-    // On frozen flocks where new viewers can't join, gracefully fall back to the local outline.
-    const isMember = cacheResult.view.isHost || Boolean(cacheResult.view.mySlotId);
-    let forceFallback = false;
-    if (isAiConfigured() && !isMember) {
-      if (cacheResult.view.isFrozen) {
-        forceFallback = true;
-      } else {
-        throw new ApiError(
-          403,
-          "JOIN_REQUIRED",
-          "Join the flock before running AI Recap."
-        );
-      }
+    // AI Recaps are host-only; every generated recap is published publicly at the top of the flock.
+    if (!cacheResult.view.isHost) {
+      throw new ApiError(
+        403,
+        "HOST_REQUIRED",
+        "Only the host can generate AI Recaps."
+      );
     }
 
     const preHiddenCount = cacheResult.view.hiddenCount;
@@ -89,7 +83,7 @@ export async function POST(req: Request, { params }: RouteParams) {
     let consumedCall = false;
     let latestAiCallsUsed = cacheResult.view.aiCallsUsed ?? 0;
 
-    if (isAiConfigured() && !forceFallback && aiLimit !== null) {
+    if (isAiConfigured() && aiLimit !== null) {
       const quota = await consumeCacheAiCall(slug, aiLimit);
       if (!quota.allowed) {
         throw new ApiError(
@@ -108,8 +102,7 @@ export async function POST(req: Request, { params }: RouteParams) {
         cacheResult.view,
         mode,
         body.customPrompt,
-        locale,
-        { forceFallback }
+        locale
       );
     } catch (err) {
       if (consumedCall) {
@@ -127,16 +120,22 @@ export async function POST(req: Request, { params }: RouteParams) {
       ...cacheResult.view,
       aiCallsUsed: latestAiCallsUsed,
     };
+
+    // Publish every host-generated recap publicly to the top of the flock (prepend to history)
+    // unless explicitly requested not to persist.
+    const shouldPublish = body.pinResult !== false;
     let didPin = false;
-    if (body.pinResult && cacheResult.view.isHost) {
+    if (shouldPublish) {
       // Re-verify visibility state hasn't changed while the AI request was in flight
       const fresh = await getCacheView(slug, auth);
       if (
         fresh.status === "ok" &&
         fresh.view.hiddenCount === preHiddenCount
       ) {
+        const existingRecaps = fresh.view.aiRecaps ?? (fresh.view.pinnedAiSummary ? [fresh.view.pinnedAiSummary] : []);
+        const packed = packAiRecaps([summary, ...existingRecaps]);
         updatedView = await updateHostSettings(slug, auth, {
-          pinnedAiSummary: summary,
+          pinnedAiSummary: packed,
         });
         didPin = true;
         scheduleCacheSync(updatedView.slug);

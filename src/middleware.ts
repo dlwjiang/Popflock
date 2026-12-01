@@ -1,7 +1,40 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
+const SLUG_PATH_RE = /^\/([a-z]{2,20}-[a-z]{2,20})$/i;
+const CLI_UA_RE = /\b(curl|wget|httpie)\//i;
+
+function resolveDirectAgentFormat(request: NextRequest): "md" | "json" | "txt" | null {
+  if (request.method !== "GET" && request.method !== "HEAD") return null;
+  const accept = (request.headers.get("accept") ?? "").toLowerCase();
+  const wantsHtml = accept.includes("text/html") || accept.includes("application/xhtml+xml");
+  if (wantsHtml) return null;
+
+  if (accept.includes("text/markdown")) return "md";
+  if (accept.includes("application/json")) return "json";
+  if (accept.includes("text/plain")) return "txt";
+
+  const ua = request.headers.get("user-agent") ?? "";
+  if (CLI_UA_RE.test(ua)) return "md";
+
+  return null;
+}
+
 export async function middleware(request: NextRequest) {
+  // Content negotiation for AI agents & CLI tools hitting /<slug> directly:
+  // Browsers always include text/html in Accept and receive the full React UI.
+  const slugMatch = SLUG_PATH_RE.exec(request.nextUrl.pathname);
+  if (slugMatch) {
+    const format = resolveDirectAgentFormat(request);
+    if (format) {
+      const slug = slugMatch[1].toLowerCase();
+      const targetUrl = request.nextUrl.clone();
+      targetUrl.pathname = `/api/caches/${slug}`;
+      targetUrl.searchParams.set("format", format);
+      return NextResponse.rewrite(targetUrl);
+    }
+  }
+
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
 
@@ -42,7 +75,7 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    // Skip API routes (which perform their own single auth check) and static assets.
-    "/((?!api/|_next/static|_next/image|_vercel|favicon\\.ico|icon\\.svg|manifest\\.json|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff2?)$).*)",
+    // Skip API routes (which perform their own single auth check), llms.txt, and static assets.
+    "/((?!api/|llms\\.txt|_next/static|_next/image|_vercel|favicon\\.ico|icon\\.svg|manifest\\.json|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff2?)$).*)",
   ],
 };

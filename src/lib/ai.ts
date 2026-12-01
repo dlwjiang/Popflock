@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { formatPostText, isVisibleExportSlot, orderPostsByThread } from "./formatters";
 import { ApiError } from "./store";
 import type { AiOrganizeMode, PinnedAiSummary, PublicCacheView } from "./types";
@@ -78,7 +79,8 @@ function getAiPosts(view: PublicCacheView) {
 function buildFallbackOutline(
   visible: ReturnType<typeof getAiPosts>,
   mode: AiOrganizeMode,
-  locale: "en" | "zh" = "en"
+  locale: "en" | "zh" = "en",
+  customPrompt?: string
 ): PinnedAiSummary {
   const isZh = locale === "zh";
   const posts = visible.map((entry) => ({ ...entry, text: formatPostText(entry.slot) }));
@@ -121,13 +123,16 @@ function buildFallbackOutline(
     })
   );
 
+  const trimmedPrompt = customPrompt?.trim().slice(0, 300);
   return {
+    id: randomUUID(),
     mode,
     title: isZh ? MODE_CONFIG[mode].titleZh : MODE_CONFIG[mode].title,
     content: lines.join("\n"),
     generatedAt: new Date().toISOString(),
     model: "local-outline",
     slotCount: visible.length,
+    ...(trimmedPrompt ? { customPrompt: trimmedPrompt } : {}),
     isFallback: true,
   };
 }
@@ -151,7 +156,7 @@ export async function runAiOrganize(
 
   const apiKey = process.env.OPENAI_API_KEY?.trim();
   if (!apiKey || options?.forceFallback) {
-    return buildFallbackOutline(visible, mode, locale);
+    return buildFallbackOutline(visible, mode, locale, customPrompt);
   }
 
   // Per-flock cooldown to protect GPT credits from accidental rapid double-runs
@@ -316,13 +321,16 @@ export async function runAiOrganize(
 
   recordRoomAiCall(view.slug, Date.now());
 
+  const trimmedPrompt = customPrompt?.trim().slice(0, 300);
   return {
+    id: randomUUID(),
     mode,
     title: locale === "zh" ? modeSpec.titleZh : modeSpec.title,
     content,
     generatedAt: new Date().toISOString(),
     model: data.model || model,
     slotCount,
+    ...(trimmedPrompt ? { customPrompt: trimmedPrompt } : {}),
     isFallback: false,
   };
 }

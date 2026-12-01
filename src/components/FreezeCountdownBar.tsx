@@ -250,13 +250,6 @@ export function FreezeCountdownBar({
       ? "urgent"
       : "default";
 
-  const dayUnitClass =
-    flipTone === "critical"
-      ? "text-rose-700/80 dark:text-rose-300/80"
-      : flipTone === "urgent"
-        ? "text-amber-800/80 dark:text-amber-300/80"
-        : "text-[var(--ink-muted)]";
-
   const fuseColor = countdown.isCritical
     ? "#E11D48"
     : countdown.isUrgent
@@ -331,13 +324,17 @@ export function FreezeCountdownBar({
           >
             <span className="sr-only">{countdown.formatted}</span>
             {countdown.days > 0 && (
-              <span className="mr-1 inline-flex items-baseline gap-0.5">
-                <FlipUnitGroup value={countdown.days} unitKey="day" minDigits={1} tone={flipTone} />
-                <span
-                  aria-hidden="true"
-                  className={`text-[10px] font-semibold leading-none ${dayUnitClass}`}
-                >
-                  {isZh ? "天" : "d"}
+              <span
+                aria-hidden="true"
+                className="flip-clock-day font-mono-code mr-1.5"
+              >
+                <span className="inline-flex items-baseline gap-[1.5px] leading-none">
+                  <span className="text-[12.5px] font-bold tracking-[-0.02em] sm:text-[13.5px]">
+                    {countdown.days}
+                  </span>
+                  <span className="text-[10px] font-semibold opacity-85 sm:text-[10.5px]">
+                    {isZh ? "天" : "d"}
+                  </span>
                 </span>
               </span>
             )}

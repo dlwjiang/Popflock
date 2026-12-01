@@ -29,13 +29,17 @@ export interface AuthorColor {
 export type AiOrganizeMode = "organize" | "summary" | "actions" | "handoff";
 
 export interface PinnedAiSummary {
+  id?: string;
   mode: AiOrganizeMode;
   title: string;
   content: string;
   generatedAt: string;
   model: string;
   slotCount: number;
+  customPrompt?: string;
   isFallback?: boolean;
+  /** Older host-published recaps stored in the same JSONB column (zero DB migration). */
+  history?: PinnedAiSummary[];
 }
 
 export type OAuthProviderId = "google" | "github";
@@ -175,6 +179,8 @@ export interface PublicCacheView {
   me: PublicAuthorIdentity | null;
   participantCount: number;
   pinnedAiSummary: PinnedAiSummary | null;
+  /** All host-published AI recaps (newest first), publicly browsable at the top of the flock. */
+  aiRecaps?: PinnedAiSummary[];
   aiCallsUsed?: number;
   aiCallsLimit?: number | null;
   expiresAt: string;

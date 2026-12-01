@@ -173,7 +173,8 @@ describe("post and reply routes", () => {
   });
 
   it("groups replies with their thread and preserves deletions in exports and AI Organize", async () => {
-    await createRoom({ displayName: "Unpublished host" });
+    const { cache } = await createRoom({ displayName: "Unpublished host" });
+    const { hostToken } = cache;
     const root: CreatePostResult = await (await publish({ content: "Root post", displayName: "Maya" })).json();
     await publish({ content: "Other thread", displayName: "Robin" });
     const child: CreatePostResult = await (await publish({
@@ -200,7 +201,12 @@ describe("post and reply routes", () => {
     expect(plain).toContain("    Sam:\n    Nested reply");
     expect(plain).not.toContain("Unpublished host");
 
-    const ai = await postAi(jsonRequest(`${location}/ai`, "POST", { mode: "summary" }), context);
+    const ai = await postAi(
+      jsonRequest(`${location}/ai`, "POST", { mode: "summary" }, {
+        "X-Host-Token": hostToken,
+      }),
+      context
+    );
     expect(ai.status).toBe(200);
     expect(await ai.json()).toMatchObject({
       summary: {
@@ -222,7 +228,7 @@ describe("post and reply routes", () => {
     vi.stubGlobal("fetch", fetchAi);
     try {
       const configured = await postAi(jsonRequest(`${location}/ai`, "POST", { mode: "summary" }, {
-        "X-Author-Token": root.authorToken,
+        "X-Host-Token": hostToken,
       }), context);
       expect(configured.status).toBe(200);
       expect(await configured.json()).toMatchObject({ summary: { slotCount: 4 } });
@@ -539,33 +545,82 @@ describe("host controls and AI Organize", () => {
     expect(await blockedWrite.json()).toMatchObject({ code: "CACHE_FROZEN" });
   });
 
-  it("generates the local AI outline and lets a host pin it", async () => {
+  it("makes AI recaps host-only, auto-publishes multiple browsable recaps publicly, and clears them on hide", async () => {
     const { cache } = await createRoom();
     const written = await writeNote("Survey the north ridge");
     expect(written.status).toBe(201);
     const agent: UpdateSlotResult = await written.json();
 
-    const response = await postAi(jsonRequest(`${location}/ai`, "POST", {
-      mode: "handoff", pinResult: true,
-    }, { "X-Host-Token": cache.hostToken }), context);
-    expect(response.status).toBe(200);
-    const result: { summary: PinnedAiSummary; pinned: boolean } = await response.json();
-    expect(result.pinned).toBe(true);
-    expect(result.summary).toMatchObject({
-      mode: "handoff", model: "local-outline", isFallback: true, slotCount: 1,
+    // Non-host joined participant is blocked from generating AI recaps
+    const nonHostDenied = await postAi(
+      jsonRequest(`${location}/ai`, "POST", { mode: "organize" }, { "X-Author-Token": agent.authorToken }),
+      context
+    );
+    expect(nonHostDenied.status).toBe(403);
+    expect(await nonHostDenied.json()).toMatchObject({ code: "HOST_REQUIRED" });
+
+    // Host generates first recap (auto-published without needing pinResult)
+    const firstRes = await postAi(
+      jsonRequest(`${location}/ai`, "POST", { mode: "handoff" }, { "X-Host-Token": cache.hostToken }),
+      context
+    );
+    expect(firstRes.status).toBe(200);
+    const first: { summary: PinnedAiSummary; pinned: boolean } = await firstRes.json();
+    expect(first.pinned).toBe(true);
+    expect(first.summary).toMatchObject({
+      mode: "handoff",
+      model: "local-outline",
+      isFallback: true,
+      slotCount: 1,
     });
-    expect(result.summary.content).toContain("Trail agent");
-    expect(result.summary.content).toContain("Survey the north ridge");
+    expect(first.summary.content).toContain("Trail agent");
+    expect(first.summary.content).toContain("Survey the north ridge");
 
-    const read = await getCache(new Request(location), context);
-    expect(await read.json()).toMatchObject({ pinnedAiSummary: result.summary });
+    // Host generates a second recap with a custom focus prompt; both are publicly browsable newest-first
+    const secondRes = await postAi(
+      jsonRequest(
+        `${location}/ai`,
+        "POST",
+        { mode: "actions", customPrompt: "Prioritize safety gear" },
+        { "X-Host-Token": cache.hostToken }
+      ),
+      context
+    );
+    expect(secondRes.status).toBe(200);
+    const second: { summary: PinnedAiSummary; pinned: boolean } = await secondRes.json();
+    expect(second.pinned).toBe(true);
+    expect(second.summary.customPrompt).toBe("Prioritize safety gear");
 
-    // Hiding a post clears any stale pinned AI summary
-    await patchHost(jsonRequest(`${location}/host`, "PATCH", {
-      hideSlotId: agent.slotId,
-    }, { "X-Host-Token": cache.hostToken }), context);
-    const hiddenRead = await getCache(new Request(location), context);
-    expect((await hiddenRead.json()).pinnedAiSummary).toBeNull();
+    const publicRead = await getCache(new Request(location), context);
+    const publicView = await publicRead.json();
+    expect(publicView.pinnedAiSummary).toMatchObject(second.summary);
+    expect(publicView.aiRecaps).toHaveLength(2);
+    expect(publicView.aiRecaps[0]).toMatchObject({ mode: "actions", customPrompt: "Prioritize safety gear" });
+    expect(publicView.aiRecaps[1]).toMatchObject({ mode: "handoff" });
+
+    // Host can remove the newest recap while preserving the earlier one
+    const pruneRes = await patchHost(
+      jsonRequest(
+        `${location}/host`,
+        "PATCH",
+        { pinnedAiSummary: first.summary },
+        { "X-Host-Token": cache.hostToken }
+      ),
+      context
+    );
+    expect(pruneRes.status).toBe(200);
+    const afterPrune = await (await getCache(new Request(location), context)).json();
+    expect(afterPrune.aiRecaps).toHaveLength(1);
+    expect(afterPrune.aiRecaps[0]).toMatchObject({ mode: "handoff" });
+
+    // Hiding a post clears any stale published AI recaps
+    await patchHost(
+      jsonRequest(`${location}/host`, "PATCH", { hideSlotId: agent.slotId }, { "X-Host-Token": cache.hostToken }),
+      context
+    );
+    const hiddenRead = await (await getCache(new Request(location), context)).json();
+    expect(hiddenRead.pinnedAiSummary).toBeNull();
+    expect(hiddenRead.aiRecaps).toEqual([]);
   });
 
   it("allows only the host to permanently delete a flock", async () => {
@@ -655,14 +710,23 @@ describe("host controls and AI Organize", () => {
     });
   });
 
-  it("requires room membership before calling OpenAI when OPENAI_API_KEY is configured", async () => {
+  it("requires host privileges before calling OpenAI when OPENAI_API_KEY is configured", async () => {
     vi.stubEnv("OPENAI_API_KEY", "sk-test-dummy-key");
     await createRoom();
-    expect((await writeNote("Public note")).status).toBe(201);
+    const joinedNote = await writeNote("Public note");
+    expect(joinedNote.status).toBe(201);
+    const member: UpdateSlotResult = await joinedNote.json();
 
     const outsider = await postAi(jsonRequest(`${location}/ai`, "POST", { mode: "organize" }), context);
     expect(outsider.status).toBe(403);
-    expect(await outsider.json()).toMatchObject({ code: "JOIN_REQUIRED" });
+    expect(await outsider.json()).toMatchObject({ code: "HOST_REQUIRED" });
+
+    const nonHostMember = await postAi(
+      jsonRequest(`${location}/ai`, "POST", { mode: "organize" }, { "X-Author-Token": member.authorToken }),
+      context
+    );
+    expect(nonHostMember.status).toBe(403);
+    expect(await nonHostMember.json()).toMatchObject({ code: "HOST_REQUIRED" });
   });
 
   it("validates malformed JSON bodies, pinnedAiSummary schema, targetSlotId type, and JSON Accept negotiation", async () => {

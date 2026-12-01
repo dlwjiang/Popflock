@@ -1,3 +1,7 @@
+import {
+  buildPostIdsMarkdownIndex,
+  buildRoomAgentGuideMarkdown,
+} from "./agent-guide";
 import { isPermanentExpiresAt } from "./plans";
 import { decodePollOption, isPollOptionContent } from "./polls";
 import { formatRedlineForMarkdown, hasRedlineEdits } from "./redline";
@@ -59,7 +63,10 @@ function getExportPosts(view: PublicCacheView) {
   );
 }
 
-export function formatCacheAsMarkdown(view: PublicCacheView): string {
+export function formatCacheAsMarkdown(
+  view: PublicCacheView,
+  options?: { agentGuideOrigin?: string }
+): string {
   const lines: string[] = [];
   lines.push(`# Popflock: \`${view.slug}\``);
   if (view.prompt.trim()) {
@@ -105,6 +112,24 @@ export function formatCacheAsMarkdown(view: PublicCacheView): string {
         : post
       );
     }
+  }
+
+  if (options?.agentGuideOrigin) {
+    const postIdsIndex = buildPostIdsMarkdownIndex(view);
+    if (postIdsIndex) {
+      lines.push("", "---", "", postIdsIndex);
+    }
+    lines.push(
+      "",
+      "---",
+      "",
+      buildRoomAgentGuideMarkdown({
+        origin: options.agentGuideOrigin,
+        slug: view.slug,
+        hasPin: view.hasPin,
+        isFrozen: view.isFrozen,
+      })
+    );
   }
 
   return lines.join("\n") + "\n";
