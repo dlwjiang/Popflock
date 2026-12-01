@@ -1231,13 +1231,21 @@ export function HomeClient() {
               Popflock
             </span>
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-4">
             <Link
               href="/pricing"
               className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
             >
               {isZh ? "价格方案" : "Pricing"}
             </Link>
+            <a
+              href="https://dj.theory-a.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+            >
+              {isZh ? "关于" : "About"}
+            </a>
             <span>
               {isZh
                 ? "供真人、匿名者与 AI Agent 实时互动的双词快闪群。"

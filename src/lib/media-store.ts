@@ -141,14 +141,7 @@ export function sanitizeAttachments(raw: unknown): SlotAttachment[] {
   return out;
 }
 
-export function buildAttachmentMediaPath(
-  slug: string,
-  attachmentId: string,
-  mediaToken?: string
-): string {
-  const base = `/api/caches/${encodeURIComponent(slug)}/media/${encodeURIComponent(attachmentId)}`;
-  return mediaToken ? `${base}?mt=${encodeURIComponent(mediaToken)}` : base;
-}
+export { buildAttachmentMediaPath } from "./media-url";
 
 function isSupabaseConfigured(): boolean {
   return Boolean(

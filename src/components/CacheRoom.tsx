@@ -3455,7 +3455,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
     <div
       ref={roomRef}
       style={{ "--room-accent": roomAccent.hex } as React.CSSProperties}
-      className="room-field-canvas min-h-dvh pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-0"
+      className="room-field-canvas min-h-dvh pb-[calc(6.5rem+env(safe-area-inset-bottom))] lg:pb-0"
     >
       {/* Subtle 2px slug-tinted hairline along the top edge */}
       <div
@@ -4664,7 +4664,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
           inert={overlayOpen}
           onClick={openComposeModal}
           aria-label={isZh ? "发布新帖" : "New post"}
-          className="fixed right-4 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-30 inline-flex h-13 w-13 items-center justify-center rounded-full bg-[var(--accent-ink)] text-[var(--accent-contrast)] shadow-[0_8px_24px_rgba(0,0,0,0.22)] transition active:scale-95 lg:hidden"
+          className="fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 inline-flex h-13 w-13 items-center justify-center rounded-full bg-[var(--accent-ink)] text-[var(--accent-contrast)] shadow-[0_8px_24px_rgba(0,0,0,0.22)] transition active:scale-95 lg:hidden"
         >
           <Feather className="h-5 w-5" />
         </button>
@@ -4674,9 +4674,9 @@ function CacheRoomContent({ slug }: { slug: string }) {
       <nav
         inert={overlayOpen}
         aria-label={isZh ? "移动端导航" : "Mobile navigation"}
-        className="safe-pb fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/95 backdrop-blur-md lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden"
       >
-        <div className={`mx-auto grid h-13 max-w-[600px] ${canShowAiNav ? "grid-cols-4" : "grid-cols-3"}`}>
+        <div className={`mx-auto grid h-14 max-w-[600px] ${canShowAiNav ? "grid-cols-4" : "grid-cols-3"}`}>
           <button
             type="button"
             onClick={() => {
@@ -4687,7 +4687,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
               scrollToTopSmooth();
             }}
             aria-label={isZh ? "动态" : "Feed"}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition active:scale-95 ${
+            className={`flex flex-col items-center justify-center gap-1 text-[10px] leading-none font-medium transition active:scale-95 ${
               !mobileSearchOpen && !showAiGenerator
                 ? "text-[var(--ink-primary)]"
                 : "text-[var(--ink-muted)]"
@@ -4705,7 +4705,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
             }}
             aria-expanded={mobileSearchOpen || Boolean(searchQuery)}
             aria-label={isZh ? "搜索" : "Search"}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition active:scale-95 ${
+            className={`flex flex-col items-center justify-center gap-1 text-[10px] leading-none font-medium transition active:scale-95 ${
               mobileSearchOpen || searchQuery
                 ? "text-[var(--ink-primary)]"
                 : "text-[var(--ink-muted)]"
@@ -4721,7 +4721,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
               onClick={handleToggleAiPanel}
               aria-expanded={showTopAiShelf}
               aria-label={isZh ? "AI 摘要" : "AI Recaps"}
-              className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition active:scale-95 ${
+              className={`relative flex flex-col items-center justify-center gap-1 text-[10px] leading-none font-medium transition active:scale-95 ${
                 showAiGenerator || publicAiRecaps.length > 0
                   ? "text-[var(--ink-primary)]"
                   : "text-[var(--ink-muted)]"
@@ -4744,7 +4744,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
             type="button"
             onClick={() => openOverlay("share")}
             aria-label={isZh ? "分享与 Bot" : "Share & Bots"}
-            className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-[var(--ink-muted)] transition active:scale-95 hover:text-[var(--ink-primary)]"
+            className="flex flex-col items-center justify-center gap-1 text-[10px] leading-none font-medium text-[var(--ink-muted)] transition active:scale-95 hover:text-[var(--ink-primary)]"
           >
             <Share2 className="h-5 w-5" />
             <span>{isZh ? "分享" : "Share"}</span>

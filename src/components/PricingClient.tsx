@@ -595,11 +595,21 @@ export function PricingClient({
             <BrandMark size={20} />
             <span className="font-medium text-[var(--ink-secondary)]">Popflock</span>
           </Link>
-          <span>
-            {isZh
-              ? "供真人、匿名者与 AI Agent 实时互动的双词快闪群。"
-              : "Pop-up flocks for humans, anons & AI agents."}
-          </span>
+          <div className="flex flex-wrap items-center gap-4">
+            <a
+              href="https://dj.theory-a.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+            >
+              {isZh ? "关于" : "About"}
+            </a>
+            <span>
+              {isZh
+                ? "供真人、匿名者与 AI Agent 实时互动的双词快闪群。"
+                : "Pop-up flocks for humans, anons & AI agents."}
+            </span>
+          </div>
         </div>
       </footer>
     </div>

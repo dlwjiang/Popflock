@@ -42,6 +42,11 @@ interface BirdFlightSpec {
 }
 
 const STAGE_SIZE = 108;
+// Extra SVG viewBox bleed around the 64x64 tile (8 units/side -> 80x80 viewBox = exact 135px)
+// so rounded corners and inner stroke are never clipped by SVG/compositor bounds during bloom or glide.
+const BADGE_BLEED = 8;
+const BADGE_VIEWBOX_SIZE = 64 + BADGE_BLEED * 2;
+const BADGE_SVG_SIZE = (STAGE_SIZE * BADGE_VIEWBOX_SIZE) / 64;
 
 /**
  * 4 GPU-composited optical depth-of-field blur planes.
@@ -547,7 +552,7 @@ export function FlockIntroReveal({
 
       {/* Centered logo stage -> 3 remaining birds lock in, then glide to upper-left header BrandMark */}
       <div
-        className="fixed left-1/2 top-[46%] z-10 flex items-center justify-center will-change-transform"
+        className="fixed left-1/2 top-[46%] z-10 flex items-center justify-center overflow-visible will-change-transform"
         style={{
           width: STAGE_SIZE,
           height: STAGE_SIZE,
@@ -561,9 +566,51 @@ export function FlockIntroReveal({
             : undefined,
         }}
       >
-        {/* Crisp formation ripple ring when the logo tile crystallizes */}
+        {/* Concentric formation ripple ring (27px badge radius + 5px outset = 32px) */}
         {phase === "forming" && (
-          <span className="animate-intro-ripple pointer-events-none absolute inset-[-6px] rounded-[30px] border border-[var(--border-strong)]" />
+          <span className="animate-intro-ripple pointer-events-none absolute inset-[-5px] z-0 rounded-[32px] border border-[var(--border-strong)]" />
+        )}
+
+        {/* Rounded logo tile in its own HTML-animated, bleed-padded SVG so bloom overshoot never clips corners */}
+        {isFormed && (
+          <div className="animate-intro-badge-bloom pointer-events-none absolute inset-0 z-0 flex items-center justify-center overflow-visible">
+            <svg
+              width={BADGE_SVG_SIZE}
+              height={BADGE_SVG_SIZE}
+              viewBox={`${-BADGE_BLEED} ${-BADGE_BLEED} ${BADGE_VIEWBOX_SIZE} ${BADGE_VIEWBOX_SIZE}`}
+              fill="none"
+              overflow="visible"
+              shapeRendering="geometricPrecision"
+              className="shrink-0 overflow-visible"
+            >
+              <defs>
+                <linearGradient
+                  id={sheenId}
+                  x1="0"
+                  y1="0"
+                  x2="64"
+                  y2="64"
+                  gradientUnits="userSpaceOnUse"
+                >
+                  <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.11" />
+                  <stop offset="100%" stopColor="#000000" stopOpacity="0.1" />
+                </linearGradient>
+              </defs>
+              <rect width="64" height="64" rx="16" ry="16" fill="var(--accent-ink)" />
+              <rect width="64" height="64" rx="16" ry="16" fill={`url(#${sheenId})`} />
+              <rect
+                x="0.75"
+                y="0.75"
+                width="62.5"
+                height="62.5"
+                rx="15.25"
+                ry="15.25"
+                stroke="var(--accent-contrast)"
+                strokeOpacity="0.14"
+                strokeWidth="1.5"
+              />
+            </svg>
+          </div>
         )}
 
         <svg
@@ -572,20 +619,9 @@ export function FlockIntroReveal({
           viewBox="0 0 64 64"
           fill="none"
           overflow="visible"
-          className="shrink-0"
+          className="relative z-10 shrink-0 overflow-visible"
         >
           <defs>
-            <linearGradient
-              id={sheenId}
-              x1="0"
-              y1="0"
-              x2="64"
-              y2="64"
-              gradientUnits="userSpaceOnUse"
-            >
-              <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.11" />
-              <stop offset="100%" stopColor="#000000" stopOpacity="0.1" />
-            </linearGradient>
             <mask id={maskId}>
               <rect x="-260" y="-260" width="584" height="584" fill="#FFFFFF" />
               {isFormed && (
@@ -634,24 +670,6 @@ export function FlockIntroReveal({
             strokeDasharray="2 3.5"
             style={{ opacity: 0 }}
           />
-
-          {/* Rounded logo tile blooms behind the 3 remaining birds as they lock into place */}
-          {isFormed && (
-            <g className="animate-intro-badge-bloom">
-              <rect width="64" height="64" rx="16" fill="var(--accent-ink)" />
-              <rect width="64" height="64" rx="16" fill={`url(#${sheenId})`} />
-              <rect
-                x="0.75"
-                y="0.75"
-                width="62.5"
-                height="62.5"
-                rx="15.25"
-                stroke="var(--accent-contrast)"
-                strokeOpacity="0.14"
-                strokeWidth="1.5"
-              />
-            </g>
-          )}
 
           {/* Flanking flock wings */}
           <g mask={isFormed ? `url(#${maskId})` : undefined}>

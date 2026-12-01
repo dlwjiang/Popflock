@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 import { ChevronLeft, ChevronRight, Download, X } from "lucide-react";
-import { buildAttachmentMediaPath } from "@/lib/media-store";
+import { buildAttachmentMediaPath } from "@/lib/media-url";
 import type { SlotAttachment } from "@/lib/types";
 
 interface PostMediaGalleryProps {
