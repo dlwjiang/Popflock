@@ -120,7 +120,7 @@ export function PricingClient({
   const proFeatures = isZh
     ? [
         "包含免费版全部功能",
-        `超过 24 小时的长效快闪群（7 天起步，最长续期至 ${proDays} 天）`,
+        `超过 24 小时的长效与永久快闪群（7 天起步、最长续期至 ${proDays} 天或设为永久开放）`,
         "随时重新开启已到期的只读快闪群",
         "你主持或加入的任意快闪群均享不限次数 AI 摘要",
         "群主权益惠及全群：你主持的快闪群所有成员均可无限生成 AI 摘要",
@@ -129,7 +129,7 @@ export function PricingClient({
       ]
     : [
         "Everything in Free",
-        `Flocks over 24 hours — 7-day starter & extensions up to ${proDays} days`,
+        `Flocks over 24 hours — 7-day starter, extensions up to ${proDays} days, or Permanent rooms`,
         "Reopen expired read-only flocks anytime",
         "Unlimited live AI Recaps on every flock you host or join",
         "Room-wide boost: everyone in flocks you host gets unlimited AI Recaps",
@@ -145,7 +145,7 @@ export function PricingClient({
     {
       feature: { en: "Flock lifespan", zh: "快闪群有效期" },
       free: { en: `Up to ${FREE_MAX_TTL_HOURS} hours`, zh: `最长 ${FREE_MAX_TTL_HOURS} 小时` },
-      pro: { en: `Up to ${proDays} days`, zh: `最长 ${proDays} 天` },
+      pro: { en: "7d, multi-day & Permanent", zh: "7 天、多日续期或永久开放" },
     },
     {
       feature: { en: "Live AI Recaps", zh: "实时 AI 摘要" },
@@ -499,8 +499,8 @@ export function PricingClient({
               </p>
               <p className="mt-1 text-[11px] leading-relaxed text-[var(--ink-muted)]">
                 {isZh
-                  ? "从 15 分钟闪电讨论到 30 天持续共创，到期自动优雅锁定为只读。"
-                  : "From 15-minute standups to 30-day working groups, locking cleanly when done."}
+                  ? "从 15 分钟闪电讨论到多日项目或永久快闪群，随时按需手动锁定为只读。"
+                  : "From 15-minute standups to multi-day or permanent flocks, locking cleanly whenever you want."}
               </p>
             </div>
             <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]/70 p-4">

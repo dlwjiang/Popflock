@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   FREE_AI_CALLS_PER_FLOCK,
   FREE_MAX_TTL_HOURS,
+  PERMANENT_EXPIRES_AT,
+  isPermanentExpiresAt,
   isProfilePro,
 } from "@/lib/plans";
 import {
@@ -167,6 +169,92 @@ describe("Pro >24h lifespan gating", () => {
     expect(Date.parse(proFlock.view.expiresAt)).toBe(
       Date.now() + 168 * 3_600_000
     );
+  });
+
+  it("gates permanent flocks behind Pro and supports creating, upgrading, locking, and switching back to timed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-05-01T10:00:00Z"));
+
+    // Anonymous and signed-in free users cannot create permanent flocks
+    await expect(
+      createCache({ slug: "anon-perm", permanent: true })
+    ).rejects.toMatchObject({ status: 403, code: "PRO_REQUIRED" });
+
+    await expect(
+      createCache({ slug: "free-perm", permanent: true, ownerUserId: "user-free" })
+    ).rejects.toMatchObject({ status: 403, code: "PRO_REQUIRED" });
+
+    // Free user cannot convert an existing timed flock to permanent
+    await createCache({
+      slug: "free-timed",
+      ttlHours: 1,
+      ownerUserId: "user-free",
+    });
+    await expect(
+      updateHostSettings("free-timed", { userId: "user-free" }, { permanent: true })
+    ).rejects.toMatchObject({ status: 403, code: "PRO_REQUIRED" });
+
+    // Upgrade to Pro
+    await updateUserBilling("user-pro-perm", {
+      plan: "pro",
+      subscriptionStatus: "active",
+    });
+
+    // Pro user can create a permanent flock directly
+    const permFlock = await createCache({
+      slug: "oak-crane",
+      permanent: true,
+      ownerUserId: "user-pro-perm",
+    });
+    expect(permFlock.view.expiresAt).toBe(PERMANENT_EXPIRES_AT);
+    expect(isPermanentExpiresAt(permFlock.view.expiresAt)).toBe(true);
+    expect(permFlock.view.isFrozen).toBe(false);
+
+    // Even years later, a permanent flock never auto-locks
+    vi.setSystemTime(new Date("2036-05-01T10:00:00Z"));
+    const futureView = await getCacheView("oak-crane", { userId: "user-pro-perm" });
+    expect(futureView.status).toBe("ok");
+    if (futureView.status === "ok") {
+      expect(futureView.view.isFrozen).toBe(false);
+      expect(isPermanentExpiresAt(futureView.view.expiresAt)).toBe(true);
+    }
+
+    // Manual lock and unlock preserve permanent status
+    const locked = await updateHostSettings(
+      "oak-crane",
+      { userId: "user-pro-perm" },
+      { isFrozen: true }
+    );
+    expect(locked.isFrozen).toBe(true);
+    expect(isPermanentExpiresAt(locked.expiresAt)).toBe(true);
+
+    const unlocked = await updateHostSettings(
+      "oak-crane",
+      { userId: "user-pro-perm" },
+      { isFrozen: false }
+    );
+    expect(unlocked.isFrozen).toBe(false);
+    expect(isPermanentExpiresAt(unlocked.expiresAt)).toBe(true);
+
+    // Switching a permanent flock back to a timed lock works cleanly
+    const timedNow = Date.now();
+    const switchedToTimed = await updateHostSettings(
+      "oak-crane",
+      { userId: "user-pro-perm" },
+      { ttlHours: 24 }
+    );
+    expect(isPermanentExpiresAt(switchedToTimed.expiresAt)).toBe(false);
+    expect(Date.parse(switchedToTimed.expiresAt)).toBe(timedNow + 24 * 3_600_000);
+
+    // Upgrading an expired flock to permanent unfreezes it and removes expiry
+    vi.setSystemTime(new Date(timedNow + 48 * 3_600_000));
+    const madePermanentAgain = await updateHostSettings(
+      "oak-crane",
+      { userId: "user-pro-perm" },
+      { permanent: true }
+    );
+    expect(madePermanentAgain.isFrozen).toBe(false);
+    expect(madePermanentAgain.expiresAt).toBe(PERMANENT_EXPIRES_AT);
   });
 });
 

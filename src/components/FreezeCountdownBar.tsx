@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Clock, Lock } from "lucide-react";
+import { Clock, Infinity as InfinityIcon, Lock } from "lucide-react";
 import { formatFreezeCountdown } from "@/lib/formatters";
 import { useLocale } from "@/lib/i18n";
 
@@ -127,7 +127,7 @@ export function FreezeCountdownBar({
   }, [expiresAt]);
 
   useEffect(() => {
-    if (isFrozen || countdown.isExpired) return;
+    if (isFrozen || countdown.isExpired || countdown.isPermanent) return;
     const expiresMsLocal = Date.parse(expiresAt);
     if (!Number.isFinite(expiresMsLocal)) return;
     let timerId: ReturnType<typeof setTimeout> | null = null;
@@ -178,11 +178,11 @@ export function FreezeCountdownBar({
       clear();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [isFrozen, countdown.isExpired, expiresAt]);
+  }, [isFrozen, countdown.isExpired, countdown.isPermanent, expiresAt]);
 
   // Retry onExpire up to 3 times with 2s backoff if server clock lags client clock
   useEffect(() => {
-    if (isFrozen || !countdown.isExpired || !onExpireRef.current) return;
+    if (isFrozen || countdown.isPermanent || !countdown.isExpired || !onExpireRef.current) return;
     let cancelled = false;
     let attempts = 0;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -201,7 +201,7 @@ export function FreezeCountdownBar({
       cancelled = true;
       if (retryTimer !== null) clearTimeout(retryTimer);
     };
-  }, [isFrozen, countdown.isExpired, expiresAt]);
+  }, [isFrozen, countdown.isPermanent, countdown.isExpired, expiresAt]);
 
   const createdMs = Date.parse(createdAt);
   const expiresMs = Date.parse(expiresAt);
@@ -209,13 +209,13 @@ export function FreezeCountdownBar({
     Number.isFinite(createdMs) && Number.isFinite(expiresMs)
       ? Math.max(1, expiresMs - createdMs)
       : 1;
-  const fusePercent = isFrozen || countdown.isExpired
+  const fusePercent = isFrozen || countdown.isExpired || countdown.isPermanent
     ? 0
     : Math.min(100, Math.max(2, (countdown.remainingMs / totalLifeMs) * 100));
 
   const exactFreezeTime = useMemo(
     () =>
-      Number.isFinite(expiresMs)
+      !countdown.isPermanent && Number.isFinite(expiresMs)
         ? new Date(expiresMs).toLocaleString(isZh ? "zh-CN" : "en-US", {
             month: "short",
             day: "numeric",
@@ -223,10 +223,11 @@ export function FreezeCountdownBar({
             minute: "2-digit",
           })
         : undefined,
-    [expiresMs, isZh]
+    [countdown.isPermanent, expiresMs, isZh]
   );
 
   const isLocked = isFrozen || countdown.isExpired;
+  const isPermanent = !isLocked && countdown.isPermanent;
   const surfaceClass = isLocked
     ? "bg-[var(--bg-subtle)] text-[var(--ink-primary)]"
     : countdown.isCritical
@@ -268,33 +269,41 @@ export function FreezeCountdownBar({
     ? isZh
       ? "快闪群已锁定 · 只读模式"
       : "Flock locked · Read-only"
-    : countdown.isCritical
+    : isPermanent
       ? isZh
-        ? "即将锁定"
-        : "Locking soon"
-      : isZh
-        ? "锁定倒计时"
-        : "Locks in";
+        ? "永久开放 · 不会自动锁定"
+        : "Permanent · Never auto-locks"
+      : countdown.isCritical
+        ? isZh
+          ? "即将锁定"
+          : "Locking soon"
+        : isZh
+          ? "锁定倒计时"
+          : "Locks in";
 
   const tooltip = isLocked
     ? label
-    : exactFreezeTime
+    : isPermanent
       ? isZh
-        ? `将于 ${exactFreezeTime} 锁定为只读`
-        : `Locks read-only ${exactFreezeTime}`
-      : label;
+        ? "此快闪群为永久开放状态，直到主持人手动锁定"
+        : "Permanent flock — stays open until manually locked by the host"
+      : exactFreezeTime
+        ? isZh
+          ? `将于 ${exactFreezeTime} 锁定为只读`
+          : `Locks read-only ${exactFreezeTime}`
+        : label;
 
   const showHours = countdown.days > 0 || countdown.hours > 0;
 
   return (
     <div
       title={tooltip}
-      aria-label={isLocked ? label : `${label} ${countdown.formatted}`}
+      aria-label={isLocked || isPermanent ? label : `${label} ${countdown.formatted}`}
       className={`relative flex min-h-10 items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3 py-1.5 text-xs transition-colors sm:px-4 ${surfaceClass}`}
     >
       <div className="flex min-w-0 items-center gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          {!isLocked && (countdown.isCritical || countdown.isUrgent) && (
+          {!isLocked && !isPermanent && (countdown.isCritical || countdown.isUrgent) && (
             <span
               aria-hidden="true"
               className={`h-1.5 w-1.5 shrink-0 rounded-full ${
@@ -306,13 +315,15 @@ export function FreezeCountdownBar({
           )}
           {isLocked ? (
             <Lock aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${iconClass}`} />
+          ) : isPermanent ? (
+            <InfinityIcon aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${iconClass}`} />
           ) : (
             <Clock aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${iconClass}`} />
           )}
           <span className="truncate text-[11px] font-medium tracking-tight">{label}</span>
         </div>
 
-        {!isLocked && (
+        {!isLocked && !isPermanent && (
           <time
             dateTime={expiresAt}
             aria-live="off"
@@ -361,14 +372,20 @@ export function FreezeCountdownBar({
               onClick={onExtendClick}
               className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)]/90 px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] active:scale-[0.97] sm:px-2 sm:py-0.5"
             >
-              {isZh ? "延长" : "Extend"}
+              {isPermanent
+                ? isZh
+                  ? "有效期"
+                  : "Lifespan"
+                : isZh
+                  ? "延长"
+                  : "Extend"}
             </button>
           )}
         </div>
       )}
 
       {/* Integrated 1.5px Ephemeral Lifespan Fuse */}
-      {!isLocked && (
+      {!isLocked && !isPermanent && (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute right-0 bottom-0 left-0 h-[1.5px] overflow-hidden bg-transparent"

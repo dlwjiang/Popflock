@@ -49,6 +49,7 @@ export async function POST(req: Request) {
         : undefined,
       pin: body.pin ?? undefined,
       ttlHours: typeof body.ttlHours === "number" ? body.ttlHours : undefined,
+      permanent: body.permanent === true,
       displayName:
         body.displayName?.trim() ||
         profile?.displayName?.trim() ||

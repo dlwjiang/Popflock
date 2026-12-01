@@ -6,6 +6,7 @@ import {
   Check,
   Clock,
   Crown,
+  Infinity as InfinityIcon,
   KeyRound,
   Link2,
   Lock,
@@ -18,7 +19,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { useLocale } from "@/lib/i18n";
-import { FREE_MAX_TTL_HOURS } from "@/lib/plans";
+import { FREE_MAX_TTL_HOURS, isPermanentExpiresAt } from "@/lib/plans";
 import type { HostPatchInput } from "@/lib/store";
 import type { PublicCacheView } from "@/lib/types";
 
@@ -83,7 +84,7 @@ export function HostDrawer({
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState(false);
   const [pinPending, setPinPending] = useState(false);
-  const [ttlPending, setTtlPending] = useState<number | null>(null);
+  const [ttlPending, setTtlPending] = useState<number | "permanent" | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deletePending, setDeletePending] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -91,6 +92,7 @@ export function HostDrawer({
   const pollsLabel = isZh ? "允许投票" : "Allow polls";
   const lockLabel = isZh ? "锁定快闪群" : "Lock flock";
   const isFlockPro = isPro || Boolean(view.ownerIsPro);
+  const isPermanent = isPermanentExpiresAt(view.expiresAt);
 
   const wouldExceedFreeCap = (extendHours: number): boolean => {
     if (isFlockPro) return false;
@@ -165,7 +167,16 @@ export function HostDrawer({
   const extendFreeze = async (extendHours: number) => {
     setTtlPending(extendHours);
     try {
-      await onPatch({ extendHours });
+      await onPatch(isPermanent ? { ttlHours: extendHours } : { extendHours });
+    } finally {
+      setTtlPending(null);
+    }
+  };
+
+  const makePermanent = async () => {
+    setTtlPending("permanent");
+    try {
+      await onPatch({ permanent: true });
     } finally {
       setTtlPending(null);
     }
@@ -423,27 +434,79 @@ export function HostDrawer({
             )}
           </div>
 
-          {/* Lifespan (additive extend) */}
+          {/* Lifespan (additive extend or permanent) */}
           <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5 space-y-2.5">
             <div>
               <div className="flex items-center gap-1.5 text-xs font-semibold">
-                <Clock className="h-3.5 w-3.5" />
-                {isZh ? "延长锁定时间" : "Extend before lock"}
+                {isPermanent ? (
+                  <InfinityIcon className="h-3.5 w-3.5" />
+                ) : (
+                  <Clock className="h-3.5 w-3.5" />
+                )}
+                {isPermanent
+                  ? isZh
+                    ? "有效期（永久开放）"
+                    : "Flock lifespan (Permanent)"
+                  : isZh
+                    ? "延长锁定时间"
+                    : "Extend before lock"}
               </div>
               <p className="mt-1 text-[11px] leading-relaxed text-[var(--ink-muted)]">
-                {isZh
-                  ? "在当前锁定时间基础上顺延；到期后快闪群会自动转为只读档案。"
-                  : "Adds time to the current lock deadline. Expired flocks stay readable as a locked archive."}
+                {isPermanent
+                  ? isZh
+                    ? "此快闪群不会自动锁定；你随时可以手动锁定，或切换回倒计时锁定。"
+                    : "This flock never auto-locks. Lock it manually anytime, or pick a timer below to switch back."
+                  : isZh
+                    ? "在当前锁定时间基础上顺延；到期后快闪群会自动转为只读档案。"
+                    : "Adds time to the current lock deadline. Expired flocks stay readable as a locked archive."}
               </p>
             </div>
+
+            {isPermanent && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-2 text-xs font-medium text-[var(--ink-primary)]">
+                <span className="inline-flex items-center gap-1.5">
+                  <InfinityIcon className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>{isZh ? "永久开放 · 不自动锁定" : "Permanent · Never auto-locks"}</span>
+                </span>
+                <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-secondary)]">
+                  Pro
+                </span>
+              </div>
+            )}
+
+            {isPermanent && (
+              <p className="text-[10px] font-medium text-[var(--ink-muted)]">
+                {isZh ? "或切换为倒计时锁定：" : "Or switch to an auto-lock timer:"}
+              </p>
+            )}
+
             <div className="grid grid-cols-4 gap-1.5">
               {[
-                { hours: 0.25, label: isZh ? "+15分" : "+15m" },
-                { hours: 1, label: isZh ? "+1小时" : "+1h" },
-                { hours: 24, label: isZh ? "+24小时" : "+24h" },
-                { hours: 168, label: isZh ? "+7天" : "+7d" },
+                {
+                  hours: 0.25,
+                  extendLabel: isZh ? "+15分" : "+15m",
+                  setLabel: isZh ? "15分" : "15m",
+                },
+                {
+                  hours: 1,
+                  extendLabel: isZh ? "+1小时" : "+1h",
+                  setLabel: isZh ? "1小时" : "1h",
+                },
+                {
+                  hours: 24,
+                  extendLabel: isZh ? "+24小时" : "+24h",
+                  setLabel: isZh ? "24小时" : "24h",
+                },
+                {
+                  hours: 168,
+                  extendLabel: isZh ? "+7天" : "+7d",
+                  setLabel: isZh ? "7天" : "7d",
+                },
               ].map((opt) => {
-                const requiresPro = wouldExceedFreeCap(opt.hours);
+                const requiresPro = isPermanent
+                  ? opt.hours > FREE_MAX_TTL_HOURS && !isFlockPro
+                  : wouldExceedFreeCap(opt.hours);
+                const label = isPermanent ? opt.setLabel : opt.extendLabel;
                 return (
                   <button
                     key={opt.hours}
@@ -460,7 +523,11 @@ export function HostDrawer({
                     className="flex min-w-0 flex-col items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                   >
                     <span>
-                      {ttlPending === opt.hours ? (isZh ? "延长中…" : "Adding…") : opt.label}
+                      {ttlPending === opt.hours
+                        ? isZh
+                          ? "保存中…"
+                          : "Saving…"
+                        : label}
                     </span>
                     {requiresPro && (
                       <span className="mt-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
@@ -471,11 +538,46 @@ export function HostDrawer({
                 );
               })}
             </div>
+
+            {!isPermanent && (
+              <button
+                type="button"
+                disabled={ttlPending !== null}
+                onClick={() => {
+                  if (!isFlockPro) {
+                    onClose();
+                    openUpgradeModal("lifespan");
+                    return;
+                  }
+                  void makePermanent();
+                }}
+                className="flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3 py-2 text-xs font-medium text-[var(--ink-primary)] transition hover:bg-[var(--bg-subtle)] disabled:opacity-50"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <InfinityIcon className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+                  <span>
+                    {ttlPending === "permanent"
+                      ? isZh
+                        ? "设置中…"
+                        : "Saving…"
+                      : isZh
+                        ? "设为永久开放（不自动锁定）"
+                        : "Make permanent (never auto-locks)"}
+                  </span>
+                </span>
+                {!isFlockPro && (
+                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                    Pro
+                  </span>
+                )}
+              </button>
+            )}
+
             {!isFlockPro && (
               <p className="text-[10px] text-[var(--ink-muted)]">
                 {isZh
-                  ? `免费快闪群总时长上限为 ${FREE_MAX_TTL_HOURS} 小时；升级 Pro 可最长保持 30 天。`
-                  : `Free flocks can stay open up to ${FREE_MAX_TTL_HOURS}h total. Pro unlocks up to 30 days.`}
+                  ? `免费快闪群总时长上限为 ${FREE_MAX_TTL_HOURS} 小时；升级 Pro 可续期至 30 天或设为永久开放。`
+                  : `Free flocks can stay open up to ${FREE_MAX_TTL_HOURS}h total. Pro unlocks multi-day extensions or permanent flocks.`}
               </p>
             )}
           </div>

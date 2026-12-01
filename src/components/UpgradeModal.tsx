@@ -143,12 +143,12 @@ export function UpgradeModal() {
               <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ink-primary)]" />
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-[var(--ink-primary)]">
-                  {isZh ? "超过 24 小时的快闪群（最长 30 天）" : "Flocks over 24 hours (up to 30 days)"}
+                  {isZh ? "超过 24 小时或永久开放的快闪群" : "Flocks over 24 hours & permanent rooms"}
                 </p>
                 <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--ink-muted)]">
                   {isZh
-                    ? "免费群最长保持 24 小时；升级 Pro 后可开设 7 天群、无限续期，并随时重新开启已锁定的快闪群。"
-                    : "Free flocks stay open up to 24h. Pro unlocks 7-day flocks, multi-day extensions, and reopening locked rooms."}
+                    ? "免费群最长保持 24 小时；升级 Pro 后可开设 7 天群、设为永久开放、多日续期，并随时重新开启已锁定的快闪群。"
+                    : "Free flocks stay open up to 24h. Pro unlocks 7-day flocks, permanent never-expiring rooms, multi-day extensions, and reopening locked flocks."}
                 </p>
               </div>
             </div>

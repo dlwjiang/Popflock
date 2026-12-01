@@ -1,3 +1,4 @@
+import { isPermanentExpiresAt } from "./plans";
 import { decodePollOption, isPollOptionContent } from "./polls";
 import { formatRedlineForMarkdown, hasRedlineEdits } from "./redline";
 import type { PublicCacheView, PublicSlotView } from "./types";
@@ -68,7 +69,9 @@ export function formatCacheAsMarkdown(view: PublicCacheView): string {
   const meta: string[] = [
     `Participants: ${view.participantCount}`,
     view.isFrozen ? "Status: Locked (read-only)" : "Status: Active",
-    `Locks: ${view.expiresAt}`,
+    isPermanentExpiresAt(view.expiresAt)
+      ? "Locks: Permanent (no auto-lock)"
+      : `Locks: ${view.expiresAt}`,
   ];
   lines.push("", `_${meta.join(" · ")}_`);
 
@@ -158,6 +161,9 @@ export function formatTimeRemaining(
   nowMs = Date.now(),
   locale: "en" | "zh" = "en"
 ): string {
+  if (isPermanentExpiresAt(expiresAt)) {
+    return locale === "zh" ? "永久开放" : "Permanent";
+  }
   const diffMs = new Date(expiresAt).getTime() - nowMs;
   if (locale === "zh") {
     if (diffMs <= 0) return "已锁定";
@@ -192,6 +198,7 @@ export interface FreezeCountdown {
   isExpired: boolean;
   isUrgent: boolean;
   isCritical: boolean;
+  isPermanent: boolean;
 }
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -202,6 +209,22 @@ export function formatFreezeCountdown(
   nowMs = Date.now(),
   locale: "en" | "zh" = "en"
 ): FreezeCountdown {
+  if (isPermanentExpiresAt(expiresAt)) {
+    return {
+      remainingMs: Number.POSITIVE_INFINITY,
+      totalSeconds: 0,
+      days: 0,
+      hours: 0,
+      minutes: 0,
+      seconds: 0,
+      formatted: locale === "zh" ? "永久开放" : "Permanent",
+      isExpired: false,
+      isUrgent: false,
+      isCritical: false,
+      isPermanent: true,
+    };
+  }
+
   const expiresMs = Date.parse(expiresAt);
   const diffMs = Number.isFinite(expiresMs) ? expiresMs - nowMs : 0;
 
@@ -217,6 +240,7 @@ export function formatFreezeCountdown(
       isExpired: true,
       isUrgent: false,
       isCritical: false,
+      isPermanent: false,
     };
   }
 
@@ -248,5 +272,6 @@ export function formatFreezeCountdown(
     isExpired: false,
     isUrgent: diffMs < HOUR_MS,
     isCritical: diffMs < TEN_MINUTES_MS,
+    isPermanent: false,
   };
 }

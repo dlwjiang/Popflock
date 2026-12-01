@@ -10,6 +10,7 @@ import {
   Bot,
   ChevronDown,
   Clock,
+  Infinity as InfinityIcon,
   Lock,
   Moon,
   Plus,
@@ -129,7 +130,7 @@ export function HomeClient() {
   const [showJoinBar, setShowJoinBar] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [pin, setPin] = useState("");
-  const [ttlHours, setTtlHours] = useState<number>(24);
+  const [ttlHours, setTtlHours] = useState<number | "permanent">(24);
   const [votingEnabled, setVotingEnabled] = useState(true);
   const [includeStarterPoll, setIncludeStarterPoll] = useState(false);
   const [pollOptionsDraft, setPollOptionsDraft] = useState<string[]>(["", ""]);
@@ -290,7 +291,8 @@ export function HomeClient() {
         body: JSON.stringify({
           prompt: useCustom ? prompt.trim() || undefined : undefined,
           pin: appliedPin || undefined,
-          ttlHours: useCustom ? ttlHours : 24,
+          ttlHours: useCustom && typeof ttlHours === "number" ? ttlHours : 24,
+          permanent: useCustom && ttlHours === "permanent" ? true : undefined,
           votingEnabled: useCustom
             ? includeStarterPoll
               ? true
@@ -798,32 +800,42 @@ export function HomeClient() {
                         <span className="text-xs text-[var(--ink-muted)]">
                           {isZh ? "自动锁定：" : "Locks after:"}
                         </span>
-                        {[
-                          { hours: 0.25, label: isZh ? "15 分钟" : "15m" },
-                          { hours: 1, label: isZh ? "1 小时" : "1h" },
-                          { hours: 6, label: isZh ? "6 小时" : "6h" },
-                          { hours: 24, label: isZh ? "24 小时" : "24h" },
-                          { hours: 168, label: isZh ? "7 天" : "7d" },
-                        ].map((opt) => {
-                          const requiresPro = opt.hours > FREE_MAX_TTL_HOURS && !isPro;
+                        {(
+                          [
+                            { value: 0.25, label: isZh ? "15 分钟" : "15m", proOnly: false },
+                            { value: 1, label: isZh ? "1 小时" : "1h", proOnly: false },
+                            { value: 6, label: isZh ? "6 小时" : "6h", proOnly: false },
+                            { value: 24, label: isZh ? "24 小时" : "24h", proOnly: false },
+                            { value: 168, label: isZh ? "7 天" : "7d", proOnly: true },
+                            { value: "permanent", label: isZh ? "永久" : "Permanent", proOnly: true },
+                          ] as const
+                        ).map((opt) => {
+                          const requiresPro =
+                            (opt.proOnly ||
+                              (typeof opt.value === "number" && opt.value > FREE_MAX_TTL_HOURS)) &&
+                            !isPro;
+                          const isSelected = ttlHours === opt.value;
                           return (
                             <button
-                              key={opt.hours}
+                              key={String(opt.value)}
                               type="button"
                               onClick={() => {
                                 if (requiresPro) {
                                   openUpgradeModal("lifespan");
                                   return;
                                 }
-                                setTtlHours(opt.hours);
+                                setTtlHours(opt.value);
                               }}
-                              aria-pressed={ttlHours === opt.hours}
+                              aria-pressed={isSelected}
                               className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] ${
-                                ttlHours === opt.hours
+                                isSelected
                                   ? "border-transparent bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
                                   : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
                               }`}
                             >
+                              {opt.value === "permanent" && (
+                                <InfinityIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              )}
                               <span>{opt.label}</span>
                               {requiresPro && (
                                 <span className="rounded bg-amber-500/15 px-1 py-px text-[9px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">

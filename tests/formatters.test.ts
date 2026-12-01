@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { formatFreezeCountdown } from "@/lib/formatters";
+import { formatFreezeCountdown, formatTimeRemaining } from "@/lib/formatters";
+import { PERMANENT_EXPIRES_AT } from "@/lib/plans";
 
 describe("formatFreezeCountdown", () => {
   const baseMs = Date.parse("2026-11-30T12:00:00.000Z");
@@ -79,5 +80,22 @@ describe("formatFreezeCountdown", () => {
     const invalid = formatFreezeCountdown("not-a-date", baseMs);
     expect(invalid.formatted).toBe("00:00");
     expect(invalid.isExpired).toBe(true);
+    expect(invalid.isPermanent).toBe(false);
+  });
+
+  it("handles permanent flocks cleanly in English and Chinese", () => {
+    const en = formatFreezeCountdown(PERMANENT_EXPIRES_AT, baseMs, "en");
+    expect(en.isPermanent).toBe(true);
+    expect(en.isExpired).toBe(false);
+    expect(en.isUrgent).toBe(false);
+    expect(en.isCritical).toBe(false);
+    expect(en.formatted).toBe("Permanent");
+
+    const zh = formatFreezeCountdown(PERMANENT_EXPIRES_AT, baseMs, "zh");
+    expect(zh.isPermanent).toBe(true);
+    expect(zh.formatted).toBe("永久开放");
+
+    expect(formatTimeRemaining(PERMANENT_EXPIRES_AT, baseMs, "en")).toBe("Permanent");
+    expect(formatTimeRemaining(PERMANENT_EXPIRES_AT, baseMs, "zh")).toBe("永久开放");
   });
 });

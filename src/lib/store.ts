@@ -9,7 +9,9 @@ import { generateToken, hashPin, hashSecret, safeHashEqual } from "./crypto";
 import {
   FREE_AI_CALLS_PER_FLOCK,
   FREE_MAX_TTL_HOURS,
+  isPermanentExpiresAt,
   isProfilePro,
+  PERMANENT_EXPIRES_AT,
 } from "./plans";
 import {
   encodePollOption,
@@ -63,6 +65,7 @@ export interface CreateCacheInput {
   pollOptions?: string[];
   pin?: string;
   ttlHours?: number;
+  permanent?: boolean;
   displayName?: string;
   avatarId?: string;
   isAgent?: boolean;
@@ -126,6 +129,7 @@ export interface HostPatchInput {
   pin?: string | null;
   ttlHours?: number;
   extendHours?: number;
+  permanent?: boolean;
   hideSlotId?: string;
   unhideSlotId?: string;
   pinnedAiSummary?: PinnedAiSummary | null;
@@ -2144,8 +2148,17 @@ export async function createCache(input: CreateCacheInput): Promise<CreateCacheR
   const ownerUserId = input.ownerUserId?.trim() || null;
   const ownerProfile = ownerUserId ? await backend.getUserProfile(ownerUserId) : null;
   const ownerIsPro = isProfilePro(ownerProfile);
+  const wantPermanent = input.permanent === true;
 
-  if (ttlHours > FREE_MAX_TTL_HOURS && !ownerIsPro) {
+  if (wantPermanent && !ownerIsPro) {
+    throw new ApiError(
+      403,
+      "PRO_REQUIRED",
+      "Permanent flocks require Popflock Pro."
+    );
+  }
+
+  if (!wantPermanent && ttlHours > FREE_MAX_TTL_HOURS && !ownerIsPro) {
     throw new ApiError(
       403,
       "PRO_REQUIRED",
@@ -2153,7 +2166,9 @@ export async function createCache(input: CreateCacheInput): Promise<CreateCacheR
     );
   }
 
-  const expiresAt = new Date(now.getTime() + ttlHours * 60 * 60 * 1000).toISOString();
+  const expiresAt = wantPermanent
+    ? PERMANENT_EXPIRES_AT
+    : new Date(now.getTime() + ttlHours * 60 * 60 * 1000).toISOString();
 
   let chosenSlug = "";
 
@@ -2888,12 +2903,26 @@ export async function updateHostSettings(
       cachePatch.pinHash = hashPin(bundle.cache.slug, validatePinOrThrow(patch.pin));
     }
   }
-  if (patch.extendHours !== undefined) {
+  if (patch.permanent === true) {
+    if (!isFlockPro) {
+      throw new ApiError(
+        403,
+        "PRO_REQUIRED",
+        "Permanent flocks require Popflock Pro."
+      );
+    }
+    cachePatch.expiresAt = PERMANENT_EXPIRES_AT;
+    if (wasExpired && patch.isFrozen === undefined) {
+      cachePatch.isFrozen = false;
+    }
+  } else if (patch.extendHours !== undefined) {
     const hours = clampTtlHours(patch.extendHours);
+    const currentIsPermanent = isPermanentExpiresAt(bundle.cache.expiresAt);
     const currentExpiryMs = Date.parse(bundle.cache.expiresAt);
-    const baseMs = Number.isFinite(currentExpiryMs)
-      ? Math.max(nowMs, currentExpiryMs)
-      : nowMs;
+    const baseMs =
+      !currentIsPermanent && Number.isFinite(currentExpiryMs)
+        ? Math.max(nowMs, currentExpiryMs)
+        : nowMs;
     const nextExpiryMs = baseMs + hours * 60 * 60 * 1000;
     if (!isFlockPro && nextExpiryMs > maxFreeExpiryMs + 5_000) {
       throw new ApiError(
@@ -2909,7 +2938,13 @@ export async function updateHostSettings(
   } else if (patch.ttlHours !== undefined) {
     const ttl = clampTtlHours(patch.ttlHours);
     const nextExpiryMs = nowMs + ttl * 60 * 60 * 1000;
-    if (!isFlockPro && (ttl > FREE_MAX_TTL_HOURS || nextExpiryMs > maxFreeExpiryMs + 5_000)) {
+    const currentExpiryMs = Date.parse(bundle.cache.expiresAt);
+    const isShorteningExisting =
+      Number.isFinite(currentExpiryMs) && nextExpiryMs < currentExpiryMs;
+    if (
+      !isFlockPro &&
+      (ttl > FREE_MAX_TTL_HOURS || (!isShorteningExisting && nextExpiryMs > maxFreeExpiryMs + 5_000))
+    ) {
       throw new ApiError(
         403,
         "PRO_REQUIRED",

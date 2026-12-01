@@ -3,6 +3,14 @@ import type { UserPlan, UserProfileRecord } from "./types";
 export const FREE_AI_CALLS_PER_FLOCK = 10;
 export const FREE_MAX_TTL_HOURS = 24;
 export const PRO_MAX_TTL_HOURS = 720;
+export const PERMANENT_EXPIRES_AT = "9999-12-31T23:59:59.000Z";
+const PERMANENT_EXPIRY_THRESHOLD_MS = Date.UTC(3000, 0, 1);
+
+export function isPermanentExpiresAt(expiresAt: string | null | undefined): boolean {
+  if (!expiresAt) return false;
+  const ms = Date.parse(expiresAt);
+  return Number.isFinite(ms) && ms >= PERMANENT_EXPIRY_THRESHOLD_MS;
+}
 
 const ACTIVE_SUBSCRIPTION_STATUSES = new Set(["active", "trialing"]);
 

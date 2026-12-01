@@ -63,6 +63,7 @@ import { findShortcodeTrigger, saveRecentEmoji } from "@/lib/emojis";
 import { formatTimeRemaining } from "@/lib/formatters";
 import { LocaleToggle, useLocale } from "@/lib/i18n";
 import { buildRoomMentions } from "@/lib/mentions";
+import { isPermanentExpiresAt, PERMANENT_EXPIRES_AT } from "@/lib/plans";
 import {
   decodePollOption,
   encodePollOption,
@@ -177,8 +178,15 @@ function applyHostPatch(view: PublicCacheView, patch: HostPatchInput): PublicCac
   const clampOptHours = (hours: number) =>
     Math.max(0.25, Math.min(720, Math.round(hours * 4) / 4));
 
-  if (patch.extendHours !== undefined && Number.isFinite(patch.extendHours)) {
-    const baseMs = Number.isFinite(currentExpiryMs) ? Math.max(nowMs, currentExpiryMs) : nowMs;
+  if (patch.permanent === true) {
+    expiresAt = PERMANENT_EXPIRES_AT;
+    if (wasExpired && patch.isFrozen === undefined) isFrozen = false;
+  } else if (patch.extendHours !== undefined && Number.isFinite(patch.extendHours)) {
+    const currentIsPermanent = isPermanentExpiresAt(view.expiresAt);
+    const baseMs =
+      !currentIsPermanent && Number.isFinite(currentExpiryMs)
+        ? Math.max(nowMs, currentExpiryMs)
+        : nowMs;
     expiresAt = new Date(baseMs + clampOptHours(patch.extendHours) * 3_600_000).toISOString();
     if (wasExpired && patch.isFrozen === undefined) isFrozen = false;
   } else if (patch.ttlHours !== undefined && Number.isFinite(patch.ttlHours)) {
