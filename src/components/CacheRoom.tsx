@@ -20,8 +20,11 @@ import {
   Copy,
   Crown,
   Feather,
+  GitBranch,
   Home,
+  ImagePlus,
   KeyRound,
+  Link2,
   Lock,
   Moon,
   PenLine,
@@ -43,7 +46,11 @@ import { FlockLoader } from "./FlockLoader";
 import { FreezeCountdownBar } from "./FreezeCountdownBar";
 import { MentionText } from "./MentionText";
 import { PinGate } from "./PinGate";
+import { PostLinksPreview } from "./PostLinksPreview";
+import { ImageLightbox, type LightboxState } from "./PostMediaGallery";
+import { ScreenshotTray } from "./ScreenshotTray";
 import { SidebarQrCard, type PortalJoinEvent } from "./SidebarQrCard";
+import { SpinOffFlockModal } from "./SpinOffFlockModal";
 
 interface PortalFlight extends PortalJoinEvent {
   startX: number;
@@ -70,8 +77,19 @@ import { getAuthorColor, getSlugAccentColor } from "@/lib/colors";
 import { findShortcodeTrigger, saveRecentEmoji } from "@/lib/emojis";
 import { formatTimeRemaining } from "@/lib/formatters";
 import { LocaleToggle, useLocale } from "@/lib/i18n";
+import {
+  compressScreenshot,
+  extractImageFilesFromDataTransfer,
+  type PendingScreenshot,
+} from "@/lib/image-compress";
+import { extractPostLinks, hasPostLinks } from "@/lib/links";
 import { buildRoomMentions } from "@/lib/mentions";
-import { isPermanentExpiresAt, PERMANENT_EXPIRES_AT } from "@/lib/plans";
+import {
+  FREE_MAX_TTL_HOURS,
+  isPermanentExpiresAt,
+  PERMANENT_EXPIRES_AT,
+  PRO_MAX_TTL_HOURS,
+} from "@/lib/plans";
 import {
   decodePollOption,
   encodePollOption,
@@ -90,13 +108,16 @@ import {
 } from "@/lib/threads";
 import type { HostPatchInput } from "@/lib/store";
 import {
+  MAX_ATTACHMENTS_PER_POST,
   MAX_POST_LENGTH,
   MAX_SLOT_VOTERS,
   type AiOrganizeMode,
+  type FlockLinkPreview,
   type PinnedAiSummary,
   type PublicCacheView,
   type PublicSlotView,
   type PublicVoter,
+  type SlotAttachment,
 } from "@/lib/types";
 
 const AiOrganizePanel = dynamic(
@@ -122,7 +143,7 @@ function scrollToTopSmooth() {
   window.scrollTo({ top: 0, behavior: prefersReduced ? "auto" : "smooth" });
 }
 
-type SortMode = "mine" | "recent" | "votes";
+type SortMode = "mine" | "recent" | "votes" | "media" | "links";
 type RoomOverlay = "share" | "share-qr" | "host" | "compose";
 type RoomUpdate = (view: PublicCacheView) => PublicCacheView;
 type Message = [en: string, zh: string];
@@ -138,6 +159,10 @@ const ZH_API_ERRORS: Record<string, string> = {
   POLLS_DISABLED: "主持人已暂停发起新投票。",
   SLOT_NOT_FOUND: "找不到此帖子。",
   POST_NOT_FOUND: "找不到此帖子。",
+  MEDIA_TOO_LARGE: "截图过大（单张上限 3 MB）。",
+  UNSUPPORTED_MEDIA_TYPE: "仅支持 PNG、JPEG、WebP 或 GIF 图片。",
+  MEDIA_RATE_LIMITED: "上传截图太频繁，请稍后再试。",
+  SCHEMA_MIGRATION_REQUIRED: "请先在 Supabase 运行最新的 schema.sql 以启用截图附件。",
   PARENT_NOT_FOUND: "找不到要回复的帖子。",
   FORBIDDEN_POST: "只能编辑自己的帖子。",
   EMPTY_POST: "请先输入帖子内容。",
@@ -223,7 +248,10 @@ function applyHostPatch(view: PublicCacheView, patch: HostPatchInput): PublicCac
 }
 
 type ReplyTarget = { postId: string; rootId: string; displayName: string };
-type ReplyDraft = ReplyTarget & { content: string };
+type ReplyDraft = ReplyTarget & {
+  content: string;
+  screenshots: PendingScreenshot[];
+};
 type PostWriteResponse = {
   authorToken?: string;
   postId?: string;
@@ -318,6 +346,9 @@ function PostComposer({
   onChangePollChoice,
   onAddPollChoice,
   onRemovePollChoice,
+  screenshots = [],
+  onAddFiles,
+  onRemoveScreenshot,
   leftAccessory,
 }: {
   value: string;
@@ -333,12 +364,17 @@ function PostComposer({
   onChangePollChoice?: (index: number, next: string) => void;
   onAddPollChoice?: () => void;
   onRemovePollChoice?: (index: number) => void;
+  screenshots?: PendingScreenshot[];
+  onAddFiles?: (files: File[]) => void;
+  onRemoveScreenshot?: (localId: string) => void;
   leftAccessory?: React.ReactNode;
 }) {
   const { isZh } = useLocale();
   const ownRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const inputRef = textareaRef ?? ownRef;
   const [caretPos, setCaretPos] = useState(0);
+  const [dragActive, setDragActive] = useState(false);
   const [dismissedShortcodeKey, setDismissedShortcodeKey] = useState<string | null>(null);
   const [selectedShortcodeIdx, setSelectedShortcodeIdx] = useState(0);
   const isReply = Boolean(onCancel);
@@ -351,11 +387,12 @@ function PostComposer({
   const normalizedLength = value.replace(/\r\n/g, "\n").length;
   const isOverLimit = normalizedLength > MAX_POST_LENGTH;
   const validPollCount = pollOpen ? sanitizePollOptions(pollChoices).length : 0;
+  const hasContentOrMedia = Boolean(value.trim()) || screenshots.length > 0;
   const canSubmit =
     !pending &&
     !isOverLimit &&
-    Boolean(value.trim()) &&
-    (!pollOpen || validPollCount >= MIN_POLL_OPTIONS);
+    hasContentOrMedia &&
+    (!pollOpen || (Boolean(value.trim()) && validPollCount >= MIN_POLL_OPTIONS));
 
   const rawTrigger = useMemo(
     () => findShortcodeTrigger(value, caretPos, 6),
@@ -410,6 +447,28 @@ function PostComposer({
         event.preventDefault();
         if (canSubmit) onSubmit();
       }}
+      onDragOver={(event) => {
+        if (!onAddFiles || pending) return;
+        if (Array.from(event.dataTransfer.types).includes("Files")) {
+          event.preventDefault();
+          setDragActive(true);
+        }
+      }}
+      onDragLeave={() => setDragActive(false)}
+      onDrop={(event) => {
+        setDragActive(false);
+        if (!onAddFiles || pending) return;
+        const files = extractImageFilesFromDataTransfer(event.dataTransfer);
+        if (files.length > 0) {
+          event.preventDefault();
+          onAddFiles(files);
+        }
+      }}
+      className={
+        dragActive
+          ? "rounded-xl ring-2 ring-[var(--ink-primary)]/30 ring-offset-4 ring-offset-[var(--bg-card)]"
+          : undefined
+      }
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) return;
         if (shortcodeTrigger) {
@@ -467,10 +526,27 @@ function PostComposer({
         }}
         onClick={(event) => setCaretPos(event.currentTarget.selectionStart ?? value.length)}
         onKeyUp={(event) => setCaretPos(event.currentTarget.selectionStart ?? value.length)}
+        onPaste={(event) => {
+          if (!onAddFiles || pending) return;
+          const files = extractImageFilesFromDataTransfer(event.clipboardData);
+          if (files.length > 0) {
+            event.preventDefault();
+            onAddFiles(files);
+          }
+        }}
         aria-label={label}
         placeholder={label}
         className="block max-h-56 w-full resize-none bg-transparent text-base leading-relaxed text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)]/85 disabled:opacity-60 sm:text-[15px]"
       />
+
+      {screenshots.length > 0 && onRemoveScreenshot && (
+        <ScreenshotTray
+          items={screenshots}
+          onRemove={onRemoveScreenshot}
+          disabled={pending}
+          isZh={isZh}
+        />
+      )}
 
       {/* Lightweight :shortcode emoji suggestion strip */}
       {shortcodeTrigger && (
@@ -579,6 +655,43 @@ function PostComposer({
             compact={isReply}
             onSelect={(emoji) => insertEmojiAtCursor(emoji)}
           />
+          {onAddFiles && (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                className="hidden"
+                onChange={(event) => {
+                  const files = event.target.files ? Array.from(event.target.files) : [];
+                  if (files.length > 0) onAddFiles(files);
+                  event.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                disabled={pending || screenshots.length >= MAX_ATTACHMENTS_PER_POST}
+                onClick={() => fileInputRef.current?.click()}
+                aria-label={isZh ? "添加截图" : "Attach screenshot"}
+                title={
+                  isZh
+                    ? "添加截图（也可直接粘贴或拖拽图片）"
+                    : "Attach screenshot (or paste / drop image)"
+                }
+                className="inline-flex h-9 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-95 disabled:opacity-40 sm:h-8"
+              >
+                <ImagePlus className="h-4 w-4" />
+                {!isReply && (
+                  <span className="hidden sm:inline">
+                    {screenshots.length > 0
+                      ? `${isZh ? "截图" : "Image"} (${screenshots.length}/${MAX_ATTACHMENTS_PER_POST})`
+                      : (isZh ? "截图" : "Image")}
+                  </span>
+                )}
+              </button>
+            </>
+          )}
           {!isReply && onTogglePoll && (
             <button
               type="button"
@@ -600,7 +713,7 @@ function PostComposer({
           <span className="hidden truncate text-[11px] text-[var(--ink-muted)] sm:inline">
             {pollOpen && validPollCount < MIN_POLL_OPTIONS
               ? (isZh ? "至少填写 2 个选项" : "Add at least 2 choices")
-              : (isZh ? "修改会保留记录" : "Edits show history")}
+              : (isZh ? "支持粘贴截图 · 修改留痕" : "Paste screenshots · Edits show history")}
           </span>
         </div>
 
@@ -634,18 +747,35 @@ const RoomComposer = React.memo(function RoomComposer({
   pending,
   textareaRef,
   onSubmitPost,
+  onShowToast,
 }: {
   slug: string;
   votingEnabled: boolean;
   pending: boolean;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
-  onSubmitPost: (content: string, pollOptions?: string[]) => Promise<boolean>;
+  onSubmitPost: (
+    content: string,
+    pollOptions?: string[],
+    screenshots?: PendingScreenshot[]
+  ) => Promise<boolean>;
+  onShowToast?: (message: Message) => void;
 }) {
   const { isZh } = useLocale();
   const [content, setContent] = useState("");
   const [pollOpen, setPollOpen] = useState(false);
   const [pollChoices, setPollChoices] = useState<string[]>(["", ""]);
+  const [screenshots, setScreenshots] = useState<PendingScreenshot[]>([]);
+  const screenshotsRef = useRef<PendingScreenshot[]>([]);
+  screenshotsRef.current = screenshots;
   const effectivePollOpen = pollOpen && votingEnabled;
+
+  useEffect(() => {
+    return () => {
+      for (const shot of screenshotsRef.current) {
+        URL.revokeObjectURL(shot.previewUrl);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!votingEnabled) {
@@ -665,17 +795,60 @@ const RoomComposer = React.memo(function RoomComposer({
     });
   };
 
+  const handleAddFiles = async (files: File[]) => {
+    const remaining = MAX_ATTACHMENTS_PER_POST - screenshotsRef.current.length;
+    if (remaining <= 0) {
+      onShowToast?.([
+        `Up to ${MAX_ATTACHMENTS_PER_POST} screenshots per post.`,
+        `每条帖子最多附加 ${MAX_ATTACHMENTS_PER_POST} 张截图。`,
+      ]);
+      return;
+    }
+    const batch = files.slice(0, remaining);
+    const compressed: PendingScreenshot[] = [];
+    for (const file of batch) {
+      try {
+        compressed.push(await compressScreenshot(file));
+      } catch (err) {
+        onShowToast?.([
+          err instanceof Error ? err.message : "Could not process screenshot.",
+          "无法处理这张截图，请换一张重试。",
+        ]);
+      }
+    }
+    if (compressed.length > 0) {
+      setScreenshots((prev) => [...prev, ...compressed].slice(0, MAX_ATTACHMENTS_PER_POST));
+    }
+  };
+
+  const handleRemoveScreenshot = (localId: string) => {
+    setScreenshots((prev) => {
+      const target = prev.find((item) => item.localId === localId);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((item) => item.localId !== localId);
+    });
+  };
+
   const handleSubmit = () => {
     const draftContent = content;
     const activePollOptions = effectivePollOpen ? pollChoices : undefined;
+    const draftScreenshots = screenshots;
     setContent("");
+    setScreenshots([]);
     if (pollOpen) {
       setPollOpen(false);
       setPollChoices(["", ""]);
     }
-    void onSubmitPost(draftContent, activePollOptions).then((ok) => {
-      if (!ok) {
+    void onSubmitPost(draftContent, activePollOptions, draftScreenshots).then((ok) => {
+      if (ok) {
+        for (const shot of draftScreenshots) {
+          URL.revokeObjectURL(shot.previewUrl);
+        }
+      } else {
         setContent((current) => current || draftContent);
+        if (draftScreenshots.length > 0) {
+          setScreenshots((current) => (current.length > 0 ? current : draftScreenshots));
+        }
         if (activePollOptions) {
           setPollOpen(true);
           setPollChoices(activePollOptions);
@@ -694,7 +867,7 @@ const RoomComposer = React.memo(function RoomComposer({
       placeholder={
         effectivePollOpen
           ? (isZh ? "问大家一个问题…" : "Ask a question…")
-          : (isZh ? `在 /${slug} 说点什么…` : `What's happening in /${slug}?`)
+          : (isZh ? `在 /${slug} 说点什么，或粘贴截图…` : `What's happening in /${slug}? Paste screenshots or links…`)
       }
       pollOpen={effectivePollOpen}
       pollChoices={pollChoices}
@@ -712,6 +885,9 @@ const RoomComposer = React.memo(function RoomComposer({
           prev.length > MIN_POLL_OPTIONS ? prev.filter((_, i) => i !== idx) : prev
         )
       }
+      screenshots={screenshots}
+      onAddFiles={(files) => { void handleAddFiles(files); }}
+      onRemoveScreenshot={handleRemoveScreenshot}
     />
   );
 });
@@ -855,6 +1031,11 @@ function CacheRoomContent({ slug }: { slug: string }) {
   const sortTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [showAiGenerator, setShowAiGenerator] = useState(false);
   const [aiShelfExpanded, setAiShelfExpanded] = useState(true);
+  const [lightbox, setLightbox] = useState<LightboxState | null>(null);
+  const [spinOffSlot, setSpinOffSlot] = useState<PublicSlotView | null>(null);
+  const [linkPreviews, setLinkPreviews] = useState<Record<string, FlockLinkPreview>>({});
+  const requestedPreviewSlugsRef = useRef(new Set<string>());
+  const appHost = typeof window !== "undefined" ? window.location.hostname : null;
   const [editingPromptInline, setEditingPromptInline] = useState(false);
   const [inlinePromptDraft, setInlinePromptDraft] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
@@ -1334,13 +1515,15 @@ function CacheRoomContent({ slug }: { slug: string }) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (
-        e.key === "Escape" &&
-        !avatarPickerOpen &&
-        !auth.signInModalOpen &&
-        !auth.upgradeModalOpen
-      ) {
-        setOverlay(null);
+      if (e.key === "Escape") {
+        if (lightbox) return;
+        if (spinOffSlot) {
+          setSpinOffSlot(null);
+          return;
+        }
+        if (!avatarPickerOpen && !auth.signInModalOpen && !auth.upgradeModalOpen) {
+          setOverlay(null);
+        }
       }
       if ((e.metaKey || e.ctrlKey) && e.key === ".") {
         if (view?.isHost) {
@@ -1360,6 +1543,8 @@ function CacheRoomContent({ slug }: { slug: string }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     avatarPickerOpen,
+    lightbox,
+    spinOffSlot,
     auth.signInModalOpen,
     auth.upgradeModalOpen,
     view?.isHost,
@@ -1374,6 +1559,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
         content?: string;
         parentId?: string | null;
         pollOptions?: string[];
+        attachments?: SlotAttachment[];
         postId?: string;
         displayName?: string;
         avatarId?: string | null;
@@ -1412,17 +1598,58 @@ function CacheRoomContent({ slug }: { slug: string }) {
     [slug, buildAuthHeaders, showToast]
   );
 
+  const uploadPendingScreenshots = useCallback(
+    async (items: PendingScreenshot[]): Promise<SlotAttachment[] | null> => {
+      if (items.length === 0) return [];
+      const fallback: Message = ["Could not upload screenshot.", "未能上传截图。"];
+      try {
+        const uploaded = await Promise.all(
+          items.map(async (item) => {
+            const form = new FormData();
+            const ext = item.mime.split("/")[1] || "webp";
+            form.append("file", item.blob, `screenshot.${ext}`);
+            form.append("width", String(item.width));
+            form.append("height", String(item.height));
+            if (item.alt) form.append("alt", item.alt);
+
+            const res = await fetch(`/api/caches/${slug}/media`, {
+              method: "POST",
+              headers: buildAuthHeaders(),
+              body: form,
+            });
+            const data = await res.json();
+            if (!res.ok || !data?.attachment) {
+              throw apiMessage(data, fallback);
+            }
+            return data.attachment as SlotAttachment;
+          })
+        );
+        return uploaded;
+      } catch (err) {
+        if (Array.isArray(err) && err.length === 2) {
+          showToast(err as Message);
+        } else {
+          showToast(fallback);
+        }
+        return null;
+      }
+    },
+    [slug, buildAuthHeaders, showToast]
+  );
+
   const handleCreatePost = useCallback(
     async (
       content: string,
       parentId: string | null,
-      rawPollOptions?: string[]
+      rawPollOptions?: string[],
+      rawScreenshots?: PendingScreenshot[]
     ) => {
       const current = currentViewRef.current;
+      const screenshots = rawScreenshots ?? [];
       if (
         !current ||
         current.isFrozen ||
-        !content.trim() ||
+        (!content.trim() && screenshots.length === 0) ||
         content.replace(/\r\n/g, "\n").length > MAX_POST_LENGTH ||
         postingRef.current
       ) {
@@ -1437,6 +1664,18 @@ function CacheRoomContent({ slug }: { slug: string }) {
 
       postingRef.current = true;
       setPosting(true);
+
+      let uploadedAttachments: SlotAttachment[] = [];
+      if (screenshots.length > 0) {
+        const uploaded = await uploadPendingScreenshots(screenshots);
+        if (!uploaded) {
+          postingRef.current = false;
+          setPosting(false);
+          return false;
+        }
+        uploadedAttachments = uploaded;
+      }
+
       const tempId = `${LOCAL_POST_PREFIX}${++nextLocalPostId.current}`;
       const baseMs = Date.now();
       const createdAt = new Date(baseMs).toISOString();
@@ -1446,6 +1685,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
         authorId: current.me?.slotId ?? tempId,
         content,
         originalContent: content,
+        ...(uploadedAttachments.length > 0 ? { attachments: uploadedAttachments } : {}),
         parentId,
         editedAt: null,
         isPublished: true,
@@ -1470,6 +1710,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
             const optIso = new Date(baseMs + idx + 1).toISOString();
             return {
               ...optimisticSlot,
+              attachments: undefined,
               id: `${tempId}:opt:${idx}`,
               content: optContent,
               originalContent: optContent,
@@ -1511,6 +1752,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
             content,
             parentId: resolvedParentId,
             pollOptions: hasPoll ? cleanPollOptions : undefined,
+            attachments: uploadedAttachments.length > 0 ? uploadedAttachments : undefined,
             displayName: confirmed.me ? undefined : preferredName || undefined,
             avatarId: confirmed.me ? undefined : preferredAvatar || undefined,
           });
@@ -1537,18 +1779,18 @@ function CacheRoomContent({ slug }: { slug: string }) {
       setPosting(false);
       return posted;
     },
-    [preferredName, preferredAvatar, isZh, queueRoomUpdate, writePost]
+    [preferredName, preferredAvatar, isZh, queueRoomUpdate, writePost, uploadPendingScreenshots]
   );
 
   const submitRootPost = useCallback(
-    (content: string, pollOptions?: string[]) =>
-      handleCreatePost(content, null, pollOptions),
+    (content: string, pollOptions?: string[], screenshots?: PendingScreenshot[]) =>
+      handleCreatePost(content, null, pollOptions, screenshots),
     [handleCreatePost]
   );
 
   const submitModalPost = useCallback(
-    async (content: string, pollOptions?: string[]) => {
-      const ok = await handleCreatePost(content, null, pollOptions);
+    async (content: string, pollOptions?: string[], screenshots?: PendingScreenshot[]) => {
+      const ok = await handleCreatePost(content, null, pollOptions, screenshots);
       if (ok) setOverlay(null);
       return ok;
     },
@@ -1558,8 +1800,13 @@ function CacheRoomContent({ slug }: { slug: string }) {
   const submitReply = async (reply: ReplyDraft): Promise<boolean> => {
     if (postingRef.current) return false;
     setReplyingTo(null);
-    const ok = await handleCreatePost(reply.content, reply.postId);
-    if (ok) return true;
+    const ok = await handleCreatePost(reply.content, reply.postId, undefined, reply.screenshots);
+    if (ok) {
+      for (const shot of reply.screenshots) {
+        URL.revokeObjectURL(shot.previewUrl);
+      }
+      return true;
+    }
     setReplyingTo((current) => current ?? reply);
     return false;
   };
@@ -2354,6 +2601,93 @@ function CacheRoomContent({ slug }: { slug: string }) {
     [sortMode]
   );
 
+  const promptLinks = useMemo(
+    () =>
+      view?.prompt
+        ? extractPostLinks(view.prompt, { currentSlug: slug, appHost })
+        : { subFlocks: [], externalUrls: [] },
+    [view?.prompt, slug, appHost]
+  );
+
+  const trackedLinksSummary = useMemo(() => {
+    const subFlockSet = new Set<string>(promptLinks.subFlocks);
+    const externalMap = new Map<string, (typeof promptLinks.externalUrls)[number]>();
+    for (const item of promptLinks.externalUrls) {
+      externalMap.set(item.url, item);
+    }
+    for (const post of publishedPosts) {
+      if (isPollOptionContent(post.content) || !post.content) continue;
+      const extracted = extractPostLinks(post.content, { currentSlug: slug, appHost });
+      for (const s of extracted.subFlocks) subFlockSet.add(s);
+      for (const ext of extracted.externalUrls) {
+        if (!externalMap.has(ext.url)) externalMap.set(ext.url, ext);
+      }
+    }
+    return {
+      subFlocks: [...subFlockSet],
+      externalUrls: [...externalMap.values()],
+    };
+  }, [promptLinks, publishedPosts, slug, appHost]);
+
+  useEffect(() => {
+    requestedPreviewSlugsRef.current.clear();
+    setLinkPreviews({});
+  }, [slug]);
+
+  useEffect(() => {
+    const missing = trackedLinksSummary.subFlocks.filter(
+      (s) => !requestedPreviewSlugsRef.current.has(s)
+    );
+    if (missing.length === 0) return;
+
+    const batch = missing.slice(0, 12);
+    for (const s of batch) requestedPreviewSlugsRef.current.add(s);
+
+    let cancelled = false;
+    void fetch(`/api/caches/previews?slugs=${encodeURIComponent(batch.join(","))}`, {
+      cache: "no-store",
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { previews?: FlockLinkPreview[] } | null) => {
+        if (cancelled || !data?.previews) return;
+        setLinkPreviews((prev) => {
+          const next = { ...prev };
+          for (const item of data.previews ?? []) {
+            next[item.slug] = item;
+          }
+          return next;
+        });
+      })
+      .catch(() => {
+        for (const s of batch) requestedPreviewSlugsRef.current.delete(s);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [trackedLinksSummary.subFlocks]);
+
+  const { mediaThreadCount, linksThreadCount } = useMemo(() => {
+    let mediaCount = 0;
+    let linksCount = 0;
+    for (const thread of threads) {
+      const entries = [thread.root, ...thread.replies];
+      if (entries.some((entry) => (entry.attachments?.length ?? 0) > 0)) {
+        mediaCount += 1;
+      }
+      if (
+        entries.some(
+          (entry) =>
+            !isPollOptionContent(entry.content) &&
+            hasPostLinks(entry.content, { currentSlug: slug, appHost })
+        )
+      ) {
+        linksCount += 1;
+      }
+    }
+    return { mediaThreadCount: mediaCount, linksThreadCount: linksCount };
+  }, [threads, slug, appHost]);
+
   const visibleThreads = useMemo(() => {
     const query = deferredSearchQuery.trim().toLowerCase();
     const matches = (slot: PublicSlotView) => {
@@ -2361,13 +2695,31 @@ function CacheRoomContent({ slug }: { slug: string }) {
       const body = isPollOptionContent(slot.content)
         ? decodePollOption(slot.content)
         : slot.content;
-      return body.toLowerCase().includes(query);
+      if (body.toLowerCase().includes(query)) return true;
+      if (slot.attachments?.some((att) => att.alt?.toLowerCase().includes(query))) return true;
+      return false;
     };
     const matchesAuthor = (slot: PublicSlotView) =>
       !activeAuthorFilter || (slot.authorId ?? slot.id) === activeAuthorFilter;
 
     return threads.filter((thread) => {
       if (activeSort === "mine" && !thread.isMine) return false;
+      if (activeSort === "media") {
+        const hasMedia =
+          (thread.root.attachments?.length ?? 0) > 0 ||
+          thread.replies.some((reply) => (reply.attachments?.length ?? 0) > 0);
+        if (!hasMedia) return false;
+      }
+      if (activeSort === "links") {
+        const hasLinks =
+          hasPostLinks(thread.root.content, { currentSlug: slug, appHost }) ||
+          thread.replies.some(
+            (reply) =>
+              !isPollOptionContent(reply.content) &&
+              hasPostLinks(reply.content, { currentSlug: slug, appHost })
+          );
+        if (!hasLinks) return false;
+      }
       if (activeAuthorFilter && !matchesAuthor(thread.root) && !thread.replies.some(matchesAuthor)) {
         return false;
       }
@@ -2381,7 +2733,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
       if (activeSort === "votes" && a.topVotes !== b.topVotes) return b.topVotes - a.topVotes;
       return b.latestActivity - a.latestActivity;
     });
-  }, [activeAuthorFilter, activeSort, deferredSearchQuery, threads]);
+  }, [activeAuthorFilter, activeSort, deferredSearchQuery, threads, slug, appHost]);
 
   useLayoutEffect(() => {
     const firstRects = pendingFlipRef.current;
@@ -2582,18 +2934,172 @@ function CacheRoomContent({ slug }: { slug: string }) {
         next.delete(rootId);
         return next;
       });
-      setReplyingTo((current) =>
-        current?.postId === slotId
+      setReplyingTo((current) => {
+        if (current) {
+          for (const shot of current.screenshots) {
+            URL.revokeObjectURL(shot.previewUrl);
+          }
+        }
+        return current?.postId === slotId
           ? null
           : {
               postId: slotId,
               rootId,
               displayName,
               content: "",
-            }
-      );
+              screenshots: [],
+            };
+      });
     },
     []
+  );
+
+  const handleCancelReply = useCallback(() => {
+    setReplyingTo((current) => {
+      if (current) {
+        for (const shot of current.screenshots) {
+          URL.revokeObjectURL(shot.previewUrl);
+        }
+      }
+      return null;
+    });
+  }, []);
+
+  const handleAddReplyFiles = useCallback(
+    async (files: File[]) => {
+      const currentCount = replyingTo?.screenshots.length ?? 0;
+      const remaining = MAX_ATTACHMENTS_PER_POST - currentCount;
+      if (remaining <= 0) {
+        showToast([
+          `Up to ${MAX_ATTACHMENTS_PER_POST} screenshots per reply.`,
+          `每条回复最多附加 ${MAX_ATTACHMENTS_PER_POST} 张截图。`,
+        ]);
+        return;
+      }
+      const compressed: PendingScreenshot[] = [];
+      for (const file of files.slice(0, remaining)) {
+        try {
+          compressed.push(await compressScreenshot(file));
+        } catch (err) {
+          showToast([
+            err instanceof Error ? err.message : "Could not process screenshot.",
+            "无法处理这张截图，请换一张重试。",
+          ]);
+        }
+      }
+      if (compressed.length === 0) return;
+      setReplyingTo((curr) => {
+        if (!curr) {
+          for (const shot of compressed) URL.revokeObjectURL(shot.previewUrl);
+          return null;
+        }
+        return {
+          ...curr,
+          screenshots: [...curr.screenshots, ...compressed].slice(0, MAX_ATTACHMENTS_PER_POST),
+        };
+      });
+    },
+    [replyingTo?.screenshots.length, showToast]
+  );
+
+  const handleRemoveReplyScreenshot = useCallback((localId: string) => {
+    setReplyingTo((curr) => {
+      if (!curr) return null;
+      const target = curr.screenshots.find((item) => item.localId === localId);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return {
+        ...curr,
+        screenshots: curr.screenshots.filter((item) => item.localId !== localId),
+      };
+    });
+  }, []);
+
+  const handleOpenLightbox = useCallback(
+    (items: { url: string; alt: string }[], startIndex: number) => {
+      setLightbox({ items, index: startIndex });
+    },
+    []
+  );
+
+  const handleCreateSubFlock = useCallback(
+    async (options: { prompt: string; ttlHours: number; inheritPin: boolean }) => {
+      const source = spinOffSlot;
+      const current = currentViewRef.current;
+      if (!source || !current) return;
+
+      const parentCreds = loadCacheCredentials(slug);
+      const pinToUse =
+        options.inheritPin && current.hasPin && parentCreds.pin
+          ? parentCreds.pin
+          : undefined;
+
+      const res = await fetch("/api/caches", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: options.prompt,
+          ttlHours: options.ttlHours,
+          pin: pinToUse,
+          displayName: preferredName || current.me?.displayName || undefined,
+          avatarId: preferredAvatar || current.me?.avatarId || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        const msg = apiMessage(data, ["Could not create sub-flock.", "创建子讨论失败。"]);
+        throw new Error(msg[isZh ? 1 : 0]);
+      }
+
+      const createdSlug = data.slug as string;
+      const createdView = data.view as PublicCacheView | undefined;
+      saveCacheCredentials(createdSlug, {
+        hostToken: data.hostToken,
+        authorToken: data.authorToken,
+        ...(pinToUse ? { pin: pinToUse } : {}),
+      });
+
+      const origin = typeof window !== "undefined" ? window.location.origin : "";
+      const subUrl = origin ? `${origin}/${createdSlug}` : `/${createdSlug}`;
+      const label = options.prompt.trim();
+      const replyLine = isZh
+        ? `已开启子讨论${label ? `：${label}` : ""}\n${subUrl}`
+        : `Spun off sub-flock${label ? `: ${label}` : ""}\n${subUrl}`;
+
+      if (createdView) {
+        requestedPreviewSlugsRef.current.add(createdSlug);
+        setLinkPreviews((prev) => ({
+          ...prev,
+          [createdSlug]: {
+            slug: createdSlug,
+            exists: true,
+            hasPin: createdView.hasPin,
+            isFrozen: createdView.isFrozen,
+            ...(createdView.hasPin
+              ? {}
+              : {
+                  prompt: createdView.prompt,
+                  postCount: 0,
+                  participantCount: createdView.participantCount,
+                  expiresAt: createdView.expiresAt,
+                }),
+          },
+        }));
+      }
+
+      const posted = await handleCreatePost(replyLine, source.id);
+      if (posted) {
+        showToast([
+          `Sub-flock /${createdSlug} created and linked!`,
+          `子讨论 /${createdSlug} 已创建并关联！`,
+        ]);
+      } else {
+        showToast([
+          `Created /${createdSlug} (could not auto-post reply).`,
+          `已创建 /${createdSlug}（未能自动附带回复）。`,
+        ]);
+      }
+    },
+    [spinOffSlot, slug, preferredName, preferredAvatar, isZh, handleCreatePost, showToast]
   );
 
   const handleToggleHideSlot = useCallback(
@@ -2745,10 +3251,27 @@ function CacheRoomContent({ slug }: { slug: string }) {
         : (isZh ? "已登录" : "Signed in")
     : (isZh ? "访客" : "Guest");
 
-  const sortTabs = [
-    { id: "recent" as const, label: isZh ? "最新" : "Latest" },
-    { id: "votes" as const, label: isZh ? "热门" : "Top" },
-    { id: "mine" as const, label: isZh ? "我的" : "Mine" },
+  const sortTabs: Array<{ id: SortMode; label: string; count?: number }> = [
+    { id: "recent", label: isZh ? "最新" : "Latest" },
+    { id: "votes", label: isZh ? "热门" : "Top" },
+    ...(mediaThreadCount > 0 || activeSort === "media"
+      ? [{ id: "media" as const, label: isZh ? "图片" : "Media", count: mediaThreadCount }]
+      : []),
+    ...(linksThreadCount > 0 ||
+    trackedLinksSummary.subFlocks.length > 0 ||
+    trackedLinksSummary.externalUrls.length > 0 ||
+    activeSort === "links"
+      ? [
+          {
+            id: "links" as const,
+            label: isZh ? "链接" : "Links",
+            count:
+              trackedLinksSummary.subFlocks.length +
+              trackedLinksSummary.externalUrls.length,
+          },
+        ]
+      : []),
+    { id: "mine", label: isZh ? "我的" : "Mine" },
   ];
 
   const focusDesktopComposer = () => {
@@ -2778,6 +3301,10 @@ function CacheRoomContent({ slug }: { slug: string }) {
     return (
       <AuthorCard
         key={key}
+        slug={view.slug}
+        mediaToken={view.mediaToken}
+        appHost={appHost}
+        linkPreviews={linkPreviews}
         slot={slot}
         rootId={rootId}
         pollOptions={opts?.pollOptions}
@@ -2796,6 +3323,8 @@ function CacheRoomContent({ slug }: { slug: string }) {
         isReplying={activeReply?.postId === slot.id}
         onAvatarClick={slot.isMine && canChangeAvatar ? openAvatarPicker : undefined}
         onReplySlot={canReply ? handleReplySlot : undefined}
+        onSpinOffSlot={canReply && !view.isFrozen ? setSpinOffSlot : undefined}
+        onOpenLightbox={handleOpenLightbox}
         onToggleCollapseReplies={opts?.onToggleCollapseReplies}
         onSaveRedline={isPending ? undefined : handleSaveRedline}
         onToggleVote={handleToggleVote}
@@ -2846,8 +3375,11 @@ function CacheRoomContent({ slug }: { slug: string }) {
               value={activeReply.content}
               onChange={(content) => setReplyingTo({ ...activeReply, content })}
               onSubmit={() => { void submitReply(activeReply); }}
-              onCancel={() => setReplyingTo(null)}
+              onCancel={handleCancelReply}
               pending={posting}
+              screenshots={activeReply.screenshots}
+              onAddFiles={(files) => { void handleAddReplyFiles(files); }}
+              onRemoveScreenshot={handleRemoveReplyScreenshot}
             />
           </div>
         </div>
@@ -3331,13 +3863,18 @@ function CacheRoomContent({ slug }: { slug: string }) {
                     className="relative flex h-11 items-center justify-center text-sm transition hover:bg-[var(--bg-subtle)]/50"
                   >
                     <span
-                      className={
+                      className={`inline-flex items-center gap-1 ${
                         active
                           ? "font-bold text-[var(--ink-primary)] transition-colors duration-200"
                           : "font-medium text-[var(--ink-muted)] transition-colors duration-200"
-                      }
+                      }`}
                     >
-                      {tab.label}
+                      <span>{tab.label}</span>
+                      {typeof tab.count === "number" && tab.count > 0 && (
+                        <span className="font-mono-code text-[11px] font-medium tabular-nums opacity-65">
+                          {tab.count}
+                        </span>
+                      )}
                     </span>
                   </button>
                 );
@@ -3575,6 +4112,15 @@ function CacheRoomContent({ slug }: { slug: string }) {
                   {isZh ? "+ 添加置顶话题或提问" : "+ Add a pinned topic or question"}
                 </button>
               ) : null}
+              {!editingPromptInline &&
+                (promptLinks.subFlocks.length > 0 || promptLinks.externalUrls.length > 0) && (
+                  <PostLinksPreview
+                    subFlocks={promptLinks.subFlocks}
+                    externalUrls={promptLinks.externalUrls}
+                    previewsBySlug={linkPreviews}
+                    isZh={isZh}
+                  />
+                )}
             </div>
           )}
 
@@ -3642,11 +4188,42 @@ function CacheRoomContent({ slug }: { slug: string }) {
                     pending={posting}
                     textareaRef={composerRef}
                     onSubmitPost={submitRootPost}
+                    onShowToast={showToast}
                   />
                 </div>
               </div>
             </section>
           )}
+
+          {/* Tracked Sub-Flocks & Links Directory (shown on Links tab) */}
+          {activeSort === "links" &&
+            (trackedLinksSummary.subFlocks.length > 0 ||
+              trackedLinksSummary.externalUrls.length > 0) && (
+              <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/25 px-3.5 py-3 sm:px-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
+                    {trackedLinksSummary.subFlocks.length > 0 ? (
+                      <GitBranch className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                    ) : (
+                      <Link2 className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                    )}
+                    {isZh
+                      ? "本群关联的子讨论与链接"
+                      : "Tracked sub-flocks & links"}
+                  </span>
+                  <span className="font-mono-code text-[11px] tabular-nums text-[var(--ink-muted)]">
+                    {trackedLinksSummary.subFlocks.length +
+                      trackedLinksSummary.externalUrls.length}
+                  </span>
+                </div>
+                <PostLinksPreview
+                  subFlocks={trackedLinksSummary.subFlocks}
+                  externalUrls={trackedLinksSummary.externalUrls}
+                  previewsBySlug={linkPreviews}
+                  isZh={isZh}
+                />
+              </div>
+            )}
 
           {/* Active Author Filter Banner */}
           {selectedParticipant && (
@@ -4238,6 +4815,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
                   votingEnabled={view.votingEnabled}
                   pending={posting}
                   onSubmitPost={submitModalPost}
+                  onShowToast={showToast}
                 />
               </div>
             </div>
@@ -4251,6 +4829,37 @@ function CacheRoomContent({ slug }: { slug: string }) {
           displayName={myName}
           onSelect={handleSelectAvatar}
           onClose={() => setAvatarPickerOpen(false)}
+        />
+      )}
+      {lightbox && (
+        <ImageLightbox
+          state={lightbox}
+          onClose={() => setLightbox(null)}
+          onChangeIndex={(index) =>
+            setLightbox((curr) => (curr ? { ...curr, index } : null))
+          }
+          isZh={isZh}
+        />
+      )}
+      {spinOffSlot && (
+        <SpinOffFlockModal
+          sourceAuthor={spinOffSlot.displayName}
+          initialPrompt={
+            spinOffSlot.content
+              .replace(/\s+/g, " ")
+              .trim()
+              .slice(0, 140) ||
+            (isZh
+              ? `来自 /${view.slug} 的子讨论`
+              : `Sub-discussion from /${view.slug}`)
+          }
+          parentHasPin={view.hasPin}
+          canInheritPin={Boolean(loadCacheCredentials(slug).pin)}
+          defaultTtlHours={24}
+          maxTtlHours={auth.isPro ? PRO_MAX_TTL_HOURS : FREE_MAX_TTL_HOURS}
+          isZh={isZh}
+          onClose={() => setSpinOffSlot(null)}
+          onSubmit={handleCreateSubFlock}
         />
       )}
       {(overlay === "share" || overlay === "share-qr") && (

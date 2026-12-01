@@ -1,4 +1,34 @@
 export const MAX_POST_LENGTH = 500;
+export const MAX_ATTACHMENTS_PER_POST = 4;
+export const MAX_MEDIA_BYTES = 3 * 1024 * 1024;
+
+export type AllowedImageMime =
+  | "image/webp"
+  | "image/png"
+  | "image/jpeg"
+  | "image/gif";
+
+export interface SlotAttachment {
+  id: string;
+  kind: "image";
+  mime: AllowedImageMime;
+  width?: number;
+  height?: number;
+  sizeBytes?: number;
+  alt?: string;
+}
+
+export interface FlockLinkPreview {
+  slug: string;
+  exists: boolean;
+  hasPin?: boolean;
+  prompt?: string;
+  postCount?: number;
+  participantCount?: number;
+  isFrozen?: boolean;
+  expiresAt?: string;
+  updatedAt?: string;
+}
 
 export type AuthorColorId =
   | "terracotta"
@@ -101,6 +131,7 @@ export interface SlotRecord {
   avatarId?: string | null;
   content: string;
   originalContent: string | null;
+  attachments?: SlotAttachment[];
   parentId: string | null;
   editedAt: string | null;
   isHost: boolean;
@@ -146,6 +177,7 @@ export interface PublicSlotView {
   avatarId?: string | null;
   content: string;
   originalContent: string | null;
+  attachments?: SlotAttachment[];
   parentId: string | null;
   editedAt: string | null;
   isPublished: boolean;
@@ -181,6 +213,8 @@ export interface PublicCacheView {
   pinnedAiSummary: PinnedAiSummary | null;
   /** All host-published AI recaps (newest first), publicly browsable at the top of the flock. */
   aiRecaps?: PinnedAiSummary[];
+  /** Signed room-scoped media capability token (emitted only for PIN-gated flocks so <img> can load safely). */
+  mediaToken?: string;
   aiCallsUsed?: number;
   aiCallsLimit?: number | null;
   expiresAt: string;

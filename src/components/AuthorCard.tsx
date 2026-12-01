@@ -8,6 +8,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  GitBranch,
   Heart,
   MessageCircle,
   Pencil,
@@ -15,18 +16,30 @@ import {
 import { getAuthorColor } from "@/lib/colors";
 import { formatRelativeTime } from "@/lib/formatters";
 import { useLocale } from "@/lib/i18n";
+import { extractPostLinks } from "@/lib/links";
 import { computePollSummary } from "@/lib/polls";
 import { hasRedlineEdits } from "@/lib/redline";
 import type { MentionTarget } from "@/lib/mentions";
-import { MAX_POST_LENGTH, type PublicSlotView, type PublicVoter } from "@/lib/types";
+import {
+  MAX_POST_LENGTH,
+  type FlockLinkPreview,
+  type PublicSlotView,
+  type PublicVoter,
+} from "@/lib/types";
 import { AvatarBadge } from "./AvatarBadge";
 import { CharLimitIndicator } from "./CharLimitIndicator";
 import { EmojiPickerButton } from "./EmojiPickerButton";
 import { MentionText } from "./MentionText";
 import { MorphText } from "./MorphText";
+import { PostLinksPreview } from "./PostLinksPreview";
+import { PostMediaGallery } from "./PostMediaGallery";
 import { RedlineText } from "./RedlineText";
 
 interface AuthorCardProps {
+  slug: string;
+  mediaToken?: string;
+  appHost?: string | null;
+  linkPreviews?: Record<string, FlockLinkPreview>;
   slot: PublicSlotView;
   rootId?: string;
   pollOptions?: readonly PublicSlotView[];
@@ -46,6 +59,8 @@ interface AuthorCardProps {
   onAvatarClick?: () => void;
   onReplyClick?: () => void;
   onReplySlot?: (slotId: string, rootId: string, displayName: string) => void;
+  onSpinOffSlot?: (slot: PublicSlotView) => void;
+  onOpenLightbox?: (items: { url: string; alt: string }[], startIndex: number) => void;
   onToggleCollapseReplies?: (slotId: string) => void;
   onSaveRedline?: (postId: string, nextContent: string) => Promise<boolean>;
   onToggleVote: (slotId: string) => void;
@@ -130,6 +145,10 @@ function VoterAvatarStack({
 }
 
 export const AuthorCard = React.memo(function AuthorCard({
+  slug,
+  mediaToken,
+  appHost,
+  linkPreviews,
   slot,
   rootId,
   pollOptions = [],
@@ -149,6 +168,8 @@ export const AuthorCard = React.memo(function AuthorCard({
   onAvatarClick,
   onReplyClick,
   onReplySlot,
+  onSpinOffSlot,
+  onOpenLightbox,
   onToggleCollapseReplies,
   onSaveRedline,
   onToggleVote,
@@ -158,6 +179,10 @@ export const AuthorCard = React.memo(function AuthorCard({
   const { locale, isZh } = useLocale();
   const { hex } = getAuthorColor(slot.colorId);
   const [draft, setDraft] = useState<string | null>(null);
+  const extractedLinks = useMemo(
+    () => extractPostLinks(slot.content, { appHost, currentSlug: slug }),
+    [slot.content, appHost, slug]
+  );
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
   const [likeBurstKey, setLikeBurstKey] = useState(0);
@@ -621,21 +646,51 @@ export const AuthorCard = React.memo(function AuthorCard({
                 </div>
               </form>
             ) : (
-              <MorphText
-                text={slot.content}
-                mentions={mentions}
-                animateOnMount={isNew}
-                className={bodyTextClass}
-              >
-                <RedlineText
-                  originalContent={slot.originalContent}
-                  content={slot.content}
+              (slot.content.trim().length > 0 || slot.originalContent) && (
+                <MorphText
+                  text={slot.content}
                   mentions={mentions}
+                  animateOnMount={isNew}
                   className={bodyTextClass}
-                />
-              </MorphText>
+                >
+                  <RedlineText
+                    originalContent={slot.originalContent}
+                    content={slot.content}
+                    mentions={mentions}
+                    className={bodyTextClass}
+                  />
+                </MorphText>
+              )
             )}
           </div>
+
+          {/* Attached Screenshots */}
+          {!isEditing &&
+            !slot.isMasked &&
+            slot.attachments &&
+            slot.attachments.length > 0 &&
+            onOpenLightbox && (
+              <PostMediaGallery
+                slug={slug}
+                attachments={slot.attachments}
+                mediaToken={mediaToken}
+                onOpenLightbox={onOpenLightbox}
+                isZh={isZh}
+              />
+            )}
+
+          {/* Sub-Flock Live Cards & External URL Chips */}
+          {!isEditing &&
+            !slot.isMasked &&
+            (extractedLinks.subFlocks.length > 0 ||
+              extractedLinks.externalUrls.length > 0) && (
+              <PostLinksPreview
+                subFlocks={extractedLinks.subFlocks}
+                externalUrls={extractedLinks.externalUrls}
+                previewsBySlug={linkPreviews ?? {}}
+                isZh={isZh}
+              />
+            )}
 
           {/* Inline Live Poll Card */}
           {pollSummary && !isEditing && (
@@ -884,6 +939,27 @@ export const AuthorCard = React.memo(function AuthorCard({
                   />
                   <span className={`hidden sm:inline ${isReply ? "text-[10.5px]" : "text-[11px]"}`}>
                     {isZh ? "编辑" : "Edit"}
+                  </span>
+                </button>
+              )}
+
+              {/* Spin off sub-flock */}
+              {!isFrozen && !slot.isHidden && onSpinOffSlot && (
+                <button
+                  type="button"
+                  onClick={() => onSpinOffSlot(slot)}
+                  title={isZh ? "基于此发言开启子讨论群" : "Spin off a sub-flock from this post"}
+                  aria-label={isZh ? "开启子讨论" : "Spin off sub-flock"}
+                  className={`inline-flex items-center gap-1 rounded-full transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-95 ${
+                    isReply ? "h-9 px-2 text-[11px] sm:h-7 sm:px-1.5" : "h-9 px-2.5 text-xs sm:h-8 sm:px-2"
+                  }`}
+                >
+                  <GitBranch
+                    aria-hidden="true"
+                    className={isReply ? "size-[13.5px]" : "size-[15px]"}
+                  />
+                  <span className={`hidden sm:inline ${isReply ? "text-[10.5px]" : "text-[11px]"}`}>
+                    {isZh ? "子讨论" : "Sub-flock"}
                   </span>
                 </button>
               )}

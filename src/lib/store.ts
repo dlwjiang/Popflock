@@ -5,7 +5,15 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { isAiConfigured } from "./ai";
 import { sanitizeAvatarId } from "./avatars";
 import { pickNextColorId } from "./colors";
-import { generateToken, hashPin, hashSecret, safeHashEqual } from "./crypto";
+import {
+  generateToken,
+  hashPin,
+  hashSecret,
+  safeHashEqual,
+  signMediaToken,
+  verifyMediaToken,
+} from "./crypto";
+import { deleteCacheMediaFolder, sanitizeAttachments } from "./media-store";
 import {
   FREE_AI_CALLS_PER_FLOCK,
   FREE_MAX_TTL_HOURS,
@@ -25,10 +33,12 @@ import {
   MAX_SLOT_VOTERS,
   type AuthorColorId,
   type CacheRecord,
+  type FlockLinkPreview,
   type PinnedAiSummary,
   type PublicCacheView,
   type PublicSlotView,
   type PublicVoter,
+  type SlotAttachment,
   type SlotRecord,
   type UserCacheSummary,
   type UserPlan,
@@ -115,6 +125,7 @@ export interface CreatePostInput extends JoinCacheInput {
   content: string;
   parentId?: string | null;
   pollOptions?: string[];
+  attachments?: SlotAttachment[];
 }
 
 export interface CreatePostResult extends UpdateSlotResult {
@@ -150,7 +161,7 @@ interface RawCacheBundle {
 type SlotPatch = Partial<
   Pick<
     SlotRecord,
-    "content" | "originalContent" | "parentId" | "editedAt" |
+    "content" | "originalContent" | "attachments" | "parentId" | "editedAt" |
       "isAgent" | "isHidden" | "createdAt" | "updatedAt"
   >
 >;
@@ -855,6 +866,7 @@ interface DbSlotRow {
   color_id: string;
   content: string;
   original_content: string | null;
+  attachments?: SlotAttachment[] | null;
   parent_id: string | null;
   edited_at: string | null;
   is_host: boolean;
@@ -954,6 +966,7 @@ function mapDbCache(row: DbCacheRow): CacheRecord {
 
 function mapDbSlot(row: DbSlotRow): SlotRecord {
   const { colorId, avatarId } = decodeDbColorAvatar(row.color_id);
+  const attachments = sanitizeAttachments(row.attachments);
   return {
     id: row.id,
     cacheSlug: row.cache_slug,
@@ -964,6 +977,7 @@ function mapDbSlot(row: DbSlotRow): SlotRecord {
     avatarId,
     content: row.content,
     originalContent: row.original_content ?? null,
+    ...(attachments.length > 0 ? { attachments } : {}),
     parentId: row.parent_id ?? null,
     editedAt: row.edited_at ?? null,
     isHost: row.is_host,
@@ -974,7 +988,11 @@ function mapDbSlot(row: DbSlotRow): SlotRecord {
   };
 }
 
-function toDbSlot(slot: SlotRecord, includeUserId = true): DbSlotRow {
+function toDbSlot(
+  slot: SlotRecord,
+  includeUserId = true,
+  includeAttachments = true
+): DbSlotRow {
   const row: DbSlotRow = {
     id: slot.id,
     cache_slug: slot.cacheSlug,
@@ -993,6 +1011,9 @@ function toDbSlot(slot: SlotRecord, includeUserId = true): DbSlotRow {
   };
   if (includeUserId && slot.userId) {
     row.user_id = slot.userId;
+  }
+  if (includeAttachments && slot.attachments && slot.attachments.length > 0) {
+    row.attachments = slot.attachments;
   }
   return row;
 }
@@ -1028,6 +1049,8 @@ const PROFILE_COLUMNS =
   "id, display_name, avatar_id, plan, stripe_customer_id, stripe_subscription_id, subscription_status, current_period_end, updated_at";
 const PROFILE_COLUMNS_LEGACY = "id, display_name, avatar_id, updated_at";
 const SLOT_COLUMNS =
+  "id, cache_slug, author_token_hash, user_id, display_name, color_id, content, original_content, attachments, parent_id, edited_at, is_host, is_agent, is_hidden, created_at, updated_at";
+const SLOT_COLUMNS_NO_ATTACHMENTS =
   "id, cache_slug, author_token_hash, user_id, display_name, color_id, content, original_content, parent_id, edited_at, is_host, is_agent, is_hidden, created_at, updated_at";
 const SLOT_COLUMNS_LEGACY =
   "id, cache_slug, author_token_hash, display_name, color_id, content, original_content, parent_id, edited_at, is_host, is_agent, is_hidden, created_at, updated_at";
@@ -1097,16 +1120,28 @@ class SupabaseCacheBackend implements CacheBackend {
           .order("id", { ascending: true })
           .range(from, from + pageSize - 1);
         if (error && columns === SLOT_COLUMNS && isMissingSchemaError(error)) {
-          columns = SLOT_COLUMNS_LEGACY;
-          const retry = await this.db
+          columns = SLOT_COLUMNS_NO_ATTACHMENTS;
+          const retry1 = await this.db
             .from("geocache_slots")
             .select(columns)
             .eq("cache_slug", slug)
             .order("created_at", { ascending: true })
             .order("id", { ascending: true })
             .range(from, from + pageSize - 1);
-          data = retry.data;
-          error = retry.error;
+          data = retry1.data;
+          error = retry1.error;
+          if (error && isMissingSchemaError(error)) {
+            columns = SLOT_COLUMNS_LEGACY;
+            const retry2 = await this.db
+              .from("geocache_slots")
+              .select(columns)
+              .eq("cache_slug", slug)
+              .order("created_at", { ascending: true })
+              .order("id", { ascending: true })
+              .range(from, from + pageSize - 1);
+            data = retry2.data;
+            error = retry2.error;
+          }
         }
         if (error) {
           throw new ApiError(500, "DB_ERROR", `Supabase slot error: ${error.message}`);
@@ -1218,14 +1253,24 @@ class SupabaseCacheBackend implements CacheBackend {
 
   async insertSlots(slots: SlotRecord[]): Promise<void> {
     if (slots.length === 0) return;
-    const rowsWithUser = slots.map((slot) => toDbSlot(slot, true));
+    const hasAnyAttachments = slots.some((s) => (s.attachments?.length ?? 0) > 0);
+    const rowsWithUser = slots.map((slot) => toDbSlot(slot, true, true));
     let { error } = await this.db.from("geocache_slots").insert(rowsWithUser);
 
-    if (error && slots.some((s) => s.userId) && isMissingSchemaError(error)) {
-      const retry = await this.db
-        .from("geocache_slots")
-        .insert(slots.map((slot) => toDbSlot(slot, false)));
-      error = retry.error;
+    if (error && isMissingSchemaError(error)) {
+      if (hasAnyAttachments && error.message.includes("attachments")) {
+        throw new ApiError(
+          500,
+          "SCHEMA_MIGRATION_REQUIRED",
+          "Run the latest supabase/schema.sql migration to add the attachments column on geocache_slots."
+        );
+      }
+      if (slots.some((s) => s.userId)) {
+        const retry = await this.db
+          .from("geocache_slots")
+          .insert(slots.map((slot) => toDbSlot(slot, false, hasAnyAttachments)));
+        error = retry.error;
+      }
     }
 
     if (error) {
@@ -1250,6 +1295,9 @@ class SupabaseCacheBackend implements CacheBackend {
     const dbPatch: Record<string, unknown> = {};
     if (patch.content !== undefined) dbPatch.content = patch.content;
     if (patch.originalContent !== undefined) dbPatch.original_content = patch.originalContent;
+    if (patch.attachments !== undefined) {
+      dbPatch.attachments = patch.attachments.length > 0 ? patch.attachments : null;
+    }
     if (patch.parentId !== undefined) dbPatch.parent_id = patch.parentId;
     if (patch.editedAt !== undefined) dbPatch.edited_at = patch.editedAt;
     if (patch.isAgent !== undefined) dbPatch.is_agent = patch.isAgent;
@@ -1864,11 +1912,19 @@ async function loadActiveBundle(
 }
 
 function isPublished(slot: SlotRecord): boolean {
-  return slot.originalContent !== null || slot.content.trim().length > 0;
+  return (
+    slot.originalContent !== null ||
+    slot.content.trim().length > 0 ||
+    (slot.attachments !== undefined && slot.attachments.length > 0)
+  );
 }
 
 function isEmptyAnchor(slot: SlotRecord): boolean {
-  return slot.originalContent === null && slot.content.length === 0;
+  return (
+    slot.originalContent === null &&
+    slot.content.length === 0 &&
+    (!slot.attachments || slot.attachments.length === 0)
+  );
 }
 
 function resolveIdentity(bundle: RawCacheBundle, auth: AuthContext) {
@@ -2103,6 +2159,9 @@ function buildPublicView(
       avatarId: anchor?.avatarId ?? slot.avatarId ?? null,
       content: slot.content,
       originalContent: slot.originalContent,
+      ...(slot.attachments && slot.attachments.length > 0
+        ? { attachments: slot.attachments }
+        : {}),
       parentId: slot.parentId,
       editedAt: slot.editedAt,
       isPublished: isPublished(slot),
@@ -2154,6 +2213,15 @@ function buildPublicView(
     participantCount: authorAnchors.size,
     pinnedAiSummary: unpackAiRecaps(bundle.cache.pinnedAiSummary)[0] ?? null,
     aiRecaps: unpackAiRecaps(bundle.cache.pinnedAiSummary),
+    ...(bundle.cache.pinHash
+      ? {
+          mediaToken: signMediaToken(
+            bundle.cache.slug,
+            bundle.cache.hostTokenHash,
+            bundle.cache.pinHash
+          ),
+        }
+      : {}),
     expiresAt: bundle.cache.expiresAt,
     createdAt: bundle.cache.createdAt,
     updatedAt: bundle.cache.updatedAt,
@@ -2513,10 +2581,13 @@ export async function createPost(
     const { bundle, authorToken, isHost, mySlot, mySlots } =
       await loadWritableBundle(backend, rawSlug, auth);
     const content = sanitizeContent(input.content);
-    if (!content.trim()) {
-      throw new ApiError(400, "EMPTY_POST", "Write something before publishing.");
+    const attachments = sanitizeAttachments(input.attachments);
+    if (!content.trim() && attachments.length === 0) {
+      throw new ApiError(400, "EMPTY_POST", "Write something or attach a screenshot before publishing.");
     }
-    rejectPollOptionPrefix(content);
+    if (content) {
+      rejectPollOptionPrefix(content);
+    }
 
     const parentId = input.parentId?.trim() || null;
     if (parentId) {
@@ -2554,6 +2625,7 @@ export async function createPost(
           id: randomUUID(),
           content: optionContent,
           originalContent: optionContent,
+          attachments: undefined,
           parentId: rootPostId,
           editedAt: null,
           isHidden: false,
@@ -2573,7 +2645,13 @@ export async function createPost(
     const nowIso = mySlot && created
       ? nextSlotTimestamp(mySlot.createdAt)
       : new Date().toISOString();
-    const published = { content, originalContent: content, parentId, editedAt: null };
+    const published = {
+      content,
+      originalContent: content,
+      attachments: attachments.length > 0 ? attachments : undefined,
+      parentId,
+      editedAt: null,
+    };
 
     if (mySlot) {
       const displayName = sanitizeName(input.displayName, "");
@@ -2634,6 +2712,10 @@ export async function createPost(
       auth.userId?.trim() || null
     );
     post.parentId = parentId;
+    if (attachments.length > 0) {
+      post.attachments = attachments;
+      post.originalContent = content;
+    }
     await backend.insertSlot(post);
     bundle.slots.push(post);
     const finalIso = await appendPollOptions(post, post.id, nowIso);
@@ -3180,7 +3262,112 @@ export async function deleteCache(
   }
 
   await backend.deleteCache(bundle.cache.slug);
+  await deleteCacheMediaFolder(bundle.cache.slug).catch(() => {});
   return { slug: bundle.cache.slug };
+}
+
+export async function assertCanUploadMedia(
+  rawSlug: string,
+  auth: AuthContext
+): Promise<{ slug: string }> {
+  const backend = getBackend();
+  const { bundle } = await loadWritableBundle(backend, rawSlug, auth);
+  return { slug: bundle.cache.slug };
+}
+
+export async function resolveMediaAttachment(
+  rawSlug: string,
+  attachmentId: string,
+  auth: AuthContext,
+  mediaToken?: string | null
+): Promise<{ slug: string; attachment: SlotAttachment; isPrivate: boolean }> {
+  const backend = getBackend();
+  const bundle = await loadActiveBundle(backend, rawSlug);
+  if (!bundle) {
+    throw new ApiError(404, "NOT_FOUND", "Flock not found.");
+  }
+
+  const identity = resolveIdentity(bundle, auth);
+  const mediaTokenAuthorized =
+    Boolean(bundle.cache.pinHash) &&
+    verifyMediaToken(mediaToken, bundle.cache.slug, bundle.cache.hostTokenHash, bundle.cache.pinHash);
+
+  if (!identity.pinAuthorized && !mediaTokenAuthorized) {
+    throw new ApiError(401, "PIN_REQUIRED", "This flock is protected by a PIN.");
+  }
+
+  for (const slot of bundle.slots) {
+    if (!slot.attachments || slot.attachments.length === 0) continue;
+    const found = slot.attachments.find((item) => item.id === attachmentId);
+    if (!found) continue;
+
+    if (slot.isHidden && !identity.isHost) {
+      throw new ApiError(404, "MEDIA_NOT_FOUND", "Attachment not found.");
+    }
+
+    return {
+      slug: bundle.cache.slug,
+      attachment: found,
+      isPrivate: Boolean(bundle.cache.pinHash),
+    };
+  }
+
+  throw new ApiError(404, "MEDIA_NOT_FOUND", "Attachment not found.");
+}
+
+const MAX_PREVIEW_SLUGS = 12;
+
+export async function getCachePreviews(rawSlugs: string[]): Promise<FlockLinkPreview[]> {
+  const backend = getBackend();
+  const uniqueSlugs: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawSlugs) {
+    const slug = normalizeSlug(raw);
+    if (!isValidSlug(slug) || seen.has(slug)) continue;
+    seen.add(slug);
+    uniqueSlugs.push(slug);
+    if (uniqueSlugs.length >= MAX_PREVIEW_SLUGS) break;
+  }
+
+  const results = await Promise.all(
+    uniqueSlugs.map(async (slug): Promise<FlockLinkPreview> => {
+      const bundle = await backend.getBundle(slug);
+      if (!bundle) {
+        return { slug, exists: false };
+      }
+
+      const frozen = isEffectivelyFrozen(bundle.cache);
+      if (bundle.cache.pinHash) {
+        return {
+          slug: bundle.cache.slug,
+          exists: true,
+          hasPin: true,
+          isFrozen: frozen,
+          expiresAt: bundle.cache.expiresAt,
+          updatedAt: bundle.cache.updatedAt,
+        };
+      }
+
+      const authorHashes = new Set(bundle.slots.map((slot) => slot.authorTokenHash));
+      const postCount = bundle.slots.filter(
+        (slot) => !slot.isHidden && isPublished(slot) && !isPollOptionContent(slot.content)
+      ).length;
+
+      return {
+        slug: bundle.cache.slug,
+        exists: true,
+        hasPin: false,
+        prompt: bundle.cache.prompt,
+        postCount,
+        participantCount: authorHashes.size,
+        isFrozen: frozen,
+        expiresAt: bundle.cache.expiresAt,
+        updatedAt: bundle.cache.updatedAt,
+      };
+    })
+  );
+
+  return results;
 }
 
 export async function listUserCaches(userId: string): Promise<UserCacheSummary[]> {

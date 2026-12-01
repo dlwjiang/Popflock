@@ -192,7 +192,12 @@ export async function runAiOrganize(
 
   for (const { slot, depth } of visible) {
     if (remainingBudget <= 0) break;
-    const redlined = formatPostText(slot);
+    const baseText = formatPostText(slot);
+    const attachmentCount = slot.attachments?.length ?? 0;
+    const redlined =
+      attachmentCount > 0 && slot.content.trim().length > 0
+        ? `${baseText}\n[${attachmentCount} ${attachmentCount === 1 ? "screenshot" : "screenshots"} attached]`
+        : baseText;
     const cap = Math.min(MAX_PER_POST_CHARS, remainingBudget);
     let trimmed: string;
     let wasTruncated = false;

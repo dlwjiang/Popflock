@@ -36,9 +36,33 @@ export function formatPostText(slot: PublicSlotView): string {
   if (isPollOptionContent(content)) {
     return `[Poll option] ${decodePollOption(content)}`;
   }
-  return originalContent !== null && hasRedlineEdits(originalContent, content)
-    ? formatRedlineForMarkdown(originalContent, content)
-    : content;
+  const text =
+    originalContent !== null && hasRedlineEdits(originalContent, content)
+      ? formatRedlineForMarkdown(originalContent, content)
+      : content;
+  if (!text.trim() && slot.attachments && slot.attachments.length > 0) {
+    const n = slot.attachments.length;
+    return `[${n} ${n === 1 ? "screenshot" : "screenshots"} attached]`;
+  }
+  return text;
+}
+
+function formatAttachmentsMarkdown(
+  slug: string,
+  slot: PublicSlotView,
+  origin?: string,
+  mediaToken?: string
+): string {
+  if (!slot.attachments || slot.attachments.length === 0) return "";
+  const base = origin ? origin.replace(/\/+$/, "") : "";
+  const query = mediaToken ? `?mt=${encodeURIComponent(mediaToken)}` : "";
+  return slot.attachments
+    .map((att, idx) => {
+      const label = (att.alt?.trim() || `Screenshot ${idx + 1}`).replace(/[\[\]]/g, "");
+      const url = `${base}/api/caches/${slug}/media/${att.id}${query}`;
+      return `![${label}](${url})`;
+    })
+    .join("\n");
 }
 
 export function isVisibleExportSlot(
@@ -104,7 +128,15 @@ export function formatCacheAsMarkdown(
       if (slot.voteCount > 0) badges.push(`+${slot.voteCount}`);
       const suffix = badges.length > 0 ? ` (${badges.join(", ")})` : "";
       const heading = `${depth ? "###" : "##"} ${slot.displayName}${suffix}`;
-      const content = formatPostText(slot);
+      const rawText = slot.content.trim() ? formatPostText(slot) : "";
+      const mediaBlock = formatAttachmentsMarkdown(
+        view.slug,
+        slot,
+        options?.agentGuideOrigin,
+        view.mediaToken
+      );
+      const bodyParts = [rawText, mediaBlock].filter(Boolean);
+      const content = bodyParts.length > 0 ? bodyParts.join("\n\n") : formatPostText(slot);
       const quote = "> ".repeat(depth);
       const post = `${heading}\n\n${content}`;
       lines.push("", depth
@@ -146,7 +178,21 @@ export function formatCacheAsPlainText(view: PublicCacheView): string {
   for (const { slot, depth } of getExportPosts(view)) {
     const tag = slot.isAgent ? "[AGENT] " : slot.isHost ? "[HOST] " : "";
     const votes = slot.voteCount > 0 ? ` (+${slot.voteCount})` : "";
-    const content = slot.isMasked ? "[HIDDEN UNTIL REVEAL]" : formatPostText(slot);
+    const rawText = slot.isMasked
+      ? "[HIDDEN UNTIL REVEAL]"
+      : slot.content.trim()
+        ? formatPostText(slot)
+        : "";
+    const mediaLines =
+      !slot.isMasked && slot.attachments?.length
+        ? slot.attachments
+            .map((att, idx) => {
+              const label = att.alt?.trim() || `Screenshot ${idx + 1}`;
+              return `[${label}: /api/caches/${view.slug}/media/${att.id}]`;
+            })
+            .join("\n")
+        : "";
+    const content = [rawText, mediaLines].filter(Boolean).join("\n") || formatPostText(slot);
     const indent = "  ".repeat(depth);
     const post = `${tag}${slot.displayName}${votes}:\n${content}\n${"-".repeat(32)}`;
     lines.push("", post.split("\n").map((line) => indent + line).join("\n"));

@@ -52,6 +52,7 @@ create table if not exists public.geocache_slots (
   color_id text not null,
   content text not null default '',
   original_content text,
+  attachments jsonb,
   parent_id uuid references public.geocache_slots(id) on delete cascade,
   edited_at timestamptz,
   is_host boolean not null default false,
@@ -90,6 +91,8 @@ alter table public.geocache_slots
   add column if not exists edited_at timestamptz;
 alter table public.geocache_slots
   add column if not exists user_id uuid references auth.users(id) on delete set null;
+alter table public.geocache_slots
+  add column if not exists attachments jsonb;
 
 -- 3. Non-destructive Votes (+1 / dot-voting on other authors' slots)
 create table if not exists public.geocache_votes (
@@ -274,3 +277,16 @@ grant execute on function public.geocache_refund_ai_call(text) to service_role;
 
 revoke all on function public.geocache_cleanup_expired() from public, anon, authenticated;
 grant execute on function public.geocache_cleanup_expired() to service_role;
+
+-- 4. Private Storage bucket for post screenshots / image attachments.
+-- Served strictly through /api/caches/[slug]/media/[id] so PIN-gated & blind
+-- flocks never leak private images via public URLs.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'flock-media',
+  'flock-media',
+  false,
+  3145728,
+  array['image/webp', 'image/png', 'image/jpeg', 'image/gif']
+)
+on conflict (id) do nothing;

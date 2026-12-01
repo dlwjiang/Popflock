@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { scheduleCacheSync } from "@/lib/events";
+import { sanitizeAttachments } from "@/lib/media-store";
 import {
   handleApiError,
   parseJsonBody,
@@ -35,6 +36,9 @@ export async function POST(req: Request, { params }: RouteParams) {
     if (body.avatarId !== undefined && typeof body.avatarId !== "string") {
       throw new ApiError(400, "INVALID_AVATAR", "avatarId must be a string.");
     }
+    if (body.attachments !== undefined && !Array.isArray(body.attachments)) {
+      throw new ApiError(400, "INVALID_ATTACHMENTS", "attachments must be an array.");
+    }
 
     const defaults = await resolveAuthenticatedIdentityDefaults(
       auth,
@@ -42,12 +46,16 @@ export async function POST(req: Request, { params }: RouteParams) {
       body.avatarId
     );
 
+    const sanitizedAttachments =
+      body.attachments !== undefined ? sanitizeAttachments(body.attachments) : undefined;
+
     const result = await createPost(slug, auth, {
       content: typeof body.content === "string" ? body.content : "",
       parentId: typeof body.parentId === "string" ? body.parentId : null,
       pollOptions: Array.isArray(body.pollOptions)
         ? body.pollOptions.filter((v): v is string => typeof v === "string")
         : undefined,
+      attachments: sanitizedAttachments,
       displayName: defaults.displayName,
       avatarId: typeof defaults.avatarId === "string" ? defaults.avatarId : undefined,
       isAgent: body.isAgent === true,
