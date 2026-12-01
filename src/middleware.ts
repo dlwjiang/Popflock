@@ -4,6 +4,24 @@ import { NextResponse, type NextRequest } from "next/server";
 const SLUG_PATH_RE = /^\/([a-z]{2,20}-[a-z]{2,20})$/i;
 const CLI_UA_RE = /\b(curl|wget|httpie)\//i;
 
+// Guard static two-word hyphenated routes so content negotiation never rewrites them as room slugs.
+export const RESERVED_TWO_WORD_ROUTES = new Set([
+  "use-cases",
+  "agent-api",
+  "bot-api",
+  "ai-recaps",
+  "sign-in",
+  "sign-up",
+  "log-in",
+  "log-out",
+  "privacy-policy",
+  "terms-of",
+  "opengraph-image",
+  "twitter-image",
+  "apple-icon",
+  "not-found",
+]);
+
 function resolveDirectAgentFormat(request: NextRequest): "md" | "json" | "txt" | null {
   if (request.method !== "GET" && request.method !== "HEAD") return null;
   const accept = (request.headers.get("accept") ?? "").toLowerCase();
@@ -25,13 +43,15 @@ export async function middleware(request: NextRequest) {
   // Browsers always include text/html in Accept and receive the full React UI.
   const slugMatch = SLUG_PATH_RE.exec(request.nextUrl.pathname);
   if (slugMatch) {
-    const format = resolveDirectAgentFormat(request);
-    if (format) {
-      const slug = slugMatch[1].toLowerCase();
-      const targetUrl = request.nextUrl.clone();
-      targetUrl.pathname = `/api/caches/${slug}`;
-      targetUrl.searchParams.set("format", format);
-      return NextResponse.rewrite(targetUrl);
+    const slug = slugMatch[1].toLowerCase();
+    if (!RESERVED_TWO_WORD_ROUTES.has(slug)) {
+      const format = resolveDirectAgentFormat(request);
+      if (format) {
+        const targetUrl = request.nextUrl.clone();
+        targetUrl.pathname = `/api/caches/${slug}`;
+        targetUrl.searchParams.set("format", format);
+        return NextResponse.rewrite(targetUrl);
+      }
     }
   }
 
@@ -75,7 +95,7 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    // Skip API routes (which perform their own single auth check), llms.txt, and static assets.
-    "/((?!api/|llms\\.txt|_next/static|_next/image|_vercel|favicon\\.ico|icon\\.svg|manifest\\.json|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff2?)$).*)",
+    // Skip API routes (which perform their own single auth check), SEO/metadata endpoints, well-known, and static assets.
+    "/((?!api/|llms\\.txt|llms-full\\.txt|robots\\.txt|sitemap\\.xml|opengraph-image|twitter-image|apple-icon|\\.well-known|_next/static|_next/image|_vercel|favicon\\.ico|icon\\.svg|manifest\\.json|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff2?)$).*)",
   ],
 };

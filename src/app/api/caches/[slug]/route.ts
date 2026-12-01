@@ -14,6 +14,8 @@ import { ApiError, deleteCache, getCacheView, updateSlot, type UpdateSlotInput }
 
 export const dynamic = "force-dynamic";
 
+const NOINDEX_ROBOTS_TAG = "noindex, nofollow, noarchive";
+
 interface RouteParams {
   params: Promise<{ slug: string }>;
 }
@@ -37,7 +39,12 @@ export async function GET(req: Request, { params }: RouteParams) {
     if (result.status === "not_found") {
       return NextResponse.json(
         { error: "Flock not found.", code: "NOT_FOUND" },
-        { status: 404 }
+        {
+          status: 404,
+          headers: {
+            "X-Robots-Tag": NOINDEX_ROBOTS_TAG,
+          },
+        }
       );
     }
 
@@ -57,6 +64,7 @@ export async function GET(req: Request, { params }: RouteParams) {
           status: 401,
           headers: {
             Link: `</llms.txt>; rel="help"; type="text/markdown"`,
+            "X-Robots-Tag": NOINDEX_ROBOTS_TAG,
           },
         }
       );
@@ -85,6 +93,7 @@ export async function GET(req: Request, { params }: RouteParams) {
             "Cache-Control": "no-store",
             Vary: "Accept",
             Link: discoveryLink,
+            "X-Robots-Tag": NOINDEX_ROBOTS_TAG,
           },
         }
       );
@@ -101,6 +110,7 @@ export async function GET(req: Request, { params }: RouteParams) {
           "Cache-Control": "no-store",
           Vary: "Accept",
           Link: discoveryLink,
+          "X-Robots-Tag": NOINDEX_ROBOTS_TAG,
         },
       });
     }
@@ -124,6 +134,7 @@ export async function GET(req: Request, { params }: RouteParams) {
         "Cache-Control": "no-store",
         Vary: "Accept",
         Link: discoveryLink,
+        "X-Robots-Tag": NOINDEX_ROBOTS_TAG,
       },
     });
   } catch (err) {
@@ -177,6 +188,7 @@ export async function PUT(req: Request, { params }: RouteParams) {
 
     const res = NextResponse.json(result, { status: result.created ? 201 : 200 });
     res.headers.set("X-Author-Token", result.authorToken);
+    res.headers.set("X-Robots-Tag", NOINDEX_ROBOTS_TAG);
     return res;
   } catch (err) {
     return handleApiError(err);
@@ -189,7 +201,15 @@ export async function DELETE(req: Request, { params }: RouteParams) {
     const auth = await resolveRequestAuth(req);
     const result = await deleteCache(slug, auth);
     scheduleCacheSync(result.slug);
-    return NextResponse.json({ deleted: true, slug: result.slug }, { status: 200 });
+    return NextResponse.json(
+      { deleted: true, slug: result.slug },
+      {
+        status: 200,
+        headers: {
+          "X-Robots-Tag": NOINDEX_ROBOTS_TAG,
+        },
+      }
+    );
   } catch (err) {
     return handleApiError(err);
   }

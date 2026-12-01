@@ -617,6 +617,7 @@ body {
   }
 }
 
+/* Applied strictly client-side during the interactive FlockIntroReveal (never on SSR) */
 .hero-stage-hold {
   opacity: 0;
   will-change: transform, opacity;
@@ -629,6 +630,10 @@ body {
   margin-top: -0.04em;
   padding-bottom: 0.18em;
   margin-bottom: -0.18em;
+}
+
+.hero-line-clip > span {
+  display: block;
 }
 
 .animate-hero-line {

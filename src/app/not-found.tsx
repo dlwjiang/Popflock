@@ -7,7 +7,7 @@ import { LocaleToggle, useLocale } from "@/lib/i18n";
 export default function NotFound() {
   const { isZh } = useLocale();
   return (
-    <div className="flex min-h-dvh flex-col items-center justify-center px-5 py-10 text-center">
+    <main className="flex min-h-dvh flex-col items-center justify-center bg-[var(--bg-canvas)] px-5 py-10 text-center text-[var(--ink-primary)]">
       <div className="w-full max-w-sm rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-6 shadow-[0_1px_4px_rgba(0,0,0,0.04)]">
         <div className="mb-4 flex items-center justify-between">
           <span className="w-16" aria-hidden="true" />
@@ -32,13 +32,24 @@ export default function NotFound() {
             </>
           )}
         </p>
-        <Link
-          href="/"
-          className="mt-5 inline-flex h-10 w-full items-center justify-center rounded-xl bg-[var(--accent-ink)] px-4 text-xs font-semibold text-[var(--accent-contrast)] transition hover:opacity-90"
+        <nav
+          aria-label={isZh ? "页面导航" : "Recovery navigation"}
+          className="mt-5 flex flex-col gap-2"
         >
-          {isZh ? "返回 Popflock" : "Return to Popflock"}
-        </Link>
+          <Link
+            href="/"
+            className="inline-flex h-10 w-full items-center justify-center rounded-xl bg-[var(--accent-ink)] px-4 text-xs font-semibold text-[var(--accent-contrast)] transition hover:opacity-90"
+          >
+            {isZh ? "返回 Popflock" : "Return to Popflock"}
+          </Link>
+          <Link
+            href="/pricing"
+            className="inline-flex h-10 w-full items-center justify-center rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-4 text-xs font-medium text-[var(--ink-primary)] transition hover:bg-[var(--bg-subtle)]"
+          >
+            {isZh ? "查看方案与定价" : "View pricing"}
+          </Link>
+        </nav>
       </div>
-    </div>
+    </main>
   );
 }

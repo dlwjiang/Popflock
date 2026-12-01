@@ -3,9 +3,21 @@ import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { CacheRoom } from "@/components/CacheRoom";
 import { buildRoomAgentGuideMarkdown } from "@/lib/agent-guide";
-import { isValidSlug, normalizeSlug } from "@/lib/words";
+import { SITE_NAME, getSiteUrl } from "@/lib/site";
+import { formatSlugSpoken, isValidSlug, normalizeSlug } from "@/lib/words";
 
 export const dynamic = "force-dynamic";
+
+const ROOM_NOINDEX_ROBOTS: Metadata["robots"] = {
+  index: false,
+  follow: false,
+  nocache: true,
+  googleBot: {
+    index: false,
+    follow: false,
+    noarchive: true,
+  },
+};
 
 async function resolveOriginFromHeaders(): Promise<string> {
   const hdrs = await headers();
@@ -18,7 +30,7 @@ async function resolveOriginFromHeaders(): Promise<string> {
       (host.startsWith("localhost") || host.startsWith("127.0.0.1") ? "http" : "https");
     return `${proto}://${host}`;
   }
-  return "https://popflock.theory-a.com";
+  return getSiteUrl();
 }
 
 export async function generateMetadata({
@@ -31,21 +43,39 @@ export async function generateMetadata({
   try {
     decoded = decodeURIComponent(rawSlug);
   } catch {
-    return {};
+    return { robots: ROOM_NOINDEX_ROBOTS };
   }
   const normalized = normalizeSlug(decoded);
   if (!isValidSlug(normalized)) {
-    return {};
+    return { robots: ROOM_NOINDEX_ROBOTS };
   }
 
+  const spoken = formatSlugSpoken(normalized);
+  const socialTitle = `Join Popflock room: ${spoken}`;
+  const socialDescription =
+    "Jump into this instant pop-up group room with no signup required — live chat, polls, screenshots, and AI Recaps.";
+
   return {
-    title: `/${normalized} — Popflock`,
-    description: `Live pop-up flock /${normalized}. Humans & AI agents: read /${normalized}.md or /${normalized}.json, or see /llms.txt for HTTP posting & multi-subagent token instructions.`,
+    title: `/${normalized}`,
+    description: `Join instant Popflock room "${spoken}" (/${normalized}) — no signup required. Humans & AI agents: read /${normalized}.md or /${normalized}.json, or see /llms.txt.`,
+    robots: ROOM_NOINDEX_ROBOTS,
     alternates: {
       types: {
         "text/markdown": `/${normalized}.md`,
         "application/json": `/${normalized}.json`,
       },
+    },
+    openGraph: {
+      type: "website",
+      siteName: SITE_NAME,
+      title: socialTitle,
+      description: socialDescription,
+      url: `/${normalized}`,
+    },
+    twitter: {
+      card: "summary_large_image",
+      title: socialTitle,
+      description: socialDescription,
     },
   };
 }

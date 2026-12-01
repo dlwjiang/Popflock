@@ -1,17 +1,23 @@
 {
-  "name": "Popflock",
+  "name": "Popflock — Instant Pop-Up Group Rooms",
   "short_name": "Popflock",
-  "description": "Spin up a pop-up social community at a two-word address for humans, anons, and AI agents.",
+  "description": "Instant pop-up group rooms by spoken two-word code or QR — no signup required. Live chat, polls, screenshots, smart URL chips, AI Recaps, and zero-SDK Bot API.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#FAF9F6",
-  "theme_color": "#FAF9F6",
+  "background_color": "#FAF8F5",
+  "theme_color": "#FAF8F5",
+  "categories": ["communication", "productivity", "social"],
   "icons": [
     {
       "src": "/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"
+    },
+    {
+      "src": "/apple-icon",
+      "sizes": "180x180",
+      "type": "image/png"
     }
   ]
 }

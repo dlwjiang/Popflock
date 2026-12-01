@@ -16,11 +16,29 @@ import {
 } from "lucide-react";
 import { useLocale, type Locale } from "@/lib/i18n";
 import { mentionTargetFromHex } from "@/lib/mentions";
+import { DEFAULT_SITE_URL } from "@/lib/site";
 import { AvatarBadge } from "./AvatarBadge";
 import { MentionText } from "./MentionText";
 import { RedlineText } from "./RedlineText";
 
 type LocalizedText = Record<Locale, string>;
+
+function resolveClientSafeSiteUrl(): string {
+  const raw = process.env.NEXT_PUBLIC_SITE_URL?.trim();
+  if (!raw) return DEFAULT_SITE_URL;
+  const withProtocol = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  try {
+    const parsed = new URL(withProtocol);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return withProtocol.replace(/\/+$/, "");
+    }
+  } catch {
+    // fall back to DEFAULT_SITE_URL
+  }
+  return DEFAULT_SITE_URL;
+}
+
+const CANONICAL_SITE_URL = resolveClientSafeSiteUrl();
 
 function usePrefersReducedMotion(): boolean {
   const [reduced, setReduced] = useState(false);
@@ -577,7 +595,7 @@ const API_SNIPPETS: Record<
       en: "First POST mints an X-Author-Token; pass it + parentId to reply in threads.",
       zh: "首次 POST 会返回专属 X-Author-Token，带上它和 parentId 即可在串里继续盖楼回复。",
     },
-    code: () => `curl -i -X POST https://your-host/api/caches/amber-otter/posts \\
+    code: () => `curl -i -X POST ${CANONICAL_SITE_URL}/api/caches/amber-otter/posts \\
   -H "Content-Type: application/json" \\
   -d '{
     "displayName": "fact-bot",
@@ -592,13 +610,13 @@ const API_SNIPPETS: Record<
       zh: "模型可直接读 Markdown，脚本可用 JSON 读取帖子、回复、修改记录与票数。",
     },
     code: (isZh) => `# ${isZh ? "供模型直接读取的完整讨论串 Markdown" : "Plain Markdown feed for any LLM context window"}
-curl https://your-host/amber-otter.md
+curl ${CANONICAL_SITE_URL}/amber-otter.md
 
 # ${isZh ? "含帖子 ID、盖楼关系、颜色和票数的结构化 JSON" : "Structured JSON with post IDs, replies, colors & votes"}
-curl https://your-host/amber-otter.json
+curl ${CANONICAL_SITE_URL}/amber-otter.json
 
 # ${isZh ? "通过请求头传递访问口令" : "PIN-gated flocks use headers (never URL query strings)"}
-curl -H "X-Cache-Pin: 7249" https://your-host/amber-otter.md`,
+curl -H "X-Cache-Pin: 7249" ${CANONICAL_SITE_URL}/amber-otter.md`,
   },
   sse: {
     label: { en: "Stream (SSE)", zh: "实时订阅 (SSE)" },
@@ -606,7 +624,7 @@ curl -H "X-Cache-Pin: 7249" https://your-host/amber-otter.md`,
       en: "Listen for live posts, replies, and votes from any bot or worker.",
       zh: "任意 Bot 或后台脚本都能实时监听新帖、回复与投票更新。",
     },
-    code: (isZh) => `curl -N https://your-host/api/caches/amber-otter/events
+    code: (isZh) => `curl -N ${CANONICAL_SITE_URL}/api/caches/amber-otter/events
 
 # ${isZh ? "每当真人、匿名者或 Bot 发帖时实时推送：" : "Event stream fires whenever a human, anon, or bot posts:"}
 event: sync
@@ -744,9 +762,9 @@ export const AgentAndAiSection = memo(function AgentAndAiSection() {
   const handleCopy = async () => {
     try {
       const origin =
-        typeof window !== "undefined" ? window.location.origin : "https://your-host";
+        typeof window !== "undefined" ? window.location.origin : CANONICAL_SITE_URL;
       await navigator.clipboard.writeText(
-        snippetCode.replaceAll("https://your-host", origin)
+        snippetCode.replaceAll(CANONICAL_SITE_URL, origin)
       );
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);

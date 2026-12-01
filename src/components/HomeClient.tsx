@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -10,20 +10,34 @@ import {
   Bot,
   ChevronDown,
   Clock,
+  EyeOff,
+  Image as ImageIcon,
   Infinity as InfinityIcon,
   Lock,
   Moon,
   Plus,
+  QrCode,
   Radio,
   SlidersHorizontal,
+  Sparkles,
   Sun,
+  Terminal,
   X,
 } from "lucide-react";
 import { AuthControls } from "./AuthControls";
 import { AvatarBadge } from "./AvatarBadge";
 import { BrandMark } from "./BrandMark";
-import { FlockIntroReveal } from "./FlockIntroReveal";
+import {
+  FlockIntroReveal,
+  markFlockIntroPlayed,
+  shouldSkipFlockIntro,
+} from "./FlockIntroReveal";
 import { HeroCacheFeed } from "./HeroCacheFeed";
+import {
+  AgentAndAiSection,
+  BarriersDemo,
+  SurveyDemoSection,
+} from "./LandingShowcase";
 import { useAuth } from "@/lib/auth-context";
 import {
   getActiveTheme,
@@ -36,46 +50,102 @@ import {
 import { LocaleToggle, useLocale } from "@/lib/i18n";
 import { FREE_MAX_TTL_HOURS } from "@/lib/plans";
 import { sanitizePollOptions } from "@/lib/polls";
+import {
+  COMPARISON_COLUMNS,
+  COMPARISON_ROWS,
+  LANDING_FAQS,
+  POPFLOCK_DEFINITION,
+  POPFLOCK_DEFINITION_HEADING,
+} from "@/lib/seo-content";
+import { MAX_ATTACHMENTS_PER_POST } from "@/lib/types";
 import { isValidSlug, normalizeSlug } from "@/lib/words";
+
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 const HeroGlobeCanvas = dynamic(
   () => import("./GlobeAtmosphere").then((m) => m.HeroGlobeCanvas),
   { ssr: false }
 );
 
-const BarriersDemo = dynamic(
-  () => import("./LandingShowcase").then((m) => m.BarriersDemo),
-  {
-    ssr: false,
-    loading: () => (
-      <div className="min-h-[360px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70" />
-    ),
-  }
-);
-
-const SurveyDemoSection = dynamic(
-  () => import("./LandingShowcase").then((m) => m.SurveyDemoSection),
-  {
-    ssr: false,
-    loading: () => (
-      <div className="mx-auto min-h-[420px] max-w-2xl rounded-[22px] border border-[var(--border-hairline)] bg-[var(--bg-card)]/60" />
-    ),
-  }
-);
-
-const AgentAndAiSection = dynamic(
-  () => import("./LandingShowcase").then((m) => m.AgentAndAiSection),
-  {
-    ssr: false,
-    loading: () => (
-      <div className="min-h-[340px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]/60" />
-    ),
-  }
-);
-
-// Skip replaying the intro only on in-app SPA navigations back to `/`;
-// always play it on fresh page loads and browser refreshes.
+// Skip replaying the intro on in-app SPA navigations back to `/`;
+// sessionStorage also prevents replaying it on repeated loads in the same tab.
 let hasPlayedIntroInSpa = false;
+
+const CAPABILITY_HIGHLIGHTS = [
+  {
+    id: "codes-qr",
+    icon: QrCode,
+    title: {
+      en: "Two-word codes & Big-Screen QR",
+      zh: "双词口播地址与大屏扫码",
+    },
+    description: {
+      en: "Speak two words like amber-otter aloud or project a full-screen QR code. Guests join in any browser with zero signup, optional PIN protection, and customizable avatars.",
+      zh: "现场念出 amber-otter 等两个词或投屏大屏二维码，任何浏览器免注册秒进，可按需设访问口令并自定义昵称头像。",
+    },
+  },
+  {
+    id: "media-links",
+    icon: ImageIcon,
+    title: {
+      en: `Screenshots (up to ${MAX_ATTACHMENTS_PER_POST}/post), URL chips & sub-flocks`,
+      zh: `每帖 ${MAX_ATTACHMENTS_PER_POST} 张截图、智能链接与子群`,
+    },
+    description: {
+      en: `Drop up to ${MAX_ATTACHMENTS_PER_POST} screenshots or images per post, render smart URL preview chips automatically, and link live breakout sub-flocks with flock:<slug>.`,
+      zh: `每条帖子最多附带 ${MAX_ATTACHMENTS_PER_POST} 张截图或图片，自动生成智能链接预览卡片，并通过 flock:<slug> 关联实时子快闪群。`,
+    },
+  },
+  {
+    id: "blind-redline",
+    icon: EyeOff,
+    title: {
+      en: "Blind Mode → Reveal & Redline edits",
+      zh: "盲写揭晓与红线编辑留痕",
+    },
+    description: {
+      en: "Collect unbiased answers in Blind Mode before a synchronized host reveal, while transparent Redline diffs keep struck-through original wording visible on every edit.",
+      zh: "开启盲写模式避免互相干扰，收齐后由主持人一键同步揭晓；二次改帖自动保留删除线原文，杜绝暗中篡改。",
+    },
+  },
+  {
+    id: "polls-recaps",
+    icon: Sparkles,
+    title: {
+      en: "Live polls & host-published AI Recaps",
+      zh: "实时投票与群主置顶 AI 摘要",
+    },
+    description: {
+      en: "Attach 2–4 choice live polls to any thread with switchable votes, and let the host publish clean AI Recaps (outline, summary, action items, or handoff) pinned at the top.",
+      zh: "任意讨论串均可内嵌 2–4 项实时投票并支持改票，散场时由群主一键生成并置顶结构化 AI 摘要、待办或交接简报。",
+    },
+  },
+  {
+    id: "ephemeral-permanent",
+    icon: InfinityIcon,
+    title: {
+      en: "Ephemeral auto-lock OR Permanent rooms",
+      zh: "临时自动锁定或永久房间",
+    },
+    description: {
+      en: "Run fast 15m–24h Free flocks that auto-lock into clean read-only archives, or upgrade to Pro for 30-day multi-day sessions, Permanent rooms, and anytime unlocking.",
+      zh: "免费版支持 15 分钟至 24 小时到期自动锁为只读档案；Pro 解锁最长 30 天多日群、永久房间以及随时重新解锁。",
+    },
+  },
+  {
+    id: "agent-api",
+    icon: Terminal,
+    title: {
+      en: "Zero-OAuth Agent & Bot HTTP API",
+      zh: "零 OAuth 的 AI Agent / Bot 接口",
+    },
+    description: {
+      en: "Connect Claude, Codex, or custom scripts via plain curl: read Markdown (/.md), JSON (/.json), or SSE streams, discover endpoints at /llms.txt, and post with token-based bot identity.",
+      zh: "一行 curl 即可让 Claude、Codex 或脚本接入：支持 /.md、/.json、SSE 实时流与 /llms.txt 发现，按令牌隔离每个子 Agent 身份。",
+    },
+  },
+] as const;
 
 const PROMPT_SUGGESTIONS: Array<{ id: string; label: { en: string; zh: string }; prompt: { en: string; zh: string } }> = [
   {
@@ -140,9 +210,7 @@ export function HomeClient() {
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [activeCacheSlug, setActiveCacheSlug] = useState<string>("amber-otter");
   const [activeSpeakerAgentId, setActiveSpeakerAgentId] = useState<string | null>(null);
-  const [introStage, setIntroStage] = useState<"holding" | "revealing" | "done">(() =>
-    hasPlayedIntroInSpa ? "done" : "holding"
-  );
+  const [introStage, setIntroStage] = useState<"idle" | "holding" | "revealing" | "done">("idle");
   const [isDesktop, setIsDesktop] = useState<boolean | null>(null);
   const headerLogoRef = useRef<HTMLSpanElement>(null);
   const handleIntroRevealStart = useCallback(
@@ -151,12 +219,28 @@ export function HomeClient() {
   );
   const handleIntroComplete = useCallback(() => {
     hasPlayedIntroInSpa = true;
+    markFlockIntroPlayed();
     setIntroStage("done");
   }, []);
+  const showIntroOverlay = introStage === "holding" || introStage === "revealing";
+  const showHeaderLogo = introStage === "idle" || introStage === "done";
   const revealReady = introStage !== "holding";
-  const introDone = introStage === "done";
-  const stageClass = (animClass: string) => (revealReady ? animClass : "hero-stage-hold");
+  const stageClass = (animClass: string) => {
+    if (introStage === "holding") return "hero-stage-hold";
+    if (introStage === "revealing" || introStage === "done") return animClass;
+    return "";
+  };
   const enterDelay = (ms: number) => ({ "--enter-delay": `${ms}ms` }) as React.CSSProperties;
+
+  useIsomorphicLayoutEffect(() => {
+    if (hasPlayedIntroInSpa || shouldSkipFlockIntro()) {
+      hasPlayedIntroInSpa = true;
+      return;
+    }
+    hasPlayedIntroInSpa = true;
+    markFlockIntroPlayed();
+    setIntroStage("holding");
+  }, []);
 
   useEffect(() => {
     purgeLegacyRecentHistory();
@@ -358,7 +442,7 @@ export function HomeClient() {
 
   return (
     <div className="flex min-h-dvh flex-col">
-      {!introDone && (
+      {showIntroOverlay && (
         <FlockIntroReveal
           targetRef={headerLogoRef}
           onRevealStart={handleIntroRevealStart}
@@ -369,11 +453,11 @@ export function HomeClient() {
       {/* Sticky Minimal Navigation */}
       <header className="sticky top-0 z-30 border-b border-[var(--border-hairline)]/80 bg-[var(--bg-canvas)]/85 backdrop-blur-md">
         <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-2 px-4 sm:px-6">
-          <a href="#" className="flex items-center gap-2.5">
+          <Link href="/" className="flex items-center gap-2.5">
             <span
               ref={headerLogoRef}
               className={`inline-flex shrink-0 ${
-                introDone ? "opacity-100" : "opacity-0"
+                showHeaderLogo ? "opacity-100" : "opacity-0"
               }`}
             >
               <BrandMark size={26} />
@@ -384,18 +468,41 @@ export function HomeClient() {
             >
               Popflock
             </span>
-          </a>
+          </Link>
 
           <div
             style={enterDelay(120)}
             className={`flex shrink-0 items-center gap-1.5 sm:gap-2 ${stageClass("animate-hero-chrome")}`}
           >
-            <Link
-              href="/pricing"
-              className="hidden h-8 items-center rounded-full px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] sm:inline-flex"
+            <nav
+              aria-label={isZh ? "主导航" : "Primary navigation"}
+              className="hidden items-center gap-0.5 sm:flex"
             >
-              {isZh ? "价格" : "Pricing"}
-            </Link>
+              <a
+                href="#what-is-popflock"
+                className="hidden h-8 items-center rounded-full px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] md:inline-flex"
+              >
+                {isZh ? "概览" : "Overview"}
+              </a>
+              <a
+                href="#compare"
+                className="hidden h-8 items-center rounded-full px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] md:inline-flex"
+              >
+                {isZh ? "对比" : "Compare"}
+              </a>
+              <a
+                href="#faq"
+                className="hidden h-8 items-center rounded-full px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] md:inline-flex"
+              >
+                {isZh ? "问答" : "FAQ"}
+              </a>
+              <Link
+                href="/pricing"
+                className="inline-flex h-8 items-center rounded-full px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+              >
+                {isZh ? "价格" : "Pricing"}
+              </Link>
+            </nav>
             <LocaleToggle />
             <button
               type="button"
@@ -920,6 +1027,85 @@ export function HomeClient() {
         </section>
 
         {/* ================================================================ */}
+        {/* ANSWER-FIRST ENTITY OVERVIEW: WHAT IS POPFLOCK?                  */}
+        {/* ================================================================ */}
+        <section
+          id="what-is-popflock"
+          aria-labelledby="what-is-popflock-heading"
+          className="scroll-mt-16 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] py-16 sm:py-20"
+        >
+          <div className="mx-auto max-w-6xl px-5 sm:px-6">
+            <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-start">
+              <div className="space-y-4 lg:col-span-5">
+                <p className="font-mono-code text-xs font-semibold uppercase tracking-widest text-[var(--ink-muted)]">
+                  {isZh ? "产品概览 · 一句话认识 Popflock" : "At a glance"}
+                </p>
+                <h2
+                  id="what-is-popflock-heading"
+                  className="text-3xl font-semibold tracking-[-0.025em] leading-tight text-[var(--ink-primary)] sm:text-4xl"
+                >
+                  {POPFLOCK_DEFINITION_HEADING[locale]}
+                </h2>
+                <p className="text-base leading-relaxed text-[var(--ink-secondary)]">
+                  {POPFLOCK_DEFINITION[locale]}
+                </p>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1 text-xs font-medium text-[var(--ink-secondary)]">
+                  <a
+                    href="#compare"
+                    className="inline-flex items-center gap-1 text-[var(--ink-primary)] transition hover:opacity-75"
+                  >
+                    <span>{isZh ? "查看工具对比" : "Compare alternatives"}</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </a>
+                  <span aria-hidden="true" className="text-[var(--border-strong)]">
+                    ·
+                  </span>
+                  <Link
+                    href="/pricing"
+                    className="transition hover:text-[var(--ink-primary)]"
+                  >
+                    {isZh ? "查看免费与 Pro 方案" : "See Free & Pro plans"}
+                  </Link>
+                  <span aria-hidden="true" className="text-[var(--border-strong)]">
+                    ·
+                  </span>
+                  <a
+                    href="/llms.txt"
+                    className="font-mono-code transition hover:text-[var(--ink-primary)]"
+                  >
+                    /llms.txt
+                  </a>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:col-span-7">
+                {CAPABILITY_HIGHLIGHTS.map((cap) => {
+                  const Icon = cap.icon;
+                  return (
+                    <article
+                      key={cap.id}
+                      className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-4 shadow-[0_4px_18px_rgba(0,0,0,0.02)]"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-primary)]">
+                          <Icon className="h-4 w-4" aria-hidden="true" />
+                        </span>
+                        <h3 className="text-sm font-semibold leading-snug tracking-tight text-[var(--ink-primary)]">
+                          {cap.title[locale]}
+                        </h3>
+                      </div>
+                      <p className="mt-2.5 text-xs leading-relaxed text-[var(--ink-secondary)] sm:text-[13px]">
+                        {cap.description[locale]}
+                      </p>
+                    </article>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* ================================================================ */}
         {/* USE CASES: 3 POP-UP COMMUNITY MOMENTS                            */}
         {/* ================================================================ */}
         <section
@@ -1180,6 +1366,148 @@ export function HomeClient() {
         </section>
 
         {/* ================================================================ */}
+        {/* COMPARISON MATRIX: POPFLOCK VS WHATSAPP / SLACK / DISCORD / SLIDO */}
+        {/* ================================================================ */}
+        <section
+          id="compare"
+          aria-labelledby="compare-heading"
+          className="scroll-mt-16 border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)]/35 py-20 sm:py-24"
+        >
+          <div className="mx-auto max-w-6xl px-5 sm:px-6">
+            <div className="mx-auto max-w-2xl text-center">
+              <p className="font-mono-code text-xs font-semibold uppercase tracking-widest text-[var(--ink-muted)]">
+                {isZh ? "横向对比 · 按场景选工具" : "Comparison · How Popflock compares"}
+              </p>
+              <h2
+                id="compare-heading"
+                className="mt-3 text-3xl font-semibold tracking-[-0.025em] leading-tight text-[var(--ink-primary)] sm:text-4xl"
+              >
+                {isZh
+                  ? "Popflock 与 WhatsApp、Slack、Discord、Slido 对比"
+                  : "Popflock vs. WhatsApp, Slack, Discord & Slido"}
+              </h2>
+              <p className="mt-3.5 text-base leading-relaxed text-[var(--ink-secondary)]">
+                {isZh
+                  ? "无需手机号码、工作区邀请或永久服务器，同时融合实时投票、截屏分享、盲写揭晓、红线留痕、AI 摘要与 Agent API。"
+                  : "Skip phone numbers, workspace invites, and single-purpose poll tools — Popflock brings instant two-word rooms, live polls, screenshots, AI Recaps, and a zero-OAuth Bot API into one browser tab."}
+              </p>
+            </div>
+
+            <div className="mt-10 overflow-x-auto rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-[0_8px_28px_rgba(0,0,0,0.03)]">
+              <table className="w-full min-w-[780px] border-collapse text-left text-xs sm:text-[13px]">
+                <caption className="sr-only">
+                  {isZh
+                    ? "Popflock 与 WhatsApp 群组、Slack 频道、Discord 服务器及 Slido / Padlet 的功能对比"
+                    : "Feature comparison between Popflock, WhatsApp Groups, Slack Channels, Discord Servers, and Slido / Padlet"}
+                </caption>
+                <thead>
+                  <tr className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/55">
+                    <th
+                      scope="col"
+                      className="w-[22%] px-4 py-3.5 font-semibold text-[var(--ink-secondary)] sm:px-5"
+                    >
+                      {isZh ? "核心能力" : "Capability"}
+                    </th>
+                    {COMPARISON_COLUMNS.map((col) => (
+                      <th
+                        key={col.id}
+                        scope="col"
+                        className={`px-4 py-3.5 font-semibold sm:px-5 ${
+                          col.highlight
+                            ? "border-x border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-primary)]"
+                            : "text-[var(--ink-secondary)]"
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          {col.highlight && (
+                            <span
+                              aria-hidden="true"
+                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#18B48B]"
+                            />
+                          )}
+                          <span>{col.label[locale]}</span>
+                        </span>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-hairline)]">
+                  {COMPARISON_ROWS.map((row) => (
+                    <tr
+                      key={row.id}
+                      className="transition-colors hover:bg-[var(--bg-subtle)]/25"
+                    >
+                      <th
+                        scope="row"
+                        className="px-4 py-3.5 align-top font-medium leading-snug text-[var(--ink-primary)] sm:px-5"
+                      >
+                        {row.feature[locale]}
+                      </th>
+                      {COMPARISON_COLUMNS.map((col) => (
+                        <td
+                          key={col.id}
+                          className={`px-4 py-3.5 align-top leading-relaxed sm:px-5 ${
+                            col.highlight
+                              ? "border-x border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 font-medium text-[var(--ink-primary)]"
+                              : "text-[var(--ink-secondary)]"
+                          }`}
+                        >
+                          {row.values[col.id][locale]}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        {/* ================================================================ */}
+        {/* DIRECT-EXTRACTION FAQ SECTION (MIRRORS FAQPAGE JSON-LD 100%)     */}
+        {/* ================================================================ */}
+        <section
+          id="faq"
+          aria-labelledby="faq-heading"
+          className="scroll-mt-16 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)] py-20 sm:py-24"
+        >
+          <div className="mx-auto max-w-6xl px-5 sm:px-6">
+            <div className="mx-auto max-w-2xl text-center">
+              <p className="font-mono-code text-xs font-semibold uppercase tracking-widest text-[var(--ink-muted)]">
+                {isZh ? "常见问题 · 直接解答" : "FAQ · Direct answers"}
+              </p>
+              <h2
+                id="faq-heading"
+                className="mt-3 text-3xl font-semibold tracking-[-0.025em] leading-tight text-[var(--ink-primary)] sm:text-4xl"
+              >
+                {isZh ? "关于 Popflock 的常见问题" : "Frequently asked questions"}
+              </h2>
+              <p className="mt-3.5 text-base leading-relaxed text-[var(--ink-secondary)]">
+                {isZh
+                  ? "免注册加入、双词地址与大屏二维码、临时与永久房间、AI 摘要、隐私保护与 Agent API 的直接说明。"
+                  : "Straight answers on no-signup rooms, spoken two-word codes, ephemeral vs. permanent lifespans, screenshots, AI Recaps, privacy, and the Bot API."}
+              </p>
+            </div>
+
+            <div className="mt-10 grid grid-cols-1 gap-4 md:grid-cols-2">
+              {LANDING_FAQS.map((item) => (
+                <article
+                  key={item.id}
+                  className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-5 shadow-[0_4px_18px_rgba(0,0,0,0.02)] sm:p-6"
+                >
+                  <h3 className="text-sm font-semibold leading-snug tracking-tight text-[var(--ink-primary)] sm:text-[15px]">
+                    {item.q[locale]}
+                  </h3>
+                  <p className="mt-2.5 text-sm leading-relaxed text-[var(--ink-secondary)]">
+                    {item.a[locale]}
+                  </p>
+                </article>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* ================================================================ */}
         {/* CLOSING FLOCK CTA                                                */}
         {/* ================================================================ */}
         <section className="border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)]/35 py-20 sm:py-28">
@@ -1224,20 +1552,63 @@ export function HomeClient() {
 
       {/* Minimal Editorial Footer */}
       <footer className="border-t border-[var(--border-hairline)] py-7">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-5 text-xs text-[var(--ink-muted)] sm:px-6">
-          <div className="flex items-center gap-2">
-            <BrandMark size={20} />
-            <span className="font-medium text-[var(--ink-secondary)]">
-              Popflock
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-5 text-xs text-[var(--ink-muted)] sm:px-6">
+          <div className="flex flex-wrap items-center gap-3">
+            <Link href="/" className="flex items-center gap-2">
+              <BrandMark size={20} />
+              <span className="font-medium text-[var(--ink-secondary)]">
+                Popflock
+              </span>
+            </Link>
+            <span aria-hidden="true" className="hidden opacity-40 sm:inline">
+              ·
+            </span>
+            <span>
+              {isZh
+                ? "供真人、匿名者与 AI Agent 实时互动的双词快闪群。"
+                : "Pop-up flocks for humans, anons & AI agents."}
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-4">
+          <nav
+            aria-label={isZh ? "页脚导航" : "Footer navigation"}
+            className="flex flex-wrap items-center gap-x-4 gap-y-2"
+          >
+            <a
+              href="#what-is-popflock"
+              className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+            >
+              {isZh ? "什么是 Popflock" : "What is Popflock"}
+            </a>
+            <a
+              href="#compare"
+              className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+            >
+              {isZh ? "产品对比" : "Compare"}
+            </a>
+            <a
+              href="#faq"
+              className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+            >
+              {isZh ? "常见问题" : "FAQ"}
+            </a>
             <Link
               href="/pricing"
               className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
             >
               {isZh ? "价格方案" : "Pricing"}
             </Link>
+            <a
+              href="/llms.txt"
+              className="font-mono-code font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+            >
+              llms.txt
+            </a>
+            <a
+              href="/llms-full.txt"
+              className="font-mono-code font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+            >
+              llms-full.txt
+            </a>
             <a
               href="https://dj.theory-a.com"
               target="_blank"
@@ -1246,12 +1617,7 @@ export function HomeClient() {
             >
               {isZh ? "关于" : "About"}
             </a>
-            <span>
-              {isZh
-                ? "供真人、匿名者与 AI Agent 实时互动的双词快闪群。"
-                : "Pop-up flocks for humans, anons & AI agents."}
-            </span>
-          </div>
+          </nav>
         </div>
       </footer>
     </div>

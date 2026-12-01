@@ -21,7 +21,9 @@ import { useAuth } from "@/lib/auth-context";
 import { getActiveTheme, toggleActiveTheme } from "@/lib/client-storage";
 import { LocaleToggle, useLocale } from "@/lib/i18n";
 import { FREE_AI_CALLS_PER_FLOCK, FREE_MAX_TTL_HOURS, PRO_MAX_TTL_HOURS } from "@/lib/plans";
+import { PRICING_FAQS } from "@/lib/seo-content";
 import type { ProPriceDisplay } from "@/lib/stripe";
+import { MAX_ATTACHMENTS_PER_POST } from "@/lib/types";
 
 interface PricingClientProps {
   proPrice: ProPriceDisplay | null;
@@ -166,6 +168,17 @@ export function PricingClient({
       pro: { en: "Unlimited", zh: "不限" },
     },
     {
+      feature: { en: "Screenshots & smart URL chips", zh: "截图发图与智能链接卡片" },
+      free: {
+        en: `Included (up to ${MAX_ATTACHMENTS_PER_POST} images/post)`,
+        zh: `支持（每帖最多 ${MAX_ATTACHMENTS_PER_POST} 张）`,
+      },
+      pro: {
+        en: `Included (up to ${MAX_ATTACHMENTS_PER_POST} images/post)`,
+        zh: `支持（每帖最多 ${MAX_ATTACHMENTS_PER_POST} 张）`,
+      },
+    },
+    {
       feature: { en: "Anonymous host backup & claim", zh: "匿名主持人备份与认领" },
       free: { en: "Included", zh: "支持" },
       pro: { en: "Included", zh: "支持" },
@@ -177,54 +190,14 @@ export function PricingClient({
     },
   ];
 
-  const faqs: Array<{ q: { en: string; zh: string }; a: { en: string; zh: string } }> = [
-    {
-      q: {
-        en: "Do I need an account to create or host a flock?",
-        zh: "开群或担任主持人必须注册账号吗？",
-      },
-      a: {
-        en: "No. You can start and host flocks completely anonymously. To avoid losing host controls when clearing browser data or switching devices, you can either copy your secret host backup link or sign in anytime to permanently claim the flock.",
-        zh: "不需要。你可以完全匿名开群并管理。为了避免清除浏览器缓存或更换设备后丢失主持人权限，你可以随时复制私密备份链接，或登录账号一键永久绑定。",
-      },
-    },
-    {
-      q: {
-        en: "How does the 10-call per-flock AI Recap limit work?",
-        zh: "每群 10 次免费 AI 摘要是如何计算的？",
-      },
-      a: {
-        en: `Every free flock starts with ${FREE_AI_CALLS_PER_FLOCK} live AI Recap calls shared by participants in that room. If the AI provider errors or falls back to a local outline, the call is automatically refunded. If either the flock host or the caller is on Pro, recaps are unlimited.`,
-        zh: `每个免费快闪群自带 ${FREE_AI_CALLS_PER_FLOCK} 次实时 AI 摘要额度。如果模型调用失败或降级为本地提纲，额度会自动退回。只要群主或当前点击者是 Pro 会员，即可不限次数使用。`,
-      },
-    },
-    {
-      q: {
-        en: "What happens when a flock hits its lock countdown?",
-        zh: "快闪群倒计时结束后会发生什么？",
-      },
-      a: {
-        en: "Nothing is deleted. The room automatically locks into a clean read-only archive so everyone can still read, export Markdown, or view pinned recaps. Pro hosts can extend lifespans up to 30 days or unlock expired flocks anytime.",
-        zh: "内容不会被删除。快闪群会自动转为只读档案，所有人仍可查阅、导出 Markdown 或查看置顶摘要。Pro 群主可随时续期最长 30 天，或重新解锁已到期的快闪群。",
-      },
-    },
-    {
-      q: {
-        en: "Can I cancel Popflock Pro anytime?",
-        zh: "可以随时取消 Popflock Pro 吗？",
-      },
-      a: {
-        en: "Yes. Open the Stripe Billing Portal anytime from your account menu or this page. Your Pro access continues through the end of your current billing period.",
-        zh: "可以。随时在右上角账号菜单或本页打开 Stripe 账单门户即可取消，当前计费周期内仍可继续使用全部 Pro 权益。",
-      },
-    },
-  ];
-
   return (
     <div className="flex min-h-dvh flex-col bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
       {/* Sticky Minimal Navigation */}
       <header className="sticky top-0 z-30 border-b border-[var(--border-hairline)]/80 bg-[var(--bg-canvas)]/85 backdrop-blur-md">
-        <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-2 px-4 sm:px-6">
+        <nav
+          aria-label={isZh ? "主导航" : "Primary"}
+          className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-2 px-4 sm:px-6"
+        >
           <Link href="/" className="flex items-center gap-2.5">
             <BrandMark size={26} />
             <span className="text-sm font-semibold tracking-tight">Popflock</span>
@@ -253,7 +226,7 @@ export function PricingClient({
             </button>
             <AuthControls />
           </div>
-        </div>
+        </nav>
       </header>
 
       <main className="flex-1">
@@ -286,9 +259,9 @@ export function PricingClient({
             <div className="flex flex-col justify-between rounded-3xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-6 sm:p-7">
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
+                  <h2 className="text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
                     {isZh ? "免费版" : "Free"}
-                  </span>
+                  </h2>
                   <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-muted)]">
                     {isZh ? "无需注册" : "No signup"}
                   </span>
@@ -338,9 +311,9 @@ export function PricingClient({
                     <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--accent-ink)] text-[var(--accent-contrast)]">
                       <Sparkles className="h-3.5 w-3.5" />
                     </span>
-                    <span className="text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
+                    <h2 className="text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
                       Popflock Pro
-                    </span>
+                    </h2>
                   </div>
                   {isPro ? (
                     <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
@@ -529,50 +502,78 @@ export function PricingClient({
         </section>
 
         {/* Side-by-side comparison */}
-        <section className="border-b border-[var(--border-hairline)] py-14 sm:py-16">
+        <section
+          id="compare"
+          aria-labelledby="compare-plans-heading"
+          className="border-b border-[var(--border-hairline)] py-14 sm:py-16"
+        >
           <div className="mx-auto max-w-4xl px-5 sm:px-6">
-            <h2 className="text-lg font-semibold tracking-tight sm:text-xl">
+            <h2
+              id="compare-plans-heading"
+              className="text-lg font-semibold tracking-tight sm:text-xl"
+            >
               {isZh ? "方案对比" : "Compare plans"}
             </h2>
 
-            <div className="mt-5 overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]">
-              <div className="grid grid-cols-3 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/55 px-4 py-3 text-xs font-semibold text-[var(--ink-secondary)] sm:px-5">
-                <span>{isZh ? "功能" : "Feature"}</span>
-                <span>{isZh ? "免费版" : "Free"}</span>
-                <span>Popflock Pro</span>
-              </div>
-              <div className="divide-y divide-[var(--border-hairline)]">
-                {comparisonRows.map((row) => (
-                  <div
-                    key={row.feature.en}
-                    className="grid grid-cols-3 items-center gap-2 px-4 py-3.5 text-xs sm:px-5"
-                  >
-                    <span className="font-medium text-[var(--ink-primary)]">
-                      {isZh ? row.feature.zh : row.feature.en}
-                    </span>
-                    <span className="text-[var(--ink-secondary)]">
-                      {isZh ? row.free.zh : row.free.en}
-                    </span>
-                    <span className="font-medium text-[var(--ink-primary)]">
-                      {isZh ? row.pro.zh : row.pro.en}
-                    </span>
-                  </div>
-                ))}
-              </div>
+            <div className="mt-5 overflow-x-auto rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]">
+              <table className="w-full min-w-[520px] border-collapse text-left text-xs">
+                <caption className="sr-only">
+                  {isZh
+                    ? "Popflock 免费版与 Popflock Pro 方案功能对比"
+                    : "Comparison of Popflock Free and Popflock Pro plan features"}
+                </caption>
+                <thead>
+                  <tr className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/55 text-[var(--ink-secondary)]">
+                    <th scope="col" className="w-1/3 px-4 py-3 font-semibold sm:px-5">
+                      {isZh ? "功能" : "Feature"}
+                    </th>
+                    <th scope="col" className="w-1/3 px-4 py-3 font-semibold sm:px-5">
+                      {isZh ? "免费版" : "Free"}
+                    </th>
+                    <th
+                      scope="col"
+                      className="w-1/3 px-4 py-3 font-semibold text-[var(--ink-primary)] sm:px-5"
+                    >
+                      Popflock Pro
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-hairline)]">
+                  {comparisonRows.map((row) => (
+                    <tr key={row.feature.en} className="align-middle">
+                      <th
+                        scope="row"
+                        className="px-4 py-3.5 font-medium text-[var(--ink-primary)] sm:px-5"
+                      >
+                        {isZh ? row.feature.zh : row.feature.en}
+                      </th>
+                      <td className="px-4 py-3.5 text-[var(--ink-secondary)] sm:px-5">
+                        {isZh ? row.free.zh : row.free.en}
+                      </td>
+                      <td className="px-4 py-3.5 font-medium text-[var(--ink-primary)] sm:px-5">
+                        {isZh ? row.pro.zh : row.pro.en}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
         </section>
 
         {/* FAQ */}
-        <section className="py-14 sm:py-16">
+        <section id="faq" aria-labelledby="pricing-faq-heading" className="py-14 sm:py-16">
           <div className="mx-auto max-w-4xl px-5 sm:px-6">
-            <h2 className="text-lg font-semibold tracking-tight sm:text-xl">
+            <h2
+              id="pricing-faq-heading"
+              className="text-lg font-semibold tracking-tight sm:text-xl"
+            >
               {isZh ? "常见问题" : "Frequently asked questions"}
             </h2>
             <div className="mt-5 grid gap-4 sm:grid-cols-2">
-              {faqs.map((item) => (
+              {PRICING_FAQS.map((item) => (
                 <div
-                  key={item.q.en}
+                  key={item.id}
                   className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-5"
                 >
                   <h3 className="text-xs font-semibold text-[var(--ink-primary)] sm:text-sm">
@@ -596,14 +597,31 @@ export function PricingClient({
             <span className="font-medium text-[var(--ink-secondary)]">Popflock</span>
           </Link>
           <div className="flex flex-wrap items-center gap-4">
-            <a
-              href="https://dj.theory-a.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+            <nav
+              aria-label={isZh ? "页脚导航" : "Footer"}
+              className="flex flex-wrap items-center gap-4"
             >
-              {isZh ? "关于" : "About"}
-            </a>
+              <Link
+                href="/"
+                className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+              >
+                {isZh ? "首页" : "Home"}
+              </Link>
+              <a
+                href="/llms.txt"
+                className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+              >
+                llms.txt
+              </a>
+              <a
+                href="https://dj.theory-a.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+              >
+                {isZh ? "关于" : "About"}
+              </a>
+            </nav>
             <span>
               {isZh
                 ? "供真人、匿名者与 AI Agent 实时互动的双词快闪群。"

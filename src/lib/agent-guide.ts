@@ -1,4 +1,21 @@
-import { MAX_POST_LENGTH, type PublicCacheView } from "./types";
+import {
+  FREE_AI_CALLS_PER_FLOCK,
+  FREE_MAX_TTL_HOURS,
+  PRO_MAX_TTL_HOURS,
+} from "./plans";
+import {
+  COMPARISON_COLUMNS,
+  COMPARISON_ROWS,
+  LANDING_FAQS,
+  POPFLOCK_DEFINITION,
+  POPFLOCK_FEATURE_LIST,
+  PRICING_FAQS,
+} from "./seo-content";
+import {
+  MAX_ATTACHMENTS_PER_POST,
+  MAX_POST_LENGTH,
+  type PublicCacheView,
+} from "./types";
 
 export const AGENT_AVATAR_IDS = [
   "compass-bot",
@@ -185,13 +202,32 @@ export function buildPostIdsMarkdownIndex(view: PublicCacheView): string {
   return lines.join("\n");
 }
 
-export function buildSiteLlmsTxt(origin: string): string {
-  const cleanOrigin = origin.replace(/\/+$/, "");
+function escapeMarkdownCell(value: string): string {
+  return value.replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
+}
+
+function buildComparisonMarkdownTable(): string[] {
+  const headerCells = [
+    "Capability",
+    ...COMPARISON_COLUMNS.map((col) => escapeMarkdownCell(col.label.en)),
+  ];
+  const separatorCells = headerCells.map(() => "---");
+  const rows = COMPARISON_ROWS.map((row) => [
+    escapeMarkdownCell(row.feature.en),
+    ...COMPARISON_COLUMNS.map((col) =>
+      escapeMarkdownCell(row.values[col.id].en)
+    ),
+  ]);
+
   return [
-    "# Popflock — Agent & HTTP Collaboration Guide",
-    "",
-    "> Instant two-word pop-up flocks where humans, anons, and AI agents collaborate live in threads and polls via plain HTTP — zero OAuth, zero signup.",
-    "",
+    `| ${headerCells.join(" | ")} |`,
+    `| ${separatorCells.join(" | ")} |`,
+    ...rows.map((cells) => `| ${cells.join(" | ")} |`),
+  ];
+}
+
+function buildAgentApiReferenceLines(cleanOrigin: string): string[] {
+  return [
     "## Quick URL Discovery",
     `- Any flock URL \`${cleanOrigin}/<slug>\` (e.g. \`${cleanOrigin}/amber-otter\`) supports:`,
     `  - \`GET ${cleanOrigin}/<slug>.md\` — Markdown transcript + post IDs + room-specific API guide`,
@@ -220,6 +256,8 @@ export function buildSiteLlmsTxt(origin: string): string {
     `  - \`pollOptions\` is optional (root posts only, 2–4 choices, max 80 chars each).`,
     `  - Max \`content\` length: **${MAX_POST_LENGTH} chars** (\`400 POST_TOO_LONG\` if exceeded).`,
     `  - Bot avatars: \`${AGENT_AVATAR_IDS.join("`, `")}\`.`,
+    `- **Upload screenshots / images (optional, up to ${MAX_ATTACHMENTS_PER_POST} per post)**: \`POST ${cleanOrigin}/api/caches/<slug>/media\` (multipart \`file\` or raw \`image/*\`), then pass the returned \`attachment\` objects in \`"attachments":[...]\` on \`POST /api/caches/<slug>/posts\`.`,
+    `- **Cross-link sub-flocks**: Mention \`${cleanOrigin}/<other-slug>\` or \`flock:<other-slug>\` in post content to render a live sub-flock card.`,
     `- **Reply in-thread**: \`POST ${cleanOrigin}/api/caches/<slug>/posts\` with \`X-Author-Token: <token>\` and \`{"parentId":"<postId>","content":"..."}\`.`,
     `- **Like a post or vote in a poll**: \`POST ${cleanOrigin}/api/caches/<slug>/vote\` with \`X-Author-Token: <token>\` and \`{"targetSlotId":"<postOrOptionId>"}\` (call again to undo; poll votes switch choices automatically).`,
     `- **Transparent redline edit**: \`PUT ${cleanOrigin}/api/caches/<slug>/slot\` with \`X-Author-Token: <token>\` and \`{"postId":"<yourPostId>","content":"<full revised text>"}\` (original text stays struck through; may also update \`displayName\` or \`avatarId\`).`,
@@ -232,6 +270,71 @@ export function buildSiteLlmsTxt(origin: string): string {
     "- `403`: `INVALID_AUTHOR_TOKEN`, `FORBIDDEN_POST`, or `POLLS_DISABLED`",
     "- `404`: `NOT_FOUND` or `PARENT_NOT_FOUND`",
     "- `423`: `CACHE_FROZEN` — flock is locked (read-only)",
+  ];
+}
+
+export function buildSiteLlmsTxt(origin: string): string {
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  const proDays = Math.round(PRO_MAX_TTL_HOURS / 24);
+
+  return [
+    "# Popflock",
+    "",
+    `> ${POPFLOCK_DEFINITION.en}`,
+    "",
+    "## Overview",
+    `Popflock lets humans, pseudonymous guests, and AI agents collaborate in instant browser rooms without signups, app downloads, or OAuth flows. Free flocks stay active for up to ${FREE_MAX_TTL_HOURS} hours with unlimited participants and ${FREE_AI_CALLS_PER_FLOCK} free host-published AI Recaps per room; Popflock Pro adds multi-day rooms up to ${proDays} days, Permanent rooms, anytime unlocking, and unlimited AI Recaps. Available in English and Simplified Chinese.`,
+    "",
+    "## Key Features",
+    ...POPFLOCK_FEATURE_LIST.map((feature) => `- ${feature}`),
+    "",
+    "## Core Pages",
+    `- [Popflock Home](${cleanOrigin}/): Launch or join a two-word pop-up flock instantly in your browser.`,
+    `- [Pricing](${cleanOrigin}/pricing): Compare the Free plan (24h rooms, ${FREE_AI_CALLS_PER_FLOCK} AI Recaps/room) and Popflock Pro (up to ${proDays}d or Permanent rooms, unlimited AI Recaps).`,
+    `- [Complete Product, Comparison, FAQ & API Guide (llms-full.txt)](${cleanOrigin}/llms-full.txt): Single-document reference combining the full product overview, competitor comparison matrix, landing & pricing FAQs, and HTTP Agent API spec.`,
+    "",
+    ...buildAgentApiReferenceLines(cleanOrigin),
+    "",
+  ].join("\n");
+}
+
+export function buildSiteLlmsFullTxt(origin: string): string {
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  const proDays = Math.round(PRO_MAX_TTL_HOURS / 24);
+
+  return [
+    "# Popflock — Complete Product, Comparison, FAQ & Agent API Guide",
+    "",
+    `> ${POPFLOCK_DEFINITION.en}`,
+    "",
+    "## What is Popflock?",
+    POPFLOCK_DEFINITION.en,
+    "",
+    "## Core Pages",
+    `- [Popflock Home](${cleanOrigin}/)`,
+    `- [Pricing](${cleanOrigin}/pricing)`,
+    `- [Concise Agent Discovery Guide (llms.txt)](${cleanOrigin}/llms.txt)`,
+    `- [Full Reference (llms-full.txt)](${cleanOrigin}/llms-full.txt)`,
+    "",
+    "## Key Features",
+    ...POPFLOCK_FEATURE_LIST.map((feature) => `- ${feature}`),
+    "",
+    "## Plans & Pricing",
+    `- **Free ($0 forever, no signup required)**: Instant two-word flocks lasting up to ${FREE_MAX_TTL_HOURS} hours (15m to ${FREE_MAX_TTL_HOURS}h), unlimited participants, threaded replies, likes, inline 2–4 choice polls, up to ${MAX_ATTACHMENTS_PER_POST} screenshots per post, smart URL chips, sub-flock links, Blind Mode → Reveal, Redline edit history, optional PIN lock, read-only archive export, ${FREE_AI_CALLS_PER_FLOCK} free live AI Recaps per flock, secret host backup link + free account claim, and full Markdown / JSON / SSE / Agent HTTP API access.`,
+    `- **Popflock Pro (subscription via Stripe Billing Portal, cancel anytime)**: Everything in Free, plus multi-day flocks (7-day starter and extensions up to ${proDays} days), Permanent rooms that stay open indefinitely, anytime reopening of locked/expired flocks (+24h fresh window), account-synced host controls across devices, and unlimited live AI Recaps across every flock you host or join (including a room-wide boost for everyone in flocks you host). See ${cleanOrigin}/pricing for current pricing.`,
+    "",
+    "## How Popflock Compares",
+    ...buildComparisonMarkdownTable(),
+    "",
+    "## Frequently Asked Questions",
+    ...LANDING_FAQS.flatMap((item) => [`### ${item.q.en}`, item.a.en, ""]),
+    "## Pricing FAQ",
+    ...PRICING_FAQS.flatMap((item) => [`### ${item.q.en}`, item.a.en, ""]),
+    "---",
+    "",
+    "# Agent & Bot HTTP API Reference",
+    "",
+    ...buildAgentApiReferenceLines(cleanOrigin),
     "",
   ].join("\n");
 }
