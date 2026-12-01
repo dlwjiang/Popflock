@@ -14,6 +14,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
+  ArrowUp,
   BarChart3,
   Check,
   ChevronRight,
@@ -342,6 +343,8 @@ function PostComposer({
   pending,
   textareaRef,
   placeholder,
+  replyMode,
+  autoFocus,
   pollOpen = false,
   pollChoices = [],
   onTogglePoll,
@@ -360,6 +363,8 @@ function PostComposer({
   pending: boolean;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
   placeholder?: string;
+  replyMode?: boolean;
+  autoFocus?: boolean;
   pollOpen?: boolean;
   pollChoices?: string[];
   onTogglePoll?: () => void;
@@ -379,7 +384,8 @@ function PostComposer({
   const [dragActive, setDragActive] = useState(false);
   const [dismissedShortcodeKey, setDismissedShortcodeKey] = useState<string | null>(null);
   const [selectedShortcodeIdx, setSelectedShortcodeIdx] = useState(0);
-  const isReply = Boolean(onCancel);
+  const isReply = replyMode ?? Boolean(onCancel);
+  const shouldAutoFocus = autoFocus ?? Boolean(onCancel);
   const label =
     placeholder ??
     (isReply
@@ -516,7 +522,7 @@ function PostComposer({
     >
       <textarea
         ref={inputRef}
-        autoFocus={isReply}
+        autoFocus={shouldAutoFocus}
         disabled={pending}
         rows={isReply ? 2 : 2}
         maxLength={4_000}
@@ -1015,6 +1021,8 @@ function CacheRoomContent({
   const [claimingEmpty, setClaimingEmpty] = useState(false);
 
   const [replyingTo, setReplyingTo] = useState<ReplyDraft | null>(null);
+  const [focusedReplyContent, setFocusedReplyContent] = useState("");
+  const [focusedReplyScreenshots, setFocusedReplyScreenshots] = useState<PendingScreenshot[]>([]);
   const [nameInput, setNameInput] = useState<string | null>(null);
   const [preferredName, setPreferredName] = useState("");
   const [preferredAvatar, setPreferredAvatar] = useState("");
@@ -1024,8 +1032,22 @@ function CacheRoomContent({
   const postingRef = useRef(false);
   const nextLocalPostId = useRef(0);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const focusedReplyRef = useRef<HTMLTextAreaElement>(null);
+  const desktopSearchRef = useRef<HTMLInputElement>(null);
   const mobileSearchRef = useRef<HTMLInputElement>(null);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const bufferedViewRef = useRef<PublicCacheView | null>(null);
+  const [bufferedNewPosts, setBufferedNewPosts] = useState<{
+    count: number;
+    authors: Array<{
+      authorId: string;
+      avatarId: string | null;
+      colorId: PublicSlotView["colorId"];
+      isAgent: boolean;
+      displayName: string;
+    }>;
+  } | null>(null);
+  const focusedPostIdRef = useRef<string | null>(initialThreadId ?? null);
   const seenPostIdsRef = useRef<Set<string> | null>(null);
   const postKeysRef = useRef(new Map<string, string>());
   const localToServerIdRef = useRef(new Map<string, string>());
@@ -1156,7 +1178,81 @@ function CacheRoomContent({
     setView(currentViewRef.current);
   }, []);
 
+  const flushBufferedView = useCallback(
+    (scrollTop = false) => {
+      const buffered = bufferedViewRef.current;
+      bufferedViewRef.current = null;
+      setBufferedNewPosts(null);
+      if (buffered) {
+        confirmedViewRef.current = buffered;
+        publishRoomView();
+      }
+      if (scrollTop) {
+        scrollToTopSmooth();
+      }
+    },
+    [publishRoomView]
+  );
+
+  useEffect(() => {
+    if (!bufferedNewPosts) return;
+    const onScroll = () => {
+      if (window.scrollY < 80) {
+        flushBufferedView(false);
+      }
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, [bufferedNewPosts, flushBufferedView]);
+
   const confirmRoomView = useCallback((next: PublicCacheView, bumpMutation = true) => {
+    if (
+      !bumpMutation &&
+      currentViewRef.current &&
+      !focusedPostIdRef.current &&
+      typeof window !== "undefined" &&
+      window.scrollY > 240
+    ) {
+      const existingIds = new Set(currentViewRef.current.slots.map((s) => s.id));
+      const newRoots = next.slots.filter(
+        (s) =>
+          s.isPublished &&
+          !s.isHidden &&
+          !s.parentId &&
+          !s.isMine &&
+          !isPollOptionContent(s.content) &&
+          !existingIds.has(s.id)
+      );
+      if (newRoots.length > 0) {
+        bufferedViewRef.current = next;
+        const seenAuthors = new Set<string>();
+        const authors: Array<{
+          authorId: string;
+          avatarId: string | null;
+          colorId: PublicSlotView["colorId"];
+          isAgent: boolean;
+          displayName: string;
+        }> = [];
+        for (const slot of newRoots) {
+          const aid = slot.authorId ?? slot.id;
+          if (seenAuthors.has(aid)) continue;
+          seenAuthors.add(aid);
+          authors.push({
+            authorId: aid,
+            avatarId: slot.avatarId ?? null,
+            colorId: slot.colorId,
+            isAgent: slot.isAgent,
+            displayName: slot.displayName,
+          });
+          if (authors.length >= 3) break;
+        }
+        setBufferedNewPosts({ count: newRoots.length, authors });
+        return;
+      }
+    }
+
+    bufferedViewRef.current = null;
+    setBufferedNewPosts(null);
     confirmedViewRef.current = next;
     if (bumpMutation) {
       roomRevisionRef.current++;
@@ -1812,6 +1908,7 @@ function CacheRoomContent({
     (postId: string) => {
       const resolvedId = localToServerIdRef.current.get(postId) ?? postId;
       if (!resolvedId || resolvedId.startsWith(LOCAL_POST_PREFIX)) return;
+      flushBufferedView(false);
       setFocusedPostId(resolvedId);
       setShowAllAncestors(false);
       setReplyingTo(null);
@@ -1824,7 +1921,7 @@ function CacheRoomContent({
       }
       scrollToTopSmooth();
     },
-    [slug]
+    [slug, flushBufferedView]
   );
 
   const closeThread = useCallback(() => {
@@ -1839,6 +1936,26 @@ function CacheRoomContent({
       }
     }
   }, [slug]);
+
+  useEffect(() => {
+    focusedPostIdRef.current = focusedPostId;
+    setFocusedReplyContent("");
+    setFocusedReplyScreenshots((prev) => {
+      for (const shot of prev) URL.revokeObjectURL(shot.previewUrl);
+      return [];
+    });
+  }, [focusedPostId]);
+
+  const handleFilterAuthor = useCallback(
+    (authorKey: string) => {
+      if (focusedPostIdRef.current) {
+        closeThread();
+      }
+      setSelectedAuthorId((current) => (current === authorKey ? null : authorKey));
+      scrollToTopSmooth();
+    },
+    [closeThread]
+  );
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -1903,6 +2020,62 @@ function CacheRoomContent({
     setReplyingTo((current) => current ?? reply);
     return false;
   };
+
+  const submitFocusedReply = async (parentPostId: string): Promise<boolean> => {
+    if (postingRef.current) return false;
+    const content = focusedReplyContent;
+    const screenshots = focusedReplyScreenshots;
+    if (!content.trim() && screenshots.length === 0) return false;
+    setFocusedReplyContent("");
+    setFocusedReplyScreenshots([]);
+    const ok = await handleCreatePost(content, parentPostId, undefined, screenshots);
+    if (ok) {
+      for (const shot of screenshots) {
+        URL.revokeObjectURL(shot.previewUrl);
+      }
+      return true;
+    }
+    setFocusedReplyContent((curr) => curr || content);
+    setFocusedReplyScreenshots((curr) => (curr.length > 0 ? curr : screenshots));
+    return false;
+  };
+
+  const handleAddFocusedReplyFiles = useCallback(
+    async (files: File[]) => {
+      const remaining = MAX_ATTACHMENTS_PER_POST - focusedReplyScreenshots.length;
+      if (remaining <= 0) {
+        showToast([
+          `Up to ${MAX_ATTACHMENTS_PER_POST} screenshots per reply.`,
+          `每条回复最多附加 ${MAX_ATTACHMENTS_PER_POST} 张截图。`,
+        ]);
+        return;
+      }
+      const compressed: PendingScreenshot[] = [];
+      for (const file of files.slice(0, remaining)) {
+        try {
+          compressed.push(await compressScreenshot(file));
+        } catch (err) {
+          showToast([
+            err instanceof Error ? err.message : "Could not process screenshot.",
+            "无法处理这张截图，请换一张重试。",
+          ]);
+        }
+      }
+      if (compressed.length === 0) return;
+      setFocusedReplyScreenshots((curr) =>
+        [...curr, ...compressed].slice(0, MAX_ATTACHMENTS_PER_POST)
+      );
+    },
+    [focusedReplyScreenshots.length, showToast]
+  );
+
+  const handleRemoveFocusedReplyScreenshot = useCallback((localId: string) => {
+    setFocusedReplyScreenshots((curr) => {
+      const target = curr.find((item) => item.localId === localId);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return curr.filter((item) => item.localId !== localId);
+    });
+  }, []);
 
   const handleSaveRedline = useCallback(
     (postId: string, content: string) => {
@@ -3027,6 +3200,11 @@ function CacheRoomContent({
 
   const handleReplySlot = useCallback(
     (slotId: string, rootId: string, displayName: string) => {
+      if (focusedPostIdRef.current && slotId === focusedPostIdRef.current) {
+        focusedReplyRef.current?.focus();
+        focusedReplyRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
       setCollapsedThreadIds((current) => {
         if (!current.has(slotId) && !current.has(rootId)) return current;
         const next = new Set(current);
@@ -3064,6 +3242,95 @@ function CacheRoomContent({
       return null;
     });
   }, []);
+
+  // Desktop power-user shortcuts: `/` search, `n` compose, `Esc` dismiss reply / exit thread / clear filters
+  useEffect(() => {
+    const isEditableTarget = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+      return target.isContentEditable || Boolean(target.closest('[contenteditable="true"]'));
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.defaultPrevented ||
+        lightbox ||
+        avatarPickerOpen ||
+        auth.signInModalOpen ||
+        auth.upgradeModalOpen ||
+        overlay
+      ) {
+        return;
+      }
+
+      if (e.key === "Escape") {
+        if (isEditableTarget(e.target)) return;
+        if (replyingTo) {
+          e.preventDefault();
+          handleCancelReply();
+        } else if (focusedPostId) {
+          e.preventDefault();
+          closeThread();
+        } else if (searchQuery || selectedAuthorId) {
+          e.preventDefault();
+          setSearchQuery("");
+          setSelectedAuthorId(null);
+          setMobileSearchOpen(false);
+        }
+        return;
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target)) return;
+
+      if (e.key === "/") {
+        e.preventDefault();
+        if (focusedPostId) {
+          closeThread();
+        }
+        const desktopEl = desktopSearchRef.current;
+        if (desktopEl && desktopEl.offsetParent !== null) {
+          desktopEl.focus();
+          desktopEl.select();
+        } else {
+          setMobileSearchOpen(true);
+          window.setTimeout(() => mobileSearchRef.current?.focus(), 60);
+        }
+        return;
+      }
+
+      if (e.key === "n" || e.key === "N") {
+        if (currentViewRef.current?.isFrozen) return;
+        e.preventDefault();
+        if (focusedPostId && focusedReplyRef.current) {
+          focusedReplyRef.current.focus();
+          focusedReplyRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+        } else if (composerRef.current && composerRef.current.offsetParent !== null) {
+          setShowAiGenerator(false);
+          scrollToTopSmooth();
+          window.setTimeout(() => composerRef.current?.focus(), 80);
+        } else {
+          openOverlay("compose");
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    lightbox,
+    avatarPickerOpen,
+    auth.signInModalOpen,
+    auth.upgradeModalOpen,
+    overlay,
+    replyingTo,
+    focusedPostId,
+    searchQuery,
+    selectedAuthorId,
+    handleCancelReply,
+    closeThread,
+    openOverlay,
+  ]);
 
   const handleAddReplyFiles = useCallback(
     async (files: File[]) => {
@@ -3343,6 +3610,7 @@ function CacheRoomContent({
         isReplying={activeReply?.postId === slot.id}
         isFocusedRoot={opts?.isFocusedRoot}
         onAvatarClick={slot.isMine && canChangeAvatar ? openAvatarPicker : undefined}
+        onFilterAuthor={!isPending && !slot.isHidden ? handleFilterAuthor : undefined}
         onReplySlot={canReply ? handleReplySlot : undefined}
         onOpenThread={!isPending && !slot.isHidden ? openThread : undefined}
         onOpenLightbox={handleOpenLightbox}
@@ -3461,27 +3729,47 @@ function CacheRoomContent({
           })}
         </div>
 
-        {isFocused && !view.isFrozen && !root.isHidden && !showRootComposer && (
-          <div className="border-t border-[var(--border-hairline)] px-3.5 py-2.5 sm:px-4">
-            <button
-              type="button"
-              onClick={() => handleReplySlot(root.id, root.id, root.displayName)}
-              className="flex w-full items-center gap-2.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3 py-1.5 text-left text-xs text-[var(--ink-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
-            >
-              <AvatarBadge
-                seed={view.me?.slotId ?? slug}
-                avatarId={myAvatarId}
-                isAgent={view.me?.isAgent ?? false}
-                colorHex={myColor}
-                size="xs"
-                className="rounded-full"
-              />
-              <span className="truncate">
-                {isZh
-                  ? `回复 ${root.displayName}…`
-                  : `Reply to ${root.displayName}…`}
-              </span>
-            </button>
+        {isFocused && !view.isFrozen && !root.isHidden && (
+          <div className="border-y border-[var(--border-hairline)] bg-[var(--bg-card)] px-3.5 py-3 sm:px-4">
+            <div className="flex gap-2.5 sm:gap-3">
+              <div className="w-9 shrink-0 pt-0.5 sm:w-10">
+                <button
+                  type="button"
+                  onClick={openAvatarPicker}
+                  title={isZh ? "点击更换头像" : "Click to change avatar"}
+                  aria-label={isZh ? "更换头像" : "Change your avatar"}
+                  className="rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
+                >
+                  <AvatarBadge
+                    seed={view.me?.slotId ?? slug}
+                    avatarId={myAvatarId}
+                    isAgent={view.me?.isAgent ?? false}
+                    colorHex={myColor}
+                    size="md"
+                    className="rounded-full"
+                  />
+                </button>
+              </div>
+              <div className="min-w-0 flex-1">
+                <PostComposer
+                  textareaRef={focusedReplyRef}
+                  replyMode
+                  autoFocus={false}
+                  placeholder={
+                    isZh
+                      ? `回复 ${root.displayName}…`
+                      : `Reply to ${root.displayName}…`
+                  }
+                  value={focusedReplyContent}
+                  onChange={setFocusedReplyContent}
+                  onSubmit={() => { void submitFocusedReply(root.id); }}
+                  pending={posting}
+                  screenshots={focusedReplyScreenshots}
+                  onAddFiles={(files) => { void handleAddFocusedReplyFiles(files); }}
+                  onRemoveScreenshot={handleRemoveFocusedReplyScreenshot}
+                />
+              </div>
+            </div>
           </div>
         )}
 
@@ -4266,6 +4554,41 @@ function CacheRoomContent({
             )}
           </header>
 
+          {/* Floating "↑ N new posts" pill when scrolled down */}
+          {!focusedPostId && bufferedNewPosts && bufferedNewPosts.count > 0 && (
+            <div className="pointer-events-none sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-20 flex h-0 justify-center overflow-visible">
+              <button
+                type="button"
+                onClick={() => flushBufferedView(true)}
+                className="animate-panel-enter pointer-events-auto mt-2.5 inline-flex h-9 items-center gap-2 rounded-full bg-[var(--accent-ink)] px-3.5 text-xs font-semibold text-[var(--accent-contrast)] shadow-lg ring-1 ring-black/10 transition hover:opacity-92 active:scale-95 dark:ring-white/10"
+              >
+                <ArrowUp aria-hidden="true" className="size-3.5 shrink-0" />
+                {bufferedNewPosts.authors.length > 0 && (
+                  <span className="inline-flex -space-x-1.5">
+                    {bufferedNewPosts.authors.map((author) => (
+                      <AvatarBadge
+                        key={author.authorId}
+                        seed={author.authorId}
+                        avatarId={author.avatarId ?? undefined}
+                        isAgent={author.isAgent}
+                        colorHex={getAuthorColor(author.colorId).hex}
+                        size="2xs"
+                        className="rounded-full ring-1 ring-[var(--accent-ink)]"
+                      />
+                    ))}
+                  </span>
+                )}
+                <span className="tabular-nums">
+                  {isZh
+                    ? `${bufferedNewPosts.count} 条新帖`
+                    : `${bufferedNewPosts.count} new ${
+                        bufferedNewPosts.count === 1 ? "post" : "posts"
+                      }`}
+                </span>
+              </button>
+            </div>
+          )}
+
           {focusedPostId ? (
             focusedThread ? (
               <div>
@@ -4790,6 +5113,7 @@ function CacheRoomContent({
                 className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-[var(--ink-muted)]"
               />
               <input
+                ref={desktopSearchRef}
                 type="text"
                 inputMode="search"
                 value={searchQuery}
@@ -4797,9 +5121,17 @@ function CacheRoomContent({
                 aria-label={isZh ? "搜索帖子" : "Search posts"}
                 placeholder={isZh ? `搜索 /${view.slug}…` : `Search /${view.slug}…`}
                 className={`h-10 w-full rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 pl-10 text-sm outline-none transition placeholder:text-[var(--ink-muted)] focus:border-[var(--ink-primary)] focus:bg-[var(--bg-card)] focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)]/20 ${
-                  searchQuery ? "pr-9" : "pr-4"
+                  searchQuery ? "pr-9" : "pr-10"
                 }`}
               />
+              {!searchQuery && (
+                <kbd
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 rounded border border-[var(--border-hairline)] bg-[var(--bg-card)]/80 px-1.5 py-0.5 font-mono-code text-[10px] font-medium text-[var(--ink-muted)]"
+                >
+                  /
+                </kbd>
+              )}
               {searchQuery && (
                 <button
                   type="button"

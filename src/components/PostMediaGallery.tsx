@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Download, X } from "lucide-react";
 import { buildAttachmentMediaPath } from "@/lib/media-url";
 import type { SlotAttachment } from "@/lib/types";
@@ -104,6 +104,16 @@ export function ImageLightbox({
   onChangeIndex,
   isZh = false,
 }: ImageLightboxProps) {
+  const gestureRef = useRef<{
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    axis: "x" | "y" | null;
+  } | null>(null);
+  const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+
   useEffect(() => {
     if (!state) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -126,13 +136,86 @@ export function ImageLightbox({
   const current = state.items[state.index] ?? state.items[0];
   const hasMultiple = state.items.length > 1;
 
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) {
+      gestureRef.current = null;
+      setDragging(false);
+      setDragOffset({ x: 0, y: 0 });
+      return;
+    }
+    const t = e.touches[0];
+    gestureRef.current = {
+      startX: t.clientX,
+      startY: t.clientY,
+      lastX: t.clientX,
+      lastY: t.clientY,
+      axis: null,
+    };
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    const g = gestureRef.current;
+    if (!g || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    g.lastX = t.clientX;
+    g.lastY = t.clientY;
+    const dx = t.clientX - g.startX;
+    const dy = t.clientY - g.startY;
+
+    if (!g.axis) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      if (Math.abs(dx) > Math.abs(dy) && hasMultiple) {
+        g.axis = "x";
+      } else if (dy > 0) {
+        g.axis = "y";
+      } else {
+        return;
+      }
+      setDragging(true);
+    }
+
+    if (g.axis === "x") {
+      setDragOffset({ x: dx * 0.45, y: 0 });
+    } else if (g.axis === "y") {
+      setDragOffset({ x: 0, y: Math.max(0, dy) });
+    }
+  };
+
+  const handleTouchEnd = () => {
+    const g = gestureRef.current;
+    gestureRef.current = null;
+    setDragging(false);
+    setDragOffset({ x: 0, y: 0 });
+    if (!g || !g.axis) return;
+
+    const dx = g.lastX - g.startX;
+    const dy = g.lastY - g.startY;
+
+    if (g.axis === "x" && hasMultiple) {
+      if (dx < -50) {
+        onChangeIndex((state.index + 1) % state.items.length);
+      } else if (dx > 50) {
+        onChangeIndex((state.index - 1 + state.items.length) % state.items.length);
+      }
+    } else if (g.axis === "y" && dy > 85) {
+      onClose();
+    }
+  };
+
+  const backdropAlpha = Math.max(0.35, 0.82 - (dragOffset.y / 380) * 0.45);
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm transition-colors duration-150"
+      style={{ backgroundColor: `rgba(0, 0, 0, ${backdropAlpha.toFixed(2)})` }}
       role="dialog"
       aria-modal="true"
       aria-label={isZh ? "查看截图" : "Screenshot viewer"}
       onClick={onClose}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchEnd}
     >
       <div
         className="relative flex max-h-[92vh] max-w-[94vw] flex-col items-center gap-3"
@@ -183,7 +266,11 @@ export function ImageLightbox({
           <img
             src={current.url}
             alt={current.alt}
-            className="max-h-[82vh] max-w-[90vw] rounded-xl border border-white/12 bg-black/40 object-contain shadow-2xl"
+            style={{
+              transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`,
+              transition: dragging ? "none" : "transform 180ms ease-out",
+            }}
+            className="max-h-[82vh] max-w-[90vw] touch-pan-y select-none rounded-xl border border-white/12 bg-black/40 object-contain shadow-2xl"
           />
 
           {hasMultiple && (
@@ -197,6 +284,19 @@ export function ImageLightbox({
             </button>
           )}
         </div>
+
+        {hasMultiple && (
+          <div className="flex items-center gap-1.5" aria-hidden="true">
+            {state.items.map((_, idx) => (
+              <span
+                key={idx}
+                className={`h-1.5 rounded-full transition-all ${
+                  idx === state.index ? "w-4 bg-white" : "w-1.5 bg-white/40"
+                }`}
+              />
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

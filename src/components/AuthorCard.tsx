@@ -2,17 +2,19 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowUpRight,
   Check,
   CheckCircle2,
   ChevronDown,
   Copy,
-  CornerDownRight,
   Eye,
   EyeOff,
   Heart,
   Link2,
   MessageCircle,
+  MoreHorizontal,
   Pencil,
+  User,
 } from "lucide-react";
 import { getAuthorColor } from "@/lib/colors";
 import { formatRelativeTime } from "@/lib/formatters";
@@ -60,6 +62,7 @@ interface AuthorCardProps {
   isReplying?: boolean;
   isFocusedRoot?: boolean;
   onAvatarClick?: () => void;
+  onFilterAuthor?: (authorKey: string) => void;
   onReplyClick?: () => void;
   onReplySlot?: (slotId: string, rootId: string, displayName: string) => void;
   onOpenThread?: (slotId: string) => void;
@@ -69,6 +72,34 @@ interface AuthorCardProps {
   onToggleVote: (slotId: string) => void;
   onToggleHide?: (slotId: string, hide: boolean) => void;
   onShowToast: (msg: string) => void;
+}
+
+function formatAbsoluteTimestamp(iso: string, locale: "en" | "zh"): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  try {
+    if (locale === "zh") {
+      return new Intl.DateTimeFormat("zh-CN", {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      }).format(date);
+    }
+    const timePart = new Intl.DateTimeFormat("en-US", {
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(date);
+    const datePart = new Intl.DateTimeFormat("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    }).format(date);
+    return `${timePart} · ${datePart}`;
+  } catch {
+    return date.toLocaleString();
+  }
 }
 
 const LIKE_SPARKS = [
@@ -170,6 +201,7 @@ export const AuthorCard = React.memo(function AuthorCard({
   isReplying = false,
   isFocusedRoot = false,
   onAvatarClick,
+  onFilterAuthor,
   onReplyClick,
   onReplySlot,
   onOpenThread,
@@ -190,6 +222,7 @@ export const AuthorCard = React.memo(function AuthorCard({
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [likeBurstKey, setLikeBurstKey] = useState(0);
   const [showLikeBurst, setShowLikeBurst] = useState(false);
   const canReply = !isFrozen && Boolean(onReplyClick || onReplySlot);
@@ -197,13 +230,24 @@ export const AuthorCard = React.memo(function AuthorCard({
   const canLinkThread = !slot.isHidden && Boolean(onOpenThread || isFocusedRoot);
   const canEdit = slot.isMine && !isFrozen && Boolean(onSaveRedline);
   const isEditing = canEdit && draft !== null;
+  const authorKey = slot.authorId ?? slot.id;
+  const canFilterAuthor = Boolean(onFilterAuthor) && !slot.isHidden;
+  const canCopyText = !slot.isMasked && slot.content.trim().length > 0;
+  const canModerate = isHostViewer && Boolean(onToggleHide);
+  const hasOverflowMenu =
+    (canLinkThread && Boolean(onOpenThread) && !isFocusedRoot) ||
+    canEdit ||
+    canCopyText ||
+    canFilterAuthor ||
+    canModerate;
   const draftLength = (draft ?? "").replace(/\r\n/g, "\n").length;
   const draftOverLimit = draftLength > MAX_POST_LENGTH;
   const edited = hasRedlineEdits(slot.originalContent, slot.content);
   const voteLabel = slot.votedByMe
     ? (isZh ? "取消赞" : "Unlike")
     : (isZh ? "点赞" : "Like");
-  const editButtonRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   const likeBurstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -211,6 +255,29 @@ export const AuthorCard = React.memo(function AuthorCard({
     () => (pollOptions.length >= 2 ? computePollSummary(pollOptions) : null),
     [pollOptions]
   );
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setMenuOpen(false);
+        menuButtonRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [menuOpen]);
 
   useEffect(() => {
     if (!copied) return;
@@ -264,6 +331,7 @@ export const AuthorCard = React.memo(function AuthorCard({
     try {
       await navigator.clipboard.writeText(slot.content);
       setCopied(true);
+      onShowToast(isZh ? "已复制帖子文本" : "Post text copied");
     } catch {
       onShowToast(isZh ? "未能复制帖子。" : "Could not copy post.");
     }
@@ -290,9 +358,34 @@ export const AuthorCard = React.memo(function AuthorCard({
     onOpenThread(slot.id);
   };
 
+  const canClickSurface = canLinkThread && Boolean(onOpenThread) && !isEditing && !isFocusedRoot;
+
+  const handleArticleClick = (event: React.MouseEvent<HTMLElement>) => {
+    if (!canClickSurface || !onOpenThread || event.defaultPrevented || event.button !== 0) {
+      return;
+    }
+    if (menuOpen) return;
+    const selection = typeof window !== "undefined" ? window.getSelection()?.toString() : "";
+    if (selection && selection.trim().length > 0) return;
+    const target = event.target as HTMLElement | null;
+    if (
+      target?.closest(
+        'a, button, input, textarea, select, label, [role="button"], [role="menu"], [role="menuitem"], [data-no-thread-open]'
+      )
+    ) {
+      return;
+    }
+    if (event.metaKey || event.ctrlKey) {
+      window.open(threadPath, "_blank", "noopener,noreferrer");
+      return;
+    }
+    if (event.shiftKey || event.altKey) return;
+    onOpenThread(slot.id);
+  };
+
   const cancelEdit = () => {
     setDraft(null);
-    requestAnimationFrame(() => editButtonRef.current?.focus());
+    requestAnimationFrame(() => menuButtonRef.current?.focus());
   };
 
   const saveEdit = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -305,7 +398,7 @@ export const AuthorCard = React.memo(function AuthorCard({
     if (!saved) {
       setDraft(draft);
     } else if (document.activeElement === document.body) {
-      requestAnimationFrame(() => editButtonRef.current?.focus());
+      requestAnimationFrame(() => menuButtonRef.current?.focus());
     }
   };
 
@@ -332,21 +425,25 @@ export const AuthorCard = React.memo(function AuthorCard({
     isNestedReply ? "20%" : "26%"
   }, var(--border-hairline))`;
 
-  const bodyTextClass = isDeepReply
-    ? "text-[13px] leading-[1.4] text-[var(--ink-primary)]/88 [&_p]:my-0 [&_p]:text-[13px] [&_p]:leading-[1.4] [&_ul]:text-[13px] [&_ol]:text-[13px]"
-    : isNestedReply
-      ? "text-[13.5px] leading-[1.42] text-[var(--ink-primary)]/90 [&_p]:my-0 [&_p]:text-[13.5px] [&_p]:leading-[1.42] [&_ul]:text-[13.5px] [&_ol]:text-[13.5px]"
-      : "text-[15px] leading-[1.45] [&_p]:my-0 [&_p]:text-[15px] [&_p]:leading-[1.45] [&_ul]:text-[15px] [&_ol]:text-[15px]";
+  const bodyTextClass = isFocusedRoot
+    ? "text-[16px] leading-[1.55] sm:text-[17px] [&_p]:my-0 [&_p]:text-[16px] sm:[&_p]:text-[17px] [&_p]:leading-[1.55] [&_ul]:text-[16px] [&_ol]:text-[16px]"
+    : isDeepReply
+      ? "text-[13px] leading-[1.4] text-[var(--ink-primary)]/88 [&_p]:my-0 [&_p]:text-[13px] [&_p]:leading-[1.4] [&_ul]:text-[13px] [&_ol]:text-[13px]"
+      : isNestedReply
+        ? "text-[13.5px] leading-[1.42] text-[var(--ink-primary)]/90 [&_p]:my-0 [&_p]:text-[13.5px] [&_p]:leading-[1.42] [&_ul]:text-[13.5px] [&_ol]:text-[13.5px]"
+        : "text-[15px] leading-[1.45] [&_p]:my-0 [&_p]:text-[15px] [&_p]:leading-[1.45] [&_ul]:text-[15px] [&_ol]:text-[15px]";
 
-  const articleSpacingClass = isDeepReply
-    ? "rounded-lg px-1.5 py-1 hover:bg-[var(--bg-subtle)]/45 sm:px-2"
-    : isNestedReply
-      ? `rounded-xl px-2 pt-1.5 hover:bg-[var(--bg-subtle)]/45 sm:px-2.5 ${
-          hasThreadBelow ? "pb-0" : "pb-1.5"
-        }`
-      : `px-3.5 pt-3 hover:bg-[var(--bg-subtle)]/35 sm:px-4 ${
-          hasThreadBelow ? "pb-0" : "pb-3"
-        }`;
+  const articleSpacingClass = isFocusedRoot
+    ? `px-3.5 pt-3.5 sm:px-4 sm:pt-4 ${hasThreadBelow ? "pb-2" : "pb-3.5"}`
+    : isDeepReply
+      ? "rounded-lg px-1.5 py-1 hover:bg-[var(--bg-subtle)]/45 sm:px-2"
+      : isNestedReply
+        ? `rounded-xl px-2 pt-1.5 hover:bg-[var(--bg-subtle)]/45 sm:px-2.5 ${
+            hasThreadBelow ? "pb-0" : "pb-1.5"
+          }`
+        : `px-3.5 pt-3 hover:bg-[var(--bg-subtle)]/35 sm:px-4 ${
+            hasThreadBelow ? "pb-0" : "pb-3"
+          }`;
 
   const avatarSize = isDeepReply ? "xs" : isNestedReply ? "sm" : "md";
   const avatarGutterClass = isDeepReply
@@ -358,9 +455,10 @@ export const AuthorCard = React.memo(function AuthorCard({
   return (
     <article
       data-slot-id={slot.id}
+      onClick={handleArticleClick}
       className={`group relative transition-colors ${articleSpacingClass} ${
-        isNew ? "animate-post-pop" : ""
-      } ${slot.isHidden ? "opacity-55" : ""}`}
+        canClickSurface ? "cursor-pointer" : ""
+      } ${isNew ? "animate-post-pop" : ""} ${slot.isHidden ? "opacity-55" : ""}`}
     >
       <div
         className={`flex ${
@@ -380,6 +478,23 @@ export const AuthorCard = React.memo(function AuthorCard({
               title={isZh ? "点击更换头像" : "Click to change avatar"}
               aria-label={isZh ? "更换头像" : "Change your avatar"}
               className="rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
+            >
+              <AvatarBadge
+                seed={slot.authorId ?? slot.id}
+                avatarId={slot.avatarId ?? undefined}
+                isAgent={slot.isAgent}
+                colorHex={hex}
+                size={avatarSize}
+                className="rounded-full"
+              />
+            </button>
+          ) : canFilterAuthor ? (
+            <button
+              type="button"
+              onClick={() => onFilterAuthor?.(authorKey)}
+              title={isZh ? `只看 ${slot.displayName} 的帖子` : `Filter posts by ${slot.displayName}`}
+              aria-label={isZh ? `只看 ${slot.displayName} 的帖子` : `Filter posts by ${slot.displayName}`}
+              className="cursor-pointer rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
             >
               <AvatarBadge
                 seed={slot.authorId ?? slot.id}
@@ -443,15 +558,23 @@ export const AuthorCard = React.memo(function AuthorCard({
         >
           {/* Author Header Line */}
           <header className="flex items-start justify-between gap-2">
-            {canCollapseReplies && onToggleCollapseReplies ? (
-              <button
-                type="button"
-                onClick={() => onToggleCollapseReplies(slot.id)}
-                aria-expanded={!repliesCollapsed}
-                aria-label={collapseToggleLabel}
-                title={collapseToggleLabel}
-                className="group/hdr -mx-1.5 -my-0.5 flex min-w-0 flex-1 cursor-pointer flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg px-1.5 py-0.5 text-left leading-snug transition-colors hover:bg-[var(--bg-subtle)]/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)]/20"
-              >
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-snug">
+              {canFilterAuthor ? (
+                <button
+                  type="button"
+                  onClick={() => onFilterAuthor?.(authorKey)}
+                  title={isZh ? `只看 ${slot.displayName} 的帖子` : `Filter posts by ${slot.displayName}`}
+                  className={`min-w-0 max-w-full cursor-pointer truncate text-left tracking-[-0.01em] hover:underline focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)]/20 ${
+                    isDeepReply
+                      ? "text-[12.5px] font-semibold text-[var(--ink-primary)]/85"
+                      : isNestedReply
+                        ? "text-[13px] font-semibold text-[var(--ink-primary)]/90"
+                        : "text-[14px] font-bold text-[var(--ink-primary)] sm:text-[15px]"
+                  }`}
+                >
+                  {slot.displayName}
+                </button>
+              ) : (
                 <span
                   className={`min-w-0 truncate tracking-[-0.01em] ${
                     isDeepReply
@@ -464,51 +587,71 @@ export const AuthorCard = React.memo(function AuthorCard({
                 >
                   {slot.displayName}
                 </span>
+              )}
 
-                {slot.isAgent && (
-                  <span className="shrink-0 rounded-full border border-blue-500/25 bg-blue-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold tracking-wide text-blue-700 dark:text-blue-300">
-                    BOT
-                  </span>
-                )}
-                {slot.isHost && (
-                  <span className="shrink-0 rounded-full border border-amber-500/25 bg-amber-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold tracking-wide text-amber-800 dark:text-amber-300">
-                    {isZh ? "主持" : "HOST"}
-                  </span>
-                )}
-                {slot.isMine && !slot.isHost && (
-                  <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-px text-[10px] font-medium text-[var(--ink-muted)]">
-                    {isZh ? "你" : "you"}
-                  </span>
-                )}
-                {slot.isHidden && (
-                  <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-px text-[10px] font-medium text-[var(--ink-muted)]">
-                    {isZh ? "已隐藏" : "Hidden"}
-                  </span>
-                )}
-                {edited && (
-                  <span className="shrink-0 rounded-full bg-red-500/10 px-1.5 py-px text-[10px] font-medium text-red-600 dark:text-red-400">
-                    {isZh ? "已修订" : "Edited"}
-                  </span>
-                )}
-
-                <span
-                  aria-hidden="true"
-                  className={`${isReply ? "text-[11px]" : "text-xs"} text-[var(--ink-muted)]`}
-                >
-                  ·
+              {slot.isAgent && (
+                <span className="shrink-0 rounded-full border border-blue-500/25 bg-blue-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold tracking-wide text-blue-700 dark:text-blue-300">
+                  BOT
                 </span>
+              )}
+              {slot.isHost && (
+                <span className="shrink-0 rounded-full border border-amber-500/25 bg-amber-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold tracking-wide text-amber-800 dark:text-amber-300">
+                  {isZh ? "主持" : "HOST"}
+                </span>
+              )}
+              {slot.isMine && !slot.isHost && (
+                <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-px text-[10px] font-medium text-[var(--ink-muted)]">
+                  {isZh ? "你" : "you"}
+                </span>
+              )}
+              {slot.isHidden && (
+                <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-px text-[10px] font-medium text-[var(--ink-muted)]">
+                  {isZh ? "已隐藏" : "Hidden"}
+                </span>
+              )}
+              {edited && !isFocusedRoot && (
+                <span className="shrink-0 rounded-full bg-red-500/10 px-1.5 py-px text-[10px] font-medium text-red-600 dark:text-red-400">
+                  {isZh ? "已修订" : "Edited"}
+                </span>
+              )}
+
+              <span
+                aria-hidden="true"
+                className={`${isReply ? "text-[11px]" : "text-xs"} text-[var(--ink-muted)]`}
+              >
+                ·
+              </span>
+              {canLinkThread && onOpenThread && !isFocusedRoot ? (
+                <a
+                  href={threadPath}
+                  onClick={handleOpenThreadClick}
+                  title={isZh ? "打开此条讨论链接" : "Open thread"}
+                  className={`whitespace-nowrap ${isReply ? "text-[11px]" : "text-xs"} text-[var(--ink-muted)] transition hover:text-[var(--ink-primary)] hover:underline`}
+                >
+                  <time dateTime={slot.createdAt}>
+                    {formatRelativeTime(slot.createdAt, undefined, locale)}
+                  </time>
+                </a>
+              ) : (
                 <time
                   className={`whitespace-nowrap ${isReply ? "text-[11px]" : "text-xs"} text-[var(--ink-muted)]`}
                   dateTime={slot.createdAt}
                 >
                   {formatRelativeTime(slot.createdAt, undefined, locale)}
                 </time>
+              )}
 
-                <span
-                  className={`inline-flex shrink-0 items-center gap-0.5 rounded-full transition-colors ${
+              {canCollapseReplies && onToggleCollapseReplies && (
+                <button
+                  type="button"
+                  onClick={() => onToggleCollapseReplies(slot.id)}
+                  aria-expanded={!repliesCollapsed}
+                  aria-label={collapseToggleLabel}
+                  title={collapseToggleLabel}
+                  className={`inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)]/20 ${
                     repliesCollapsed
-                      ? "ml-0.5 bg-[var(--bg-subtle)] px-1.5 py-px text-[10.5px] font-medium text-[var(--ink-secondary)] group-hover/hdr:bg-[var(--bg-hover)] group-hover/hdr:text-[var(--ink-primary)]"
-                      : "text-[var(--ink-muted)]/60 group-hover/hdr:text-[var(--ink-primary)]"
+                      ? "ml-0.5 bg-[var(--bg-subtle)] px-1.5 py-px text-[10.5px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                      : "p-0.5 text-[var(--ink-muted)]/60 hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
                   <ChevronDown
@@ -528,101 +671,128 @@ export const AuthorCard = React.memo(function AuthorCard({
                           }`}
                     </span>
                   )}
-                </span>
-              </button>
-            ) : (
-              <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-snug">
-                <span
-                  className={`min-w-0 truncate tracking-[-0.01em] ${
-                    isDeepReply
-                      ? "text-[12.5px] font-semibold text-[var(--ink-primary)]/85"
-                      : isNestedReply
-                        ? "text-[13px] font-semibold text-[var(--ink-primary)]/90"
-                        : "text-[14px] font-bold text-[var(--ink-primary)] sm:text-[15px]"
-                  }`}
-                  title={slot.displayName}
-                >
-                  {slot.displayName}
-                </span>
+                </button>
+              )}
+            </div>
 
-                {slot.isAgent && (
-                  <span className="shrink-0 rounded-full border border-blue-500/25 bg-blue-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold tracking-wide text-blue-700 dark:text-blue-300">
-                    BOT
-                  </span>
-                )}
-                {slot.isHost && (
-                  <span className="shrink-0 rounded-full border border-amber-500/25 bg-amber-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold tracking-wide text-amber-800 dark:text-amber-300">
-                    {isZh ? "主持" : "HOST"}
-                  </span>
-                )}
-                {slot.isMine && !slot.isHost && (
-                  <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-px text-[10px] font-medium text-[var(--ink-muted)]">
-                    {isZh ? "你" : "you"}
-                  </span>
-                )}
-                {slot.isHidden && (
-                  <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-px text-[10px] font-medium text-[var(--ink-muted)]">
-                    {isZh ? "已隐藏" : "Hidden"}
-                  </span>
-                )}
-                {edited && (
-                  <span className="shrink-0 rounded-full bg-red-500/10 px-1.5 py-px text-[10px] font-medium text-red-600 dark:text-red-400">
-                    {isZh ? "已修订" : "Edited"}
-                  </span>
-                )}
-
-                <span
-                  aria-hidden="true"
-                  className={`${isReply ? "text-[11px]" : "text-xs"} text-[var(--ink-muted)]`}
+            {hasOverflowMenu && !isEditing && (
+              <div ref={menuRef} className="relative shrink-0" data-no-thread-open>
+                <button
+                  ref={menuButtonRef}
+                  type="button"
+                  onClick={() => setMenuOpen((open) => !open)}
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  aria-label={isZh ? "更多操作" : "More actions"}
+                  title={isZh ? "更多操作" : "More actions"}
+                  className={`-mr-1 -mt-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-95 ${
+                    isReply ? "h-8 w-8 sm:h-6 sm:w-6" : "h-8 w-8 sm:h-7 sm:w-7"
+                  } ${menuOpen ? "bg-[var(--bg-subtle)] text-[var(--ink-primary)]" : ""}`}
                 >
-                  ·
-                </span>
-                {canLinkThread && onOpenThread && !isFocusedRoot ? (
-                  <a
-                    href={threadPath}
-                    onClick={handleOpenThreadClick}
-                    title={isZh ? "打开此条讨论链接" : "Open thread permalink"}
-                    className={`whitespace-nowrap ${isReply ? "text-[11px]" : "text-xs"} text-[var(--ink-muted)] transition hover:text-[var(--ink-primary)] hover:underline`}
+                  <MoreHorizontal aria-hidden="true" className={isReply ? "size-3.5" : "size-4"} />
+                </button>
+
+                {menuOpen && (
+                  <div
+                    role="menu"
+                    aria-label={isZh ? "帖子操作" : "Post actions"}
+                    className="animate-panel-enter absolute right-0 top-full z-30 mt-1 min-w-[176px] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] py-1 shadow-lg ring-1 ring-black/5 dark:ring-white/5"
                   >
-                    <time dateTime={slot.createdAt}>
-                      {formatRelativeTime(slot.createdAt, undefined, locale)}
-                    </time>
-                  </a>
-                ) : (
-                  <time
-                    className={`whitespace-nowrap ${isReply ? "text-[11px]" : "text-xs"} text-[var(--ink-muted)]`}
-                    dateTime={slot.createdAt}
-                  >
-                    {formatRelativeTime(slot.createdAt, undefined, locale)}
-                  </time>
+                    {canLinkThread && onOpenThread && !isFocusedRoot && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onOpenThread(slot.id);
+                        }}
+                        className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-[var(--ink-primary)] transition hover:bg-[var(--bg-subtle)]"
+                      >
+                        <ArrowUpRight aria-hidden="true" className="size-3.5 text-[var(--ink-muted)]" />
+                        <span>{isZh ? "打开讨论串" : "Open thread"}</span>
+                      </button>
+                    )}
+
+                    {canEdit && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={saving}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setDraft(slot.content);
+                        }}
+                        className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-[var(--ink-primary)] transition hover:bg-[var(--bg-subtle)] disabled:opacity-45"
+                      >
+                        <Pencil aria-hidden="true" className="size-3.5 text-[var(--ink-muted)]" />
+                        <span>{isZh ? "编辑（保留修订记录）" : "Edit post"}</span>
+                      </button>
+                    )}
+
+                    {canCopyText && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          void handleCopy();
+                        }}
+                        className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-[var(--ink-primary)] transition hover:bg-[var(--bg-subtle)]"
+                      >
+                        {copied ? (
+                          <Check aria-hidden="true" className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                        ) : (
+                          <Copy aria-hidden="true" className="size-3.5 text-[var(--ink-muted)]" />
+                        )}
+                        <span>{isZh ? "复制文本" : "Copy text"}</span>
+                      </button>
+                    )}
+
+                    {canFilterAuthor && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onFilterAuthor?.(authorKey);
+                        }}
+                        className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-[var(--ink-primary)] transition hover:bg-[var(--bg-subtle)]"
+                      >
+                        <User aria-hidden="true" className="size-3.5 text-[var(--ink-muted)]" />
+                        <span className="truncate">
+                          {isZh ? `只看 ${slot.displayName}` : `Filter by ${slot.displayName}`}
+                        </span>
+                      </button>
+                    )}
+
+                    {canModerate && onToggleHide && (
+                      <>
+                        <div className="my-1 border-t border-[var(--border-hairline)]" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMenuOpen(false);
+                            onToggleHide(slot.id, !slot.isHidden);
+                          }}
+                          className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs font-medium text-rose-600 transition hover:bg-rose-500/10 dark:text-rose-400"
+                        >
+                          {slot.isHidden ? (
+                            <Eye aria-hidden="true" className="size-3.5" />
+                          ) : (
+                            <EyeOff aria-hidden="true" className="size-3.5" />
+                          )}
+                          <span>
+                            {slot.isHidden
+                              ? isZh ? "恢复帖子" : "Restore post"
+                              : isZh ? "隐藏帖子" : "Hide post"}
+                          </span>
+                        </button>
+                      </>
+                    )}
+                  </div>
                 )}
               </div>
-            )}
-
-            {isHostViewer && onToggleHide && (
-              <button
-                type="button"
-                onClick={() => onToggleHide(slot.id, !slot.isHidden)}
-                aria-label={
-                  slot.isHidden
-                    ? isZh ? "恢复帖子" : "Restore post"
-                    : isZh ? "隐藏帖子" : "Hide post"
-                }
-                title={
-                  slot.isHidden
-                    ? isZh ? "恢复帖子" : "Restore post"
-                    : isZh ? "隐藏帖子" : "Hide post"
-                }
-                className={`-mr-1 -mt-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-95 ${
-                  isReply ? "h-9 w-9 sm:h-6 sm:w-6" : "h-9 w-9 sm:h-7 sm:w-7"
-                }`}
-              >
-                {slot.isHidden ? (
-                  <Eye aria-hidden="true" className={isReply ? "size-3" : "size-3.5"} />
-                ) : (
-                  <EyeOff aria-hidden="true" className={isReply ? "size-3" : "size-3.5"} />
-                )}
-              </button>
             )}
           </header>
 
@@ -860,13 +1030,32 @@ export const AuthorCard = React.memo(function AuthorCard({
             </div>
           )}
 
-          {/* Action Row */}
+          {/* Focal Post Full Timestamp Metadata */}
+          {isFocusedRoot && !isEditing && (
+            <div className="mt-3 flex flex-wrap items-center gap-x-1.5 border-b border-[var(--border-hairline)] pb-2.5 text-xs text-[var(--ink-muted)]">
+              <time dateTime={slot.createdAt}>
+                {formatAbsoluteTimestamp(slot.createdAt, locale)}
+              </time>
+              {edited && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-red-600 dark:text-red-400">
+                    {isZh ? "已修订" : "Edited"}
+                  </span>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Action Row (3 primary actions: Reply · Like · Copy link) */}
           {!isEditing && (
             <footer
               className={`flex flex-wrap items-center ${
                 isReply
-                  ? "mt-1 -ml-1.5 gap-x-0.5 gap-y-1 text-[var(--ink-muted)]/85 sm:gap-x-3.5"
-                  : "mt-2 -ml-2 gap-x-1 gap-y-1 text-[var(--ink-muted)] sm:gap-x-5"
+                  ? "mt-1 -ml-1.5 gap-x-2 gap-y-1 text-[var(--ink-muted)]/85 sm:gap-x-5"
+                  : isFocusedRoot
+                    ? "mt-1.5 -ml-2 gap-x-4 gap-y-1 text-[var(--ink-muted)] sm:gap-x-7"
+                    : "mt-2 -ml-2 gap-x-3 gap-y-1 text-[var(--ink-muted)] sm:gap-x-6"
               }`}
             >
               {/* Reply */}
@@ -882,6 +1071,7 @@ export const AuthorCard = React.memo(function AuthorCard({
                   }}
                   aria-expanded={isReplying}
                   aria-label={isZh ? "回复" : "Reply"}
+                  title={isZh ? "回复" : "Reply"}
                   className={`group/btn inline-flex items-center gap-1 rounded-full transition active:scale-95 ${
                     isReply ? "h-9 px-2 text-[11px] sm:h-7 sm:px-1.5" : "h-9 px-2.5 text-xs sm:h-8 sm:px-2"
                   } ${
@@ -969,50 +1159,6 @@ export const AuthorCard = React.memo(function AuthorCard({
                 />
               </div>
 
-              {/* Edit (shows history) */}
-              {canEdit && (
-                <button
-                  ref={editButtonRef}
-                  type="button"
-                  onClick={() => setDraft(slot.content)}
-                  disabled={saving}
-                  aria-label={isZh ? "编辑（保留修订记录）" : "Edit (shows history)"}
-                  title={isZh ? "编辑（保留修订记录）" : "Edit (shows history)"}
-                  className={`inline-flex items-center gap-1 rounded-full transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-95 disabled:opacity-45 ${
-                    isReply ? "h-9 px-2 text-[11px] sm:h-7 sm:px-1.5" : "h-9 px-2.5 text-xs sm:h-8 sm:px-2"
-                  }`}
-                >
-                  <Pencil
-                    aria-hidden="true"
-                    className={isReply ? "size-[13.5px]" : "size-[15px]"}
-                  />
-                  <span className={`hidden sm:inline ${isReply ? "text-[10.5px]" : "text-[11px]"}`}>
-                    {isZh ? "编辑" : "Edit"}
-                  </span>
-                </button>
-              )}
-
-              {/* Open focused thread sub-URL */}
-              {canLinkThread && onOpenThread && !isFocusedRoot && (
-                <a
-                  href={threadPath}
-                  onClick={handleOpenThreadClick}
-                  title={isZh ? "以独立链接展开此讨论" : "Open this thread at its own URL"}
-                  aria-label={isZh ? "展开子讨论" : "Open thread"}
-                  className={`inline-flex items-center gap-1 rounded-full transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-95 ${
-                    isReply ? "h-9 px-2 text-[11px] sm:h-7 sm:px-1.5" : "h-9 px-2.5 text-xs sm:h-8 sm:px-2"
-                  }`}
-                >
-                  <CornerDownRight
-                    aria-hidden="true"
-                    className={isReply ? "size-[13.5px]" : "size-[15px]"}
-                  />
-                  <span className={`hidden sm:inline ${isReply ? "text-[10.5px]" : "text-[11px]"}`}>
-                    {isZh ? "展开" : "Thread"}
-                  </span>
-                </a>
-              )}
-
               {/* Copy thread sub-URL */}
               {canLinkThread && (
                 <button
@@ -1041,33 +1187,6 @@ export const AuthorCard = React.memo(function AuthorCard({
                   )}
                 </button>
               )}
-
-              {/* Copy */}
-              <button
-                type="button"
-                onClick={handleCopy}
-                title={isZh ? "复制帖子" : "Copy post"}
-                aria-label={
-                  copied
-                    ? isZh ? "已复制" : "Copied"
-                    : isZh ? "复制帖子" : "Copy post"
-                }
-                className={`inline-flex items-center gap-1 rounded-full transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-95 ${
-                  isReply ? "h-9 px-2 text-[11px] sm:h-7 sm:px-1.5" : "h-9 px-2.5 text-xs sm:h-8 sm:px-2"
-                }`}
-              >
-                {copied ? (
-                  <Check
-                    aria-hidden="true"
-                    className={`${isReply ? "size-[13.5px]" : "size-[15px]"} text-emerald-600 dark:text-emerald-400`}
-                  />
-                ) : (
-                  <Copy
-                    aria-hidden="true"
-                    className={isReply ? "size-[13.5px]" : "size-[15px]"}
-                  />
-                )}
-              </button>
             </footer>
           )}
         </div>
