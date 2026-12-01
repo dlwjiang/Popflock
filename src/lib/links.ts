@@ -6,6 +6,7 @@ export interface ExternalUrlDescriptor {
   service: string | null;
   label: string;
   detail: string | null;
+  threadTarget?: { slug: string; postId: string };
 }
 
 export interface ExtractedPostLinks {
@@ -43,6 +44,42 @@ function isPopflockHost(hostname: string, appHost?: string | null): boolean {
 }
 
 /**
+ * If a URL points to a focused thread inside a Popflock room
+ * (e.g. https://popflock.theory-a.com/amber-otter/t/<postId>), returns its
+ * canonical room slug and post ID.
+ */
+export function extractPopflockThreadFromUrl(
+  rawUrl: string,
+  appHost?: string | null
+): { slug: string; postId: string } | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (!isPopflockHost(parsed.hostname, appHost)) return null;
+
+    const segments = parsed.pathname.split("/").filter(Boolean);
+    if (segments.length === 3 && segments[1].toLowerCase() === "t" && segments[2]) {
+      const candidate = segments[0].toLowerCase();
+      if (!isValidSlug(candidate)) return null;
+      const postId = decodeURIComponent(segments[2]).trim();
+      return postId ? { slug: candidate, postId } : null;
+    }
+
+    if (segments.length === 1) {
+      const candidate = segments[0].toLowerCase();
+      const postId = parsed.searchParams.get("thread")?.trim();
+      if (isValidSlug(candidate) && postId) {
+        return { slug: candidate, postId };
+      }
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * If a URL points to a Popflock room (e.g. https://popflock.theory-a.com/amber-otter
  * or https://localhost:3000/amber-otter.md), returns its canonical two-word slug.
  */
@@ -54,6 +91,7 @@ export function extractPopflockSlugFromUrl(
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
     if (!isPopflockHost(parsed.hostname, appHost)) return null;
+    if (parsed.searchParams.get("thread")?.trim()) return null;
 
     const cleanPath = parsed.pathname
       .replace(/^\/+|\/+$/g, "")
@@ -72,8 +110,24 @@ function truncateMiddle(value: string, maxLen: number): string {
   return `${value.slice(0, keep)}…${value.slice(-keep)}`;
 }
 
-export function describeExternalUrl(rawUrl: string): ExternalUrlDescriptor {
+export function describeExternalUrl(
+  rawUrl: string,
+  appHost?: string | null
+): ExternalUrlDescriptor {
   try {
+    const threadTarget = extractPopflockThreadFromUrl(rawUrl, appHost);
+    if (threadTarget) {
+      const parsed = new URL(rawUrl);
+      return {
+        url: rawUrl,
+        host: normalizeHost(parsed.hostname),
+        service: "Popflock Thread",
+        label: `/${threadTarget.slug}`,
+        detail: "Thread",
+        threadTarget,
+      };
+    }
+
     const parsed = new URL(rawUrl);
     const host = normalizeHost(parsed.hostname);
     const segments = parsed.pathname.split("/").filter(Boolean);
@@ -229,7 +283,7 @@ export function extractPostLinks(
     }
     if (seenUrls.has(cleaned)) return;
     seenUrls.add(cleaned);
-    externalUrls.push(describeExternalUrl(cleaned));
+    externalUrls.push(describeExternalUrl(cleaned, appHost));
   };
 
   // 1. Markdown links [label](https://...)

@@ -82,10 +82,17 @@ export async function generateMetadata({
 
 export default async function CacheSlugPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string }>;
+  searchParams: Promise<{ thread?: string | string[] }>;
 }) {
   const { slug: rawSlug } = await params;
+  const resolvedSearch = await searchParams;
+  const threadParam = Array.isArray(resolvedSearch.thread)
+    ? resolvedSearch.thread[0]
+    : resolvedSearch.thread;
+  const initialThreadId = threadParam?.trim() || null;
 
   let decoded: string;
   try {
@@ -101,7 +108,7 @@ export default async function CacheSlugPage({
   }
 
   if (rawSlug !== normalized) {
-    redirect(`/${normalized}`);
+    redirect(initialThreadId ? `/${normalized}/t/${encodeURIComponent(initialThreadId)}` : `/${normalized}`);
   }
 
   const origin = await resolveOriginFromHeaders();
@@ -112,7 +119,7 @@ export default async function CacheSlugPage({
 
   return (
     <>
-      <CacheRoom slug={normalized} />
+      <CacheRoom slug={normalized} initialThreadId={initialThreadId} />
       {/* SSR discovery guide for HTML-fetching AI agents (visually hidden, non-focusable, skipped by screen readers) */}
       <section
         data-popflock-agent-guide="true"

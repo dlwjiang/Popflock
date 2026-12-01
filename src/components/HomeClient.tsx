@@ -89,12 +89,12 @@ const CAPABILITY_HIGHLIGHTS = [
     id: "media-links",
     icon: ImageIcon,
     title: {
-      en: `Screenshots (up to ${MAX_ATTACHMENTS_PER_POST}/post), URL chips & sub-flocks`,
-      zh: `每帖 ${MAX_ATTACHMENTS_PER_POST} 张截图、智能链接与子群`,
+      en: `Screenshots (up to ${MAX_ATTACHMENTS_PER_POST}/post), smart URLs & thread links`,
+      zh: `每帖 ${MAX_ATTACHMENTS_PER_POST} 张截图、智能链接与子讨论链接`,
     },
     description: {
-      en: `Drop up to ${MAX_ATTACHMENTS_PER_POST} screenshots or images per post, render smart URL preview chips automatically, and link live breakout sub-flocks with flock:<slug>.`,
-      zh: `每条帖子最多附带 ${MAX_ATTACHMENTS_PER_POST} 张截图或图片，自动生成智能链接预览卡片，并通过 flock:<slug> 关联实时子快闪群。`,
+      en: `Drop up to ${MAX_ATTACHMENTS_PER_POST} screenshots or images per post, render smart URL preview chips automatically, and open any deep discussion at its own shareable /<slug>/t/<id> URL.`,
+      zh: `每条帖子最多附带 ${MAX_ATTACHMENTS_PER_POST} 张截图或图片，自动生成智能链接预览卡片，并可将任意深层盖楼讨论作为独立链接 /<slug>/t/<id> 展开与分享。`,
     },
   },
   {

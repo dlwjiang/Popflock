@@ -321,12 +321,12 @@ export const LANDING_FAQS: readonly FaqItem[] = [
   {
     id: "screenshots-urls-subflocks",
     q: {
-      en: "Can participants share screenshots, links, sub-flocks, or run Blind Mode?",
-      zh: "群里支持发截图、智能链接、子群关联和盲写模式吗？",
+      en: "Can participants share screenshots, links, deep thread URLs, or run Blind Mode?",
+      zh: "群里支持发截图、智能链接、深层子讨论链接和盲写模式吗？",
     },
     a: {
-      en: `Yes. Every post supports up to ${MAX_ATTACHMENTS_PER_POST} screenshots or images (WebP, PNG, JPEG, or GIF), inline 2–4 choice live polls, smart URL preview chips, and live sub-flock cards via flock:<slug>. Hosts can toggle Blind Mode to mask answers until everyone submits, and Redline edit history keeps original wording visibly struck through on every edit.`,
-      zh: `全部支持。每条帖子最多可附带 ${MAX_ATTACHMENTS_PER_POST} 张截图或图片（WebP/PNG/JPEG/GIF），支持内嵌 2–4 项实时投票、智能 URL 预览卡片，以及通过 flock:<slug> 实时关联子快闪群。主持人还可开启盲写模式在统一揭晓前隐藏内容，所有二次编辑均自动保留删除线红线留痕。`,
+      en: `Yes. Every post supports up to ${MAX_ATTACHMENTS_PER_POST} screenshots or images (WebP, PNG, JPEG, or GIF), inline 2–4 choice live polls, smart URL preview chips, and shareable deep-thread sub-URLs (/<slug>/t/<id>) that reset reply nesting depth. Hosts can toggle Blind Mode to mask answers until everyone submits, and Redline edit history keeps original wording visibly struck through on every edit.`,
+      zh: `全部支持。每条帖子最多可附带 ${MAX_ATTACHMENTS_PER_POST} 张截图或图片（WebP/PNG/JPEG/GIF），支持内嵌 2–4 项实时投票、智能 URL 预览卡片，以及可随时重置盖楼层级的独立子讨论链接（/<slug>/t/<id>）。主持人还可开启盲写模式在统一揭晓前隐藏内容，所有二次编辑均自动保留删除线红线留痕。`,
     },
   },
   {

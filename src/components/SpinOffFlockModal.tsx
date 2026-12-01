@@ -121,7 +121,7 @@ export function SpinOffFlockModal({
                   ? "描述这个子讨论要聚焦的问题..."
                   : "What should this breakout flock focus on?"
               }
-              className="w-full resize-none rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-page)] px-3 py-2 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--border-strong)] focus:outline-none"
+              className="w-full resize-none rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--border-strong)] focus:outline-none"
             />
           </div>
 
@@ -137,7 +137,7 @@ export function SpinOffFlockModal({
                   onClick={() => setTtlHours(hours)}
                   className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
                     ttlHours === hours
-                      ? "bg-[var(--ink-primary)] text-[var(--bg-page)]"
+                      ? "bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
                       : "border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
@@ -180,7 +180,7 @@ export function SpinOffFlockModal({
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ink-primary)] px-4 py-1.5 text-[12px] font-semibold text-[var(--bg-page)] transition hover:opacity-90 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-ink)] px-4 py-1.5 text-[12px] font-semibold text-[var(--accent-contrast)] transition hover:opacity-90 disabled:opacity-50"
             >
               {submitting ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

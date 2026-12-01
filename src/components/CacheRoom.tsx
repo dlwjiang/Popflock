@@ -16,8 +16,10 @@ import {
   ArrowLeft,
   BarChart3,
   Check,
+  ChevronRight,
   Clock,
   Copy,
+  CornerDownRight,
   Crown,
   Feather,
   GitBranch,
@@ -50,7 +52,6 @@ import { PostLinksPreview } from "./PostLinksPreview";
 import { ImageLightbox, type LightboxState } from "./PostMediaGallery";
 import { ScreenshotTray } from "./ScreenshotTray";
 import { SidebarQrCard, type PortalJoinEvent } from "./SidebarQrCard";
-import { SpinOffFlockModal } from "./SpinOffFlockModal";
 
 interface PortalFlight extends PortalJoinEvent {
   startX: number;
@@ -75,7 +76,7 @@ import {
 } from "@/lib/client-storage";
 import { getAuthorColor, getSlugAccentColor } from "@/lib/colors";
 import { findShortcodeTrigger, saveRecentEmoji } from "@/lib/emojis";
-import { formatTimeRemaining } from "@/lib/formatters";
+import { formatRelativeTime, formatTimeRemaining } from "@/lib/formatters";
 import { LocaleToggle, useLocale } from "@/lib/i18n";
 import {
   compressScreenshot,
@@ -85,10 +86,8 @@ import {
 import { extractPostLinks, hasPostLinks } from "@/lib/links";
 import { buildRoomMentions } from "@/lib/mentions";
 import {
-  FREE_MAX_TTL_HOURS,
   isPermanentExpiresAt,
   PERMANENT_EXPIRES_AT,
-  PRO_MAX_TTL_HOURS,
 } from "@/lib/plans";
 import {
   decodePollOption,
@@ -102,8 +101,11 @@ import {
 } from "@/lib/polls";
 import { getRecapKey, packAiRecaps, unpackAiRecaps } from "@/lib/recaps";
 import {
+  buildFocusedThread,
   buildReplyBranches,
+  buildThreadPath,
   countDescendantReplies,
+  parseThreadIdFromLocation,
   type ReplyBranch,
 } from "@/lib/threads";
 import type { HostPatchInput } from "@/lib/store";
@@ -976,11 +978,23 @@ function useCacheRealtime(
   }, [slug, storageMode, hasPin, refresh]);
 }
 
-export function CacheRoom({ slug }: { slug: string }) {
-  return <CacheRoomContent key={slug} slug={slug} />;
+export function CacheRoom({
+  slug,
+  initialThreadId = null,
+}: {
+  slug: string;
+  initialThreadId?: string | null;
+}) {
+  return <CacheRoomContent key={slug} slug={slug} initialThreadId={initialThreadId} />;
 }
 
-function CacheRoomContent({ slug }: { slug: string }) {
+function CacheRoomContent({
+  slug,
+  initialThreadId = null,
+}: {
+  slug: string;
+  initialThreadId?: string | null;
+}) {
   const router = useRouter();
   const { locale, isZh } = useLocale();
   const auth = useAuth();
@@ -1032,7 +1046,9 @@ function CacheRoomContent({ slug }: { slug: string }) {
   const [showAiGenerator, setShowAiGenerator] = useState(false);
   const [aiShelfExpanded, setAiShelfExpanded] = useState(true);
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
-  const [spinOffSlot, setSpinOffSlot] = useState<PublicSlotView | null>(null);
+  const [focusedPostId, setFocusedPostId] = useState<string | null>(initialThreadId ?? null);
+  const [showAllAncestors, setShowAllAncestors] = useState(false);
+  const [copiedThreadUrl, setCopiedThreadUrl] = useState(false);
   const [linkPreviews, setLinkPreviews] = useState<Record<string, FlockLinkPreview>>({});
   const requestedPreviewSlugsRef = useRef(new Set<string>());
   const appHost = typeof window !== "undefined" ? window.location.hostname : null;
@@ -1517,10 +1533,6 @@ function CacheRoomContent({ slug }: { slug: string }) {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (lightbox) return;
-        if (spinOffSlot) {
-          setSpinOffSlot(null);
-          return;
-        }
         if (!avatarPickerOpen && !auth.signInModalOpen && !auth.upgradeModalOpen) {
           setOverlay(null);
         }
@@ -1544,7 +1556,6 @@ function CacheRoomContent({ slug }: { slug: string }) {
   }, [
     avatarPickerOpen,
     lightbox,
-    spinOffSlot,
     auth.signInModalOpen,
     auth.upgradeModalOpen,
     view?.isHost,
@@ -1797,13 +1808,95 @@ function CacheRoomContent({ slug }: { slug: string }) {
     [handleCreatePost]
   );
 
-  const submitReply = async (reply: ReplyDraft): Promise<boolean> => {
+  const openThread = useCallback(
+    (postId: string) => {
+      const resolvedId = localToServerIdRef.current.get(postId) ?? postId;
+      if (!resolvedId || resolvedId.startsWith(LOCAL_POST_PREFIX)) return;
+      setFocusedPostId(resolvedId);
+      setShowAllAncestors(false);
+      setReplyingTo(null);
+      setCopiedThreadUrl(false);
+      if (typeof window !== "undefined") {
+        const targetPath = buildThreadPath(slug, resolvedId);
+        if (window.location.pathname !== targetPath || window.location.search) {
+          window.history.pushState({ focusedPostId: resolvedId }, "", targetPath);
+        }
+      }
+      scrollToTopSmooth();
+    },
+    [slug]
+  );
+
+  const closeThread = useCallback(() => {
+    setFocusedPostId(null);
+    setShowAllAncestors(false);
+    setReplyingTo(null);
+    setCopiedThreadUrl(false);
+    if (typeof window !== "undefined") {
+      const roomPath = `/${slug}`;
+      if (window.location.pathname !== roomPath || window.location.search) {
+        window.history.pushState({ focusedPostId: null }, "", roomPath);
+      }
+    }
+  }, [slug]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (!initialThreadId) {
+      const fromUrl = parseThreadIdFromLocation(
+        window.location.pathname,
+        window.location.search,
+        slug
+      );
+      if (fromUrl) setFocusedPostId(fromUrl);
+    }
+    const handlePopState = () => {
+      const nextThreadId = parseThreadIdFromLocation(
+        window.location.pathname,
+        window.location.search,
+        slug
+      );
+      setFocusedPostId(nextThreadId);
+      setShowAllAncestors(false);
+      setReplyingTo(null);
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [slug, initialThreadId]);
+
+  useEffect(() => {
+    if (!copiedThreadUrl) return;
+    const timer = window.setTimeout(() => setCopiedThreadUrl(false), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copiedThreadUrl]);
+
+  const handleCopyFocusedThreadUrl = useCallback(async () => {
+    if (!focusedPostId) return;
+    const path = buildThreadPath(slug, focusedPostId);
+    const fullUrl =
+      typeof window !== "undefined" ? `${window.location.origin}${path}` : path;
+    try {
+      await navigator.clipboard.writeText(fullUrl);
+      setCopiedThreadUrl(true);
+      showToast(["Thread link copied", "已复制子讨论链接"]);
+    } catch {
+      showToast(["Could not copy link.", "未能复制链接。"]);
+    }
+  }, [focusedPostId, slug, showToast]);
+
+  const submitReply = async (
+    reply: ReplyDraft,
+    focusParentAfter = false
+  ): Promise<boolean> => {
     if (postingRef.current) return false;
     setReplyingTo(null);
     const ok = await handleCreatePost(reply.content, reply.postId, undefined, reply.screenshots);
     if (ok) {
       for (const shot of reply.screenshots) {
         URL.revokeObjectURL(shot.previewUrl);
+      }
+      if (focusParentAfter) {
+        openThread(reply.postId);
       }
       return true;
     }
@@ -2345,6 +2438,13 @@ function CacheRoomContent({ slug }: { slug: string }) {
   const replyCounts = useMemo(
     () => countDescendantReplies(publishedPosts, isPollOptionContent),
     [publishedPosts]
+  );
+  const focusedThread = useMemo(
+    () =>
+      focusedPostId
+        ? buildFocusedThread(focusedPostId, publishedPosts, isPollOptionContent)
+        : null,
+    [focusedPostId, publishedPosts]
   );
 
   const participants = useMemo(() => {
@@ -3021,87 +3121,6 @@ function CacheRoomContent({ slug }: { slug: string }) {
     []
   );
 
-  const handleCreateSubFlock = useCallback(
-    async (options: { prompt: string; ttlHours: number; inheritPin: boolean }) => {
-      const source = spinOffSlot;
-      const current = currentViewRef.current;
-      if (!source || !current) return;
-
-      const parentCreds = loadCacheCredentials(slug);
-      const pinToUse =
-        options.inheritPin && current.hasPin && parentCreds.pin
-          ? parentCreds.pin
-          : undefined;
-
-      const res = await fetch("/api/caches", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          prompt: options.prompt,
-          ttlHours: options.ttlHours,
-          pin: pinToUse,
-          displayName: preferredName || current.me?.displayName || undefined,
-          avatarId: preferredAvatar || current.me?.avatarId || undefined,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        const msg = apiMessage(data, ["Could not create sub-flock.", "创建子讨论失败。"]);
-        throw new Error(msg[isZh ? 1 : 0]);
-      }
-
-      const createdSlug = data.slug as string;
-      const createdView = data.view as PublicCacheView | undefined;
-      saveCacheCredentials(createdSlug, {
-        hostToken: data.hostToken,
-        authorToken: data.authorToken,
-        ...(pinToUse ? { pin: pinToUse } : {}),
-      });
-
-      const origin = typeof window !== "undefined" ? window.location.origin : "";
-      const subUrl = origin ? `${origin}/${createdSlug}` : `/${createdSlug}`;
-      const label = options.prompt.trim();
-      const replyLine = isZh
-        ? `已开启子讨论${label ? `：${label}` : ""}\n${subUrl}`
-        : `Spun off sub-flock${label ? `: ${label}` : ""}\n${subUrl}`;
-
-      if (createdView) {
-        requestedPreviewSlugsRef.current.add(createdSlug);
-        setLinkPreviews((prev) => ({
-          ...prev,
-          [createdSlug]: {
-            slug: createdSlug,
-            exists: true,
-            hasPin: createdView.hasPin,
-            isFrozen: createdView.isFrozen,
-            ...(createdView.hasPin
-              ? {}
-              : {
-                  prompt: createdView.prompt,
-                  postCount: 0,
-                  participantCount: createdView.participantCount,
-                  expiresAt: createdView.expiresAt,
-                }),
-          },
-        }));
-      }
-
-      const posted = await handleCreatePost(replyLine, source.id);
-      if (posted) {
-        showToast([
-          `Sub-flock /${createdSlug} created and linked!`,
-          `子讨论 /${createdSlug} 已创建并关联！`,
-        ]);
-      } else {
-        showToast([
-          `Created /${createdSlug} (could not auto-post reply).`,
-          `已创建 /${createdSlug}（未能自动附带回复）。`,
-        ]);
-      }
-    },
-    [spinOffSlot, slug, preferredName, preferredAvatar, isZh, handleCreatePost, showToast]
-  );
-
   const handleToggleHideSlot = useCallback(
     (targetId: string, hide: boolean) => {
       void handleHostPatch(hide ? { hideSlotId: targetId } : { unhideSlotId: targetId });
@@ -3288,6 +3307,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
       hasThreadBelow?: boolean;
       replyDepth?: 0 | 1 | 2;
       showReplyTo?: boolean;
+      isFocusedRoot?: boolean;
       collapsibleReplyCount?: number;
       repliesCollapsed?: boolean;
       onToggleCollapseReplies?: (slotId: string) => void;
@@ -3321,9 +3341,10 @@ function CacheRoomContent({ slug }: { slug: string }) {
         repliesCollapsed={opts?.repliesCollapsed}
         isNew={poppingIds.has(key)}
         isReplying={activeReply?.postId === slot.id}
+        isFocusedRoot={opts?.isFocusedRoot}
         onAvatarClick={slot.isMine && canChangeAvatar ? openAvatarPicker : undefined}
         onReplySlot={canReply ? handleReplySlot : undefined}
-        onSpinOffSlot={canReply && !view.isFrozen ? setSpinOffSlot : undefined}
+        onOpenThread={!isPending && !slot.isHidden ? openThread : undefined}
         onOpenLightbox={handleOpenLightbox}
         onToggleCollapseReplies={opts?.onToggleCollapseReplies}
         onSaveRedline={isPending ? undefined : handleSaveRedline}
@@ -3334,7 +3355,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
     );
   };
 
-  const renderInlineReplyComposer = (depth: 1 | 2) => {
+  const renderInlineReplyComposer = (depth: 1 | 2, focusParentAfter = false) => {
     if (!activeReply) return null;
     const isDeep = depth >= 2;
     return (
@@ -3374,7 +3395,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
             <PostComposer
               value={activeReply.content}
               onChange={(content) => setReplyingTo({ ...activeReply, content })}
-              onSubmit={() => { void submitReply(activeReply); }}
+              onSubmit={() => { void submitReply(activeReply, focusParentAfter); }}
               onCancel={handleCancelReply}
               pending={posting}
               screenshots={activeReply.screenshots}
@@ -3384,6 +3405,289 @@ function CacheRoomContent({ slug }: { slug: string }) {
           </div>
         </div>
       </div>
+    );
+  };
+
+  const renderThreadSection = (
+    thread: {
+      root: PublicSlotView;
+      pollOptions: PublicSlotView[];
+      replies: PublicSlotView[];
+      branches: ReplyBranch[];
+    },
+    opts?: { isFocused?: boolean; allowFilterExpansion?: boolean }
+  ) => {
+    const { root, pollOptions, replies, branches } = thread;
+    const isFocused = Boolean(opts?.isFocused);
+    const showRootComposer = Boolean(activeReply && activeReply.postId === root.id);
+    const hasSearchOrAuthorFilter = Boolean(
+      opts?.allowFilterExpansion && (deferredSearchQuery.trim() || activeAuthorFilter)
+    );
+    const totalComments = replies.length;
+    const canCollapseRoot = !isFocused && totalComments > 0 && !hasSearchOrAuthorFilter;
+    const isRootCollapsed = canCollapseRoot && collapsedThreadIds.has(root.id);
+    const hasRepliesBranch = branches.length > 0 || showRootComposer;
+    const rootColorHex = getAuthorColor(root.colorId).hex;
+    const rootLineColor = `color-mix(in srgb, ${rootColorHex} 26%, var(--border-hairline))`;
+    const rootDrawerCollapsed = isRootCollapsed && !showRootComposer;
+    const threadKey = postKeysRef.current.get(root.id) ?? root.id;
+
+    return (
+      <section
+        key={threadKey}
+        ref={
+          isFocused
+            ? undefined
+            : (el) => {
+                if (el) threadSectionRefs.current.set(threadKey, el);
+                else threadSectionRefs.current.delete(threadKey);
+              }
+        }
+        className={`feed-thread-item min-w-0 ${
+          isFocused ? "" : "[content-visibility:auto] [contain-intrinsic-size:auto_140px]"
+        }`}
+      >
+        <div className={isFocused ? "bg-[var(--bg-subtle)]/25" : undefined}>
+          {renderPost(root, root.id, {
+            pollOptions,
+            replyDepth: 0,
+            isFocusedRoot: isFocused,
+            hasThreadBelow: hasRepliesBranch,
+            collapsibleReplyCount: canCollapseRoot ? totalComments : 0,
+            repliesCollapsed: rootDrawerCollapsed,
+            onToggleCollapseReplies: canCollapseRoot
+              ? handleToggleCollapseReplies
+              : undefined,
+          })}
+        </div>
+
+        {isFocused && !view.isFrozen && !root.isHidden && !showRootComposer && (
+          <div className="border-t border-[var(--border-hairline)] px-3.5 py-2.5 sm:px-4">
+            <button
+              type="button"
+              onClick={() => handleReplySlot(root.id, root.id, root.displayName)}
+              className="flex w-full items-center gap-2.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3 py-1.5 text-left text-xs text-[var(--ink-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+            >
+              <AvatarBadge
+                seed={view.me?.slotId ?? slug}
+                avatarId={myAvatarId}
+                isAgent={view.me?.isAgent ?? false}
+                colorHex={myColor}
+                size="xs"
+                className="rounded-full"
+              />
+              <span className="truncate">
+                {isZh
+                  ? `回复 ${root.displayName}…`
+                  : `Reply to ${root.displayName}…`}
+              </span>
+            </button>
+          </div>
+        )}
+
+        {hasRepliesBranch && (
+          <div
+            aria-hidden={rootDrawerCollapsed}
+            inert={rootDrawerCollapsed || undefined}
+            data-collapsed={rootDrawerCollapsed ? "true" : "false"}
+            className={`thread-drawer ml-[24px] sm:ml-[28px] ${
+              rootDrawerCollapsed ? "pointer-events-none" : ""
+            }`}
+          >
+            <div className="min-h-0 overflow-hidden">
+              <div className="relative pb-2.5 pl-[19px] pr-2 sm:pl-[21px] sm:pr-2.5">
+                {canCollapseRoot ? (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleCollapseReplies(root.id)}
+                    aria-label={isZh ? "收起评论" : "Collapse comments"}
+                    title={isZh ? "点击收起评论" : "Collapse comments"}
+                    className="group/rail absolute bottom-2.5 left-0 top-0 flex w-4 cursor-pointer justify-center"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-full w-[2px] rounded-b-full bg-[var(--rail-color)] transition-colors group-hover/rail:bg-[var(--ink-muted)]"
+                      style={{ "--rail-color": rootLineColor } as React.CSSProperties}
+                    />
+                  </button>
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute bottom-2.5 left-[7px] top-0 w-[2px] rounded-b-full"
+                    style={{ backgroundColor: rootLineColor }}
+                  />
+                )}
+                <div
+                  data-collapsed={rootDrawerCollapsed ? "true" : "false"}
+                  className="thread-drawer-content"
+                >
+                  {showRootComposer && renderInlineReplyComposer(1)}
+
+                  {branches.length > 0 && (
+                    <div className="space-y-0.5">
+                      {branches.map((branch) => {
+                        const branchKey =
+                          postKeysRef.current.get(branch.slot.id) ?? branch.slot.id;
+                        const showBranchComposer = Boolean(
+                          activeReply && activeReply.postId === branch.slot.id
+                        );
+                        const visibleSubReplies = hasSearchOrAuthorFilter
+                          ? branch.subReplies
+                          : branch.subReplies.filter((sub) => sub.relativeDepth === 2);
+                        const subCount = branch.subReplies.length;
+                        const canCollapseBranch =
+                          subCount > 0 && !hasSearchOrAuthorFilter;
+                        const isBranchCollapsed =
+                          canCollapseBranch && collapsedThreadIds.has(branch.slot.id);
+                        const hasSubBranch = visibleSubReplies.length > 0 || showBranchComposer;
+                        const branchColorHex = getAuthorColor(branch.slot.colorId).hex;
+                        const branchLineColor = `color-mix(in srgb, ${branchColorHex} 20%, var(--border-hairline))`;
+                        const branchDrawerCollapsed =
+                          isBranchCollapsed && !showBranchComposer;
+
+                        return (
+                          <div key={branchKey} className="min-w-0">
+                            {renderPost(branch.slot, root.id, {
+                              replyDepth: 1,
+                              hasThreadBelow: hasSubBranch,
+                              showReplyTo: branch.showReplyTo,
+                              collapsibleReplyCount: canCollapseBranch ? subCount : 0,
+                              repliesCollapsed: branchDrawerCollapsed,
+                              onToggleCollapseReplies: canCollapseBranch
+                                ? handleToggleCollapseReplies
+                                : undefined,
+                            })}
+
+                            {hasSubBranch && (
+                              <div
+                                aria-hidden={branchDrawerCollapsed}
+                                inert={branchDrawerCollapsed || undefined}
+                                data-nested="true"
+                                data-collapsed={branchDrawerCollapsed ? "true" : "false"}
+                                className={`thread-drawer ml-[12px] sm:ml-[16px] ${
+                                  branchDrawerCollapsed ? "pointer-events-none" : ""
+                                }`}
+                              >
+                                <div className="min-h-0 overflow-hidden">
+                                  <div className="relative pb-1 pl-[17px] sm:pl-[19px]">
+                                    {canCollapseBranch ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleToggleCollapseReplies(branch.slot.id)
+                                        }
+                                        aria-label={isZh ? "收起回复" : "Collapse replies"}
+                                        title={isZh ? "点击收起回复" : "Collapse replies"}
+                                        className="group/rail absolute bottom-1 left-0 top-0 flex w-4 cursor-pointer justify-center"
+                                      >
+                                        <span
+                                          aria-hidden="true"
+                                          className="h-full w-[1.5px] rounded-b-full bg-[var(--rail-color)] transition-colors group-hover/rail:bg-[var(--ink-muted)]"
+                                          style={{ "--rail-color": branchLineColor } as React.CSSProperties}
+                                        />
+                                      </button>
+                                    ) : (
+                                      <span
+                                        aria-hidden="true"
+                                        className="pointer-events-none absolute bottom-1 left-[7.25px] top-0 w-[1.5px] rounded-b-full"
+                                        style={{ backgroundColor: branchLineColor }}
+                                      />
+                                    )}
+                                    <div
+                                      data-nested="true"
+                                      data-collapsed={branchDrawerCollapsed ? "true" : "false"}
+                                      className="thread-drawer-content"
+                                    >
+                                      {showBranchComposer && renderInlineReplyComposer(2)}
+
+                                      {visibleSubReplies.length > 0 && (
+                                        <div className="space-y-0.5">
+                                          {visibleSubReplies.map((sub) => {
+                                            const subKey =
+                                              postKeysRef.current.get(sub.slot.id) ??
+                                              sub.slot.id;
+                                            const showSubComposer = Boolean(
+                                              activeReply &&
+                                                activeReply.postId === sub.slot.id
+                                            );
+                                            const deeperReplyCount =
+                                              !hasSearchOrAuthorFilter &&
+                                              sub.relativeDepth === 2
+                                                ? (replyCounts.get(sub.slot.id) ?? 0)
+                                                : 0;
+                                            const subThreadHref = buildThreadPath(
+                                              view.slug,
+                                              sub.slot.id
+                                            );
+                                            return (
+                                              <div key={subKey} className="min-w-0">
+                                                {renderPost(sub.slot, root.id, {
+                                                  replyDepth: 2,
+                                                  hasThreadBelow: deeperReplyCount > 0,
+                                                  showReplyTo: sub.showReplyTo,
+                                                })}
+                                                {deeperReplyCount > 0 && (
+                                                  <div className="pb-1 pl-7 sm:pl-8">
+                                                    <a
+                                                      href={subThreadHref}
+                                                      onClick={(e) => {
+                                                        if (
+                                                          e.metaKey ||
+                                                          e.ctrlKey ||
+                                                          e.shiftKey ||
+                                                          e.altKey ||
+                                                          e.button !== 0
+                                                        ) {
+                                                          return;
+                                                        }
+                                                        e.preventDefault();
+                                                        openThread(sub.slot.id);
+                                                      }}
+                                                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/75 px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-[0.98]"
+                                                    >
+                                                      <CornerDownRight
+                                                        aria-hidden="true"
+                                                        className="size-3 shrink-0"
+                                                      />
+                                                      <span>
+                                                        {isZh
+                                                          ? `继续查看 ${deeperReplyCount} 条更深回复`
+                                                          : `Continue thread · ${deeperReplyCount} ${
+                                                              deeperReplyCount === 1
+                                                                ? "reply"
+                                                                : "replies"
+                                                            }`}
+                                                      </span>
+                                                      <ChevronRight
+                                                        aria-hidden="true"
+                                                        className="size-3 shrink-0 opacity-70"
+                                                      />
+                                                    </a>
+                                                  </div>
+                                                )}
+                                                {showSubComposer &&
+                                                  renderInlineReplyComposer(2, true)}
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
     );
   };
 
@@ -3527,12 +3831,13 @@ function CacheRoomContent({ slug }: { slug: string }) {
               <button
                 type="button"
                 onClick={() => {
+                  if (focusedPostId) closeThread();
                   setSelectedAuthorId(null);
                   setShowAiGenerator(false);
                   scrollToTopSmooth();
                 }}
                 className={`flex w-full items-center gap-3.5 rounded-full px-3.5 py-2.5 text-[15px] transition active:scale-[0.98] hover:bg-[var(--bg-subtle)] ${
-                  !showAiGenerator && !selectedAuthorId
+                  !focusedPostId && !showAiGenerator && !selectedAuthorId
                     ? "font-bold text-[var(--ink-primary)]"
                     : "font-medium text-[var(--ink-secondary)]"
                 }`}
@@ -3832,7 +4137,69 @@ function CacheRoomContent({ slug }: { slug: string }) {
               </div>
             </div>
 
-            {/* Twitter-style Underline Tabs */}
+            {/* Focused Thread Bar OR Twitter-style Underline Tabs */}
+            {focusedPostId ? (
+              <div className="flex items-center justify-between gap-2 px-3 py-2 sm:px-4">
+                <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
+                  <button
+                    type="button"
+                    onClick={closeThread}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 text-xs font-semibold text-[var(--ink-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] active:scale-95"
+                  >
+                    <ArrowLeft aria-hidden="true" className="size-3.5" />
+                    <span>{isZh ? "返回全部" : "All posts"}</span>
+                  </button>
+                  {focusedThread && focusedThread.ancestors.length > 0 && (
+                    <nav
+                      aria-label={isZh ? "讨论层级路径" : "Thread breadcrumb"}
+                      className="flex min-w-0 items-center gap-1 text-[11px] text-[var(--ink-muted)]"
+                    >
+                      {focusedThread.ancestors.slice(-2).map((anc) => (
+                        <React.Fragment key={anc.id}>
+                          <ChevronRight aria-hidden="true" className="size-3 shrink-0 opacity-60" />
+                          <a
+                            href={buildThreadPath(view.slug, anc.id)}
+                            onClick={(e) => {
+                              if (
+                                e.metaKey ||
+                                e.ctrlKey ||
+                                e.shiftKey ||
+                                e.altKey ||
+                                e.button !== 0
+                              ) {
+                                return;
+                              }
+                              e.preventDefault();
+                              openThread(anc.id);
+                            }}
+                            className="max-w-[96px] truncate rounded-md px-1 py-0.5 font-medium transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                          >
+                            {anc.displayName}
+                          </a>
+                        </React.Fragment>
+                      ))}
+                    </nav>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => { void handleCopyFocusedThreadUrl(); }}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] active:scale-95"
+                >
+                  {copiedThreadUrl ? (
+                    <Check aria-hidden="true" className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <Link2 aria-hidden="true" className="size-3.5" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {copiedThreadUrl
+                      ? isZh ? "已复制" : "Copied"
+                      : isZh ? "复制链接" : "Copy link"}
+                  </span>
+                </button>
+              </div>
+            ) : (
             <div
               role="tablist"
               aria-label={isZh ? "时间线筛选" : "Timeline tabs"}
@@ -3896,8 +4263,147 @@ function CacheRoomContent({ slug }: { slug: string }) {
                 />
               </span>
             </div>
+            )}
           </header>
 
+          {focusedPostId ? (
+            focusedThread ? (
+              <div>
+                {/* Compact Ancestor Context Trail */}
+                {focusedThread.ancestors.length > 0 && (
+                  <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/20 px-3.5 py-2.5 sm:px-4">
+                    {(() => {
+                      const allAncestors = focusedThread.ancestors;
+                      const collapsedMiddleCount =
+                        !showAllAncestors && allAncestors.length > 2
+                          ? allAncestors.length - 2
+                          : 0;
+                      const visibleAncestors =
+                        collapsedMiddleCount > 0
+                          ? [allAncestors[0], allAncestors[allAncestors.length - 1]]
+                          : allAncestors;
+                      return (
+                        <div className="space-y-1">
+                          {visibleAncestors.map((anc, idx) => {
+                            const ancColor = getAuthorColor(anc.colorId).hex;
+                            const ancHref = buildThreadPath(view.slug, anc.id);
+                            const snippet = anc.isMasked
+                              ? isZh
+                                ? "盲投内容已隐藏"
+                                : "Hidden in Blind Mode"
+                              : anc.content.replace(/\s+/g, " ").trim() ||
+                                (anc.attachments?.length
+                                  ? isZh
+                                    ? `[${anc.attachments.length} 张图片]`
+                                    : `[${anc.attachments.length} ${anc.attachments.length === 1 ? "image" : "images"}]`
+                                  : "");
+                            return (
+                              <React.Fragment key={anc.id}>
+                                <a
+                                  href={ancHref}
+                                  onClick={(e) => {
+                                    if (
+                                      e.metaKey ||
+                                      e.ctrlKey ||
+                                      e.shiftKey ||
+                                      e.altKey ||
+                                      e.button !== 0
+                                    ) {
+                                      return;
+                                    }
+                                    e.preventDefault();
+                                    openThread(anc.id);
+                                  }}
+                                  className="group/anc flex items-start gap-2.5 rounded-xl px-1.5 py-1.5 transition hover:bg-[var(--bg-subtle)]/70"
+                                >
+                                  <div className="flex w-7 shrink-0 flex-col items-center">
+                                    <AvatarBadge
+                                      seed={anc.authorId ?? anc.id}
+                                      avatarId={anc.avatarId ?? undefined}
+                                      isAgent={anc.isAgent}
+                                      colorHex={ancColor}
+                                      size="xs"
+                                      className="rounded-full"
+                                    />
+                                    <span
+                                      aria-hidden="true"
+                                      className="mt-1 h-4 w-[1.5px] rounded-full bg-[var(--border-strong)]/60"
+                                    />
+                                  </div>
+                                  <div className="min-w-0 flex-1 pt-0.5">
+                                    <div className="flex items-center gap-1.5 text-xs">
+                                      <span className="truncate font-semibold text-[var(--ink-primary)] group-hover/anc:underline">
+                                        {anc.displayName}
+                                      </span>
+                                      <span className="text-[var(--ink-muted)]">·</span>
+                                      <time
+                                        dateTime={anc.createdAt}
+                                        className="shrink-0 text-[11px] text-[var(--ink-muted)]"
+                                      >
+                                        {formatRelativeTime(anc.createdAt, undefined, locale)}
+                                      </time>
+                                    </div>
+                                    {snippet && (
+                                      <p className="mt-0.5 line-clamp-2 text-xs leading-snug text-[var(--ink-secondary)]">
+                                        {snippet}
+                                      </p>
+                                    )}
+                                  </div>
+                                </a>
+
+                                {collapsedMiddleCount > 0 && idx === 0 && (
+                                  <div className="pl-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => setShowAllAncestors(true)}
+                                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                                    >
+                                      <span>
+                                        {isZh
+                                          ? `展开中间 ${collapsedMiddleCount} 条上下文`
+                                          : `Show ${collapsedMiddleCount} earlier ${
+                                              collapsedMiddleCount === 1 ? "reply" : "replies"
+                                            }`}
+                                      </span>
+                                    </button>
+                                  </div>
+                                )}
+                              </React.Fragment>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+
+                {renderThreadSection(focusedThread, {
+                  isFocused: true,
+                  allowFilterExpansion: false,
+                })}
+              </div>
+            ) : (
+              <div className="px-6 py-16 text-center">
+                <p className="text-sm font-semibold text-[var(--ink-primary)]">
+                  {isZh ? "未找到该子讨论" : "Thread not found"}
+                </p>
+                <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                  {isZh
+                    ? "该发言可能已被隐藏，或链接地址有误。"
+                    : "This post may have been hidden or the link is no longer valid."}
+                </p>
+                <button
+                  type="button"
+                  onClick={closeThread}
+                  className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-ink)] px-4 py-1.5 text-xs font-semibold text-[var(--accent-contrast)] transition hover:opacity-90"
+                >
+                  <ArrowLeft aria-hidden="true" className="size-3.5" />
+                  <span>{isZh ? `返回 /${view.slug}` : `Back to /${view.slug}`}</span>
+                </button>
+              </div>
+            )
+          ) : (
+          <>
           {/* Expandable Mobile/Tablet Search Bar (< xl) */}
           {(mobileSearchOpen || searchQuery) && (
             <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/25 px-3.5 py-2 xl:hidden">
@@ -4114,12 +4620,14 @@ function CacheRoomContent({ slug }: { slug: string }) {
               ) : null}
               {!editingPromptInline &&
                 (promptLinks.subFlocks.length > 0 || promptLinks.externalUrls.length > 0) && (
-                  <PostLinksPreview
-                    subFlocks={promptLinks.subFlocks}
-                    externalUrls={promptLinks.externalUrls}
-                    previewsBySlug={linkPreviews}
-                    isZh={isZh}
-                  />
+                <PostLinksPreview
+                  currentSlug={view.slug}
+                  subFlocks={promptLinks.subFlocks}
+                  externalUrls={promptLinks.externalUrls}
+                  previewsBySlug={linkPreviews}
+                  onOpenThread={openThread}
+                  isZh={isZh}
+                />
                 )}
             </div>
           )}
@@ -4208,8 +4716,8 @@ function CacheRoomContent({ slug }: { slug: string }) {
                       <Link2 className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
                     )}
                     {isZh
-                      ? "本群关联的子讨论与链接"
-                      : "Tracked sub-flocks & links"}
+                      ? "本群分享的链接与关联群"
+                      : "Shared links & linked flocks"}
                   </span>
                   <span className="font-mono-code text-[11px] tabular-nums text-[var(--ink-muted)]">
                     {trackedLinksSummary.subFlocks.length +
@@ -4217,9 +4725,11 @@ function CacheRoomContent({ slug }: { slug: string }) {
                   </span>
                 </div>
                 <PostLinksPreview
+                  currentSlug={view.slug}
                   subFlocks={trackedLinksSummary.subFlocks}
                   externalUrls={trackedLinksSummary.externalUrls}
                   previewsBySlug={linkPreviews}
+                  onOpenThread={openThread}
                   isZh={isZh}
                 />
               </div>
@@ -4246,193 +4756,9 @@ function CacheRoomContent({ slug }: { slug: string }) {
           {/* Single-Column Twitter Timeline */}
           {visibleThreads.length > 0 ? (
             <div className="divide-y divide-[var(--border-hairline)]">
-              {visibleThreads.map(({ root, pollOptions, replies, branches }) => {
-                const showRootComposer = Boolean(activeReply && activeReply.postId === root.id);
-                const hasSearchOrAuthorFilter = Boolean(
-                  deferredSearchQuery.trim() || activeAuthorFilter
-                );
-                const totalComments = replies.length;
-                const canCollapseRoot = totalComments > 0 && !hasSearchOrAuthorFilter;
-                const isRootCollapsed = canCollapseRoot && collapsedThreadIds.has(root.id);
-                const hasRepliesBranch = branches.length > 0 || showRootComposer;
-                const rootColorHex = getAuthorColor(root.colorId).hex;
-                const rootLineColor = `color-mix(in srgb, ${rootColorHex} 26%, var(--border-hairline))`;
-                const rootDrawerCollapsed = isRootCollapsed && !showRootComposer;
-                const threadKey = postKeysRef.current.get(root.id) ?? root.id;
-                return (
-                  <section
-                    key={threadKey}
-                    ref={(el) => {
-                      if (el) threadSectionRefs.current.set(threadKey, el);
-                      else threadSectionRefs.current.delete(threadKey);
-                    }}
-                    className="feed-thread-item min-w-0 [content-visibility:auto] [contain-intrinsic-size:auto_140px]"
-                  >
-                    {renderPost(root, root.id, {
-                      pollOptions,
-                      replyDepth: 0,
-                      hasThreadBelow: hasRepliesBranch,
-                      collapsibleReplyCount: canCollapseRoot ? totalComments : 0,
-                      repliesCollapsed: rootDrawerCollapsed,
-                      onToggleCollapseReplies: canCollapseRoot
-                        ? handleToggleCollapseReplies
-                        : undefined,
-                    })}
-
-                    {hasRepliesBranch && (
-                      <div
-                        aria-hidden={rootDrawerCollapsed}
-                        inert={rootDrawerCollapsed || undefined}
-                        data-collapsed={rootDrawerCollapsed ? "true" : "false"}
-                        className={`thread-drawer ml-[24px] sm:ml-[28px] ${
-                          rootDrawerCollapsed ? "pointer-events-none" : ""
-                        }`}
-                      >
-                        <div className="min-h-0 overflow-hidden">
-                          <div className="relative pb-2.5 pl-[19px] pr-2 sm:pl-[21px] sm:pr-2.5">
-                            {canCollapseRoot ? (
-                              <button
-                                type="button"
-                                onClick={() => handleToggleCollapseReplies(root.id)}
-                                aria-label={isZh ? "收起评论" : "Collapse comments"}
-                                title={isZh ? "点击收起评论" : "Collapse comments"}
-                                className="group/rail absolute bottom-2.5 left-0 top-0 flex w-4 cursor-pointer justify-center"
-                              >
-                                <span
-                                  aria-hidden="true"
-                                  className="h-full w-[2px] rounded-b-full bg-[var(--rail-color)] transition-colors group-hover/rail:bg-[var(--ink-muted)]"
-                                  style={{ "--rail-color": rootLineColor } as React.CSSProperties}
-                                />
-                              </button>
-                            ) : (
-                              <span
-                                aria-hidden="true"
-                                className="pointer-events-none absolute bottom-2.5 left-[7px] top-0 w-[2px] rounded-b-full"
-                                style={{ backgroundColor: rootLineColor }}
-                              />
-                            )}
-                            <div
-                              data-collapsed={rootDrawerCollapsed ? "true" : "false"}
-                              className="thread-drawer-content"
-                            >
-                            {showRootComposer && renderInlineReplyComposer(1)}
-
-                            {branches.length > 0 && (
-                              <div className="space-y-0.5">
-                                {branches.map((branch) => {
-                                  const branchKey =
-                                    postKeysRef.current.get(branch.slot.id) ?? branch.slot.id;
-                                  const showBranchComposer = Boolean(
-                                    activeReply && activeReply.postId === branch.slot.id
-                                  );
-                                  const subCount = branch.subReplies.length;
-                                  const canCollapseBranch =
-                                    subCount > 0 && !hasSearchOrAuthorFilter;
-                                  const isBranchCollapsed =
-                                    canCollapseBranch && collapsedThreadIds.has(branch.slot.id);
-                                  const hasSubBranch = subCount > 0 || showBranchComposer;
-                                  const branchColorHex = getAuthorColor(branch.slot.colorId).hex;
-                                  const branchLineColor = `color-mix(in srgb, ${branchColorHex} 20%, var(--border-hairline))`;
-                                  const branchDrawerCollapsed =
-                                    isBranchCollapsed && !showBranchComposer;
-
-                                  return (
-                                    <div key={branchKey} className="min-w-0">
-                                      {renderPost(branch.slot, root.id, {
-                                        replyDepth: 1,
-                                        hasThreadBelow: hasSubBranch,
-                                        showReplyTo: branch.showReplyTo,
-                                        collapsibleReplyCount: canCollapseBranch ? subCount : 0,
-                                        repliesCollapsed: branchDrawerCollapsed,
-                                        onToggleCollapseReplies: canCollapseBranch
-                                          ? handleToggleCollapseReplies
-                                          : undefined,
-                                      })}
-
-                                      {hasSubBranch && (
-                                        <div
-                                          aria-hidden={branchDrawerCollapsed}
-                                          inert={branchDrawerCollapsed || undefined}
-                                          data-nested="true"
-                                          data-collapsed={branchDrawerCollapsed ? "true" : "false"}
-                                          className={`thread-drawer ml-[12px] sm:ml-[16px] ${
-                                            branchDrawerCollapsed ? "pointer-events-none" : ""
-                                          }`}
-                                        >
-                                          <div className="min-h-0 overflow-hidden">
-                                            <div className="relative pb-1 pl-[17px] sm:pl-[19px]">
-                                              {canCollapseBranch ? (
-                                                <button
-                                                  type="button"
-                                                  onClick={() =>
-                                                    handleToggleCollapseReplies(branch.slot.id)
-                                                  }
-                                                  aria-label={isZh ? "收起回复" : "Collapse replies"}
-                                                  title={isZh ? "点击收起回复" : "Collapse replies"}
-                                                  className="group/rail absolute bottom-1 left-0 top-0 flex w-4 cursor-pointer justify-center"
-                                                >
-                                                  <span
-                                                    aria-hidden="true"
-                                                    className="h-full w-[1.5px] rounded-b-full bg-[var(--rail-color)] transition-colors group-hover/rail:bg-[var(--ink-muted)]"
-                                                    style={{ "--rail-color": branchLineColor } as React.CSSProperties}
-                                                  />
-                                                </button>
-                                              ) : (
-                                                <span
-                                                  aria-hidden="true"
-                                                  className="pointer-events-none absolute bottom-1 left-[7.25px] top-0 w-[1.5px] rounded-b-full"
-                                                  style={{ backgroundColor: branchLineColor }}
-                                                />
-                                              )}
-                                              <div
-                                                data-nested="true"
-                                                data-collapsed={branchDrawerCollapsed ? "true" : "false"}
-                                                className="thread-drawer-content"
-                                              >
-                                              {showBranchComposer && renderInlineReplyComposer(2)}
-
-                                              {branch.subReplies.length > 0 && (
-                                                <div className="space-y-0.5">
-                                                  {branch.subReplies.map((sub) => {
-                                                    const subKey =
-                                                      postKeysRef.current.get(sub.slot.id) ??
-                                                      sub.slot.id;
-                                                    const showSubComposer = Boolean(
-                                                      activeReply &&
-                                                        activeReply.postId === sub.slot.id
-                                                    );
-                                                    return (
-                                                      <div key={subKey} className="min-w-0">
-                                                        {renderPost(sub.slot, root.id, {
-                                                          replyDepth: 2,
-                                                          hasThreadBelow: false,
-                                                          showReplyTo: sub.showReplyTo,
-                                                        })}
-                                                        {showSubComposer &&
-                                                          renderInlineReplyComposer(2)}
-                                                      </div>
-                                                    );
-                                                  })}
-                                                </div>
-                                              )}
-                                              </div>
-                                            </div>
-                                          </div>
-                                        </div>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            )}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </section>
-                );
-              })}
+              {visibleThreads.map((thread) =>
+                renderThreadSection(thread, { allowFilterExpansion: true })
+              )}
             </div>
           ) : (
             <div className="px-6 py-16 text-center">
@@ -4447,6 +4773,8 @@ function CacheRoomContent({ slug }: { slug: string }) {
                   : (isZh ? "试试换个关键词或清除筛选。" : "Try clearing your search or filter.")}
               </p>
             </div>
+          )}
+          </>
           )}
         </main>
 
@@ -4680,6 +5008,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
           <button
             type="button"
             onClick={() => {
+              if (focusedPostId) closeThread();
               handleSortChange("recent");
               setSelectedAuthorId(null);
               setMobileSearchOpen(false);
@@ -4688,7 +5017,7 @@ function CacheRoomContent({ slug }: { slug: string }) {
             }}
             aria-label={isZh ? "动态" : "Feed"}
             className={`flex flex-col items-center justify-center gap-1 text-[10px] leading-none font-medium transition active:scale-95 ${
-              !mobileSearchOpen && !showAiGenerator
+              !focusedPostId && !mobileSearchOpen && !showAiGenerator
                 ? "text-[var(--ink-primary)]"
                 : "text-[var(--ink-muted)]"
             }`}
@@ -4839,27 +5168,6 @@ function CacheRoomContent({ slug }: { slug: string }) {
             setLightbox((curr) => (curr ? { ...curr, index } : null))
           }
           isZh={isZh}
-        />
-      )}
-      {spinOffSlot && (
-        <SpinOffFlockModal
-          sourceAuthor={spinOffSlot.displayName}
-          initialPrompt={
-            spinOffSlot.content
-              .replace(/\s+/g, " ")
-              .trim()
-              .slice(0, 140) ||
-            (isZh
-              ? `来自 /${view.slug} 的子讨论`
-              : `Sub-discussion from /${view.slug}`)
-          }
-          parentHasPin={view.hasPin}
-          canInheritPin={Boolean(loadCacheCredentials(slug).pin)}
-          defaultTtlHours={24}
-          maxTtlHours={auth.isPro ? PRO_MAX_TTL_HOURS : FREE_MAX_TTL_HOURS}
-          isZh={isZh}
-          onClose={() => setSpinOffSlot(null)}
-          onSubmit={handleCreateSubFlock}
         />
       )}
       {(overlay === "share" || overlay === "share-qr") && (

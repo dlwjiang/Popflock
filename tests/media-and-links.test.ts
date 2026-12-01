@@ -9,7 +9,12 @@ import { POST as postMedia } from "@/app/api/caches/[slug]/media/route";
 import { GET as getMedia } from "@/app/api/caches/[slug]/media/[id]/route";
 import { POST as postEntry } from "@/app/api/caches/[slug]/posts/route";
 import { formatCacheAsMarkdown } from "@/lib/formatters";
-import { describeExternalUrl, extractPostLinks, hasPostLinks } from "@/lib/links";
+import {
+  describeExternalUrl,
+  extractPopflockThreadFromUrl,
+  extractPostLinks,
+  hasPostLinks,
+} from "@/lib/links";
 import { detectImageMimeFromMagicBytes } from "@/lib/media-store";
 import type { CreateCacheInput, CreateCacheResult, CreatePostResult } from "@/lib/store";
 import type { FlockLinkPreview, SlotAttachment } from "@/lib/types";
@@ -95,6 +100,19 @@ describe("URL & sub-flock link extraction", () => {
     ).toMatchObject({
       service: "Google Docs",
       label: "Google Docs",
+    });
+
+    expect(
+      extractPopflockThreadFromUrl("https://popflock.theory-a.com/amber-otter/t/post_42")
+    ).toEqual({ slug: "amber-otter", postId: "post_42" });
+
+    expect(
+      describeExternalUrl("https://popflock.theory-a.com/amber-otter/t/post_42")
+    ).toMatchObject({
+      service: "Popflock Thread",
+      label: "/amber-otter",
+      detail: "Thread",
+      threadTarget: { slug: "amber-otter", postId: "post_42" },
     });
   });
 

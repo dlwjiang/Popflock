@@ -2,6 +2,7 @@
 
 import {
   ArrowUpRight,
+  CornerDownRight,
   GitBranch,
   Globe,
   Lock,
@@ -11,19 +12,24 @@ import {
 import { formatTimeRemaining } from "@/lib/formatters";
 import type { ExternalUrlDescriptor } from "@/lib/links";
 import { isPermanentExpiresAt } from "@/lib/plans";
+import { buildThreadPath } from "@/lib/threads";
 import type { FlockLinkPreview } from "@/lib/types";
 
 interface PostLinksPreviewProps {
+  currentSlug?: string;
   subFlocks: string[];
   externalUrls: ExternalUrlDescriptor[];
   previewsBySlug: Record<string, FlockLinkPreview>;
+  onOpenThread?: (postId: string) => void;
   isZh?: boolean;
 }
 
 export function PostLinksPreview({
+  currentSlug,
   subFlocks,
   externalUrls,
   previewsBySlug,
+  onOpenThread,
   isZh = false,
 }: PostLinksPreviewProps) {
   if (subFlocks.length === 0 && externalUrls.length === 0) return null;
@@ -59,7 +65,7 @@ export function PostLinksPreview({
                       /{slug}
                     </span>
                     <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
-                      {isZh ? "子讨论" : "Sub-flock"}
+                      {isZh ? "关联群" : "Flock"}
                     </span>
                     {loaded && exists && preview.hasPin && (
                       <span className="inline-flex items-center gap-0.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
@@ -123,27 +129,59 @@ export function PostLinksPreview({
 
       {externalUrls.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
-          {externalUrls.map((link) => (
-            <a
-              key={link.url}
-              href={link.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={link.url}
-              className="group inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/75 px-2.5 py-1 text-[11px] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]"
-            >
-              <Globe className="h-3 w-3 shrink-0 text-[var(--ink-muted)] group-hover:text-[var(--ink-primary)]" />
-              <span className="shrink-0 font-semibold text-[var(--ink-primary)]">
-                {link.label}
-              </span>
-              {link.detail && (
-                <span className="truncate text-[var(--ink-muted)]">
-                  · {link.detail}
+          {externalUrls.map((link) => {
+            const isSameRoomThread = Boolean(
+              link.threadTarget &&
+                currentSlug &&
+                link.threadTarget.slug.toLowerCase() === currentSlug.toLowerCase()
+            );
+            const href =
+              isSameRoomThread && link.threadTarget
+                ? buildThreadPath(link.threadTarget.slug, link.threadTarget.postId)
+                : link.url;
+            return (
+              <a
+                key={link.url}
+                href={href}
+                target={isSameRoomThread ? undefined : "_blank"}
+                rel={isSameRoomThread ? undefined : "noopener noreferrer"}
+                onClick={
+                  isSameRoomThread && link.threadTarget && onOpenThread
+                    ? (e) => {
+                        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                          return;
+                        }
+                        e.preventDefault();
+                        onOpenThread(link.threadTarget!.postId);
+                      }
+                    : undefined
+                }
+                title={link.url}
+                className="group inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/75 px-2.5 py-1 text-[11px] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]"
+              >
+                {link.threadTarget ? (
+                  <CornerDownRight className="h-3 w-3 shrink-0 text-[var(--ink-muted)] group-hover:text-[var(--ink-primary)]" />
+                ) : (
+                  <Globe className="h-3 w-3 shrink-0 text-[var(--ink-muted)] group-hover:text-[var(--ink-primary)]" />
+                )}
+                <span className="shrink-0 font-semibold text-[var(--ink-primary)]">
+                  {link.threadTarget
+                    ? isSameRoomThread
+                      ? isZh
+                        ? "子讨论"
+                        : "Thread"
+                      : link.label
+                    : link.label}
                 </span>
-              )}
-              <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--ink-muted)] transition group-hover:text-[var(--ink-primary)]" />
-            </a>
-          ))}
+                {link.detail && (
+                  <span className="truncate text-[var(--ink-muted)]">
+                    · {link.threadTarget ? (isZh ? "点击查看" : "Open thread") : link.detail}
+                  </span>
+                )}
+                <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--ink-muted)] transition group-hover:text-[var(--ink-primary)]" />
+              </a>
+            );
+          })}
         </div>
       )}
     </div>

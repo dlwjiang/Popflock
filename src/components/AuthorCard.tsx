@@ -6,10 +6,11 @@ import {
   CheckCircle2,
   ChevronDown,
   Copy,
+  CornerDownRight,
   Eye,
   EyeOff,
-  GitBranch,
   Heart,
+  Link2,
   MessageCircle,
   Pencil,
 } from "lucide-react";
@@ -19,6 +20,7 @@ import { useLocale } from "@/lib/i18n";
 import { extractPostLinks } from "@/lib/links";
 import { computePollSummary } from "@/lib/polls";
 import { hasRedlineEdits } from "@/lib/redline";
+import { buildThreadPath } from "@/lib/threads";
 import type { MentionTarget } from "@/lib/mentions";
 import {
   MAX_POST_LENGTH,
@@ -56,10 +58,11 @@ interface AuthorCardProps {
   repliesCollapsed?: boolean;
   isNew?: boolean;
   isReplying?: boolean;
+  isFocusedRoot?: boolean;
   onAvatarClick?: () => void;
   onReplyClick?: () => void;
   onReplySlot?: (slotId: string, rootId: string, displayName: string) => void;
-  onSpinOffSlot?: (slot: PublicSlotView) => void;
+  onOpenThread?: (slotId: string) => void;
   onOpenLightbox?: (items: { url: string; alt: string }[], startIndex: number) => void;
   onToggleCollapseReplies?: (slotId: string) => void;
   onSaveRedline?: (postId: string, nextContent: string) => Promise<boolean>;
@@ -165,10 +168,11 @@ export const AuthorCard = React.memo(function AuthorCard({
   repliesCollapsed = false,
   isNew = false,
   isReplying = false,
+  isFocusedRoot = false,
   onAvatarClick,
   onReplyClick,
   onReplySlot,
-  onSpinOffSlot,
+  onOpenThread,
   onOpenLightbox,
   onToggleCollapseReplies,
   onSaveRedline,
@@ -185,9 +189,12 @@ export const AuthorCard = React.memo(function AuthorCard({
   );
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [likeBurstKey, setLikeBurstKey] = useState(0);
   const [showLikeBurst, setShowLikeBurst] = useState(false);
   const canReply = !isFrozen && Boolean(onReplyClick || onReplySlot);
+  const threadPath = buildThreadPath(slug, slot.id);
+  const canLinkThread = !slot.isHidden && Boolean(onOpenThread || isFocusedRoot);
   const canEdit = slot.isMine && !isFrozen && Boolean(onSaveRedline);
   const isEditing = canEdit && draft !== null;
   const draftLength = (draft ?? "").replace(/\r\n/g, "\n").length;
@@ -210,6 +217,12 @@ export const AuthorCard = React.memo(function AuthorCard({
     const timeout = setTimeout(() => setCopied(false), 1600);
     return () => clearTimeout(timeout);
   }, [copied]);
+
+  useEffect(() => {
+    if (!copiedLink) return;
+    const timeout = setTimeout(() => setCopiedLink(false), 1600);
+    return () => clearTimeout(timeout);
+  }, [copiedLink]);
 
   useEffect(() => {
     return () => {
@@ -254,6 +267,27 @@ export const AuthorCard = React.memo(function AuthorCard({
     } catch {
       onShowToast(isZh ? "未能复制帖子。" : "Could not copy post.");
     }
+  };
+
+  const handleCopyThreadLink = async () => {
+    const fullUrl =
+      typeof window !== "undefined" ? `${window.location.origin}${threadPath}` : threadPath;
+    try {
+      await navigator.clipboard.writeText(fullUrl);
+      setCopiedLink(true);
+      onShowToast(isZh ? "已复制子讨论链接" : "Thread link copied");
+    } catch {
+      onShowToast(isZh ? "未能复制链接。" : "Could not copy link.");
+    }
+  };
+
+  const handleOpenThreadClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!onOpenThread) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    onOpenThread(slot.id);
   };
 
   const cancelEdit = () => {
@@ -543,12 +577,25 @@ export const AuthorCard = React.memo(function AuthorCard({
                 >
                   ·
                 </span>
-                <time
-                  className={`whitespace-nowrap ${isReply ? "text-[11px]" : "text-xs"} text-[var(--ink-muted)]`}
-                  dateTime={slot.createdAt}
-                >
-                  {formatRelativeTime(slot.createdAt, undefined, locale)}
-                </time>
+                {canLinkThread && onOpenThread && !isFocusedRoot ? (
+                  <a
+                    href={threadPath}
+                    onClick={handleOpenThreadClick}
+                    title={isZh ? "打开此条讨论链接" : "Open thread permalink"}
+                    className={`whitespace-nowrap ${isReply ? "text-[11px]" : "text-xs"} text-[var(--ink-muted)] transition hover:text-[var(--ink-primary)] hover:underline`}
+                  >
+                    <time dateTime={slot.createdAt}>
+                      {formatRelativeTime(slot.createdAt, undefined, locale)}
+                    </time>
+                  </a>
+                ) : (
+                  <time
+                    className={`whitespace-nowrap ${isReply ? "text-[11px]" : "text-xs"} text-[var(--ink-muted)]`}
+                    dateTime={slot.createdAt}
+                  >
+                    {formatRelativeTime(slot.createdAt, undefined, locale)}
+                  </time>
+                )}
               </div>
             )}
 
@@ -679,15 +726,17 @@ export const AuthorCard = React.memo(function AuthorCard({
               />
             )}
 
-          {/* Sub-Flock Live Cards & External URL Chips */}
+          {/* Linked Rooms & External URL Chips */}
           {!isEditing &&
             !slot.isMasked &&
             (extractedLinks.subFlocks.length > 0 ||
               extractedLinks.externalUrls.length > 0) && (
               <PostLinksPreview
+                currentSlug={slug}
                 subFlocks={extractedLinks.subFlocks}
                 externalUrls={extractedLinks.externalUrls}
                 previewsBySlug={linkPreviews ?? {}}
+                onOpenThread={onOpenThread}
                 isZh={isZh}
               />
             )}
@@ -943,24 +992,53 @@ export const AuthorCard = React.memo(function AuthorCard({
                 </button>
               )}
 
-              {/* Spin off sub-flock */}
-              {!isFrozen && !slot.isHidden && onSpinOffSlot && (
-                <button
-                  type="button"
-                  onClick={() => onSpinOffSlot(slot)}
-                  title={isZh ? "基于此发言开启子讨论群" : "Spin off a sub-flock from this post"}
-                  aria-label={isZh ? "开启子讨论" : "Spin off sub-flock"}
+              {/* Open focused thread sub-URL */}
+              {canLinkThread && onOpenThread && !isFocusedRoot && (
+                <a
+                  href={threadPath}
+                  onClick={handleOpenThreadClick}
+                  title={isZh ? "以独立链接展开此讨论" : "Open this thread at its own URL"}
+                  aria-label={isZh ? "展开子讨论" : "Open thread"}
                   className={`inline-flex items-center gap-1 rounded-full transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-95 ${
                     isReply ? "h-9 px-2 text-[11px] sm:h-7 sm:px-1.5" : "h-9 px-2.5 text-xs sm:h-8 sm:px-2"
                   }`}
                 >
-                  <GitBranch
+                  <CornerDownRight
                     aria-hidden="true"
                     className={isReply ? "size-[13.5px]" : "size-[15px]"}
                   />
                   <span className={`hidden sm:inline ${isReply ? "text-[10.5px]" : "text-[11px]"}`}>
-                    {isZh ? "子讨论" : "Sub-flock"}
+                    {isZh ? "展开" : "Thread"}
                   </span>
+                </a>
+              )}
+
+              {/* Copy thread sub-URL */}
+              {canLinkThread && (
+                <button
+                  type="button"
+                  onClick={() => { void handleCopyThreadLink(); }}
+                  title={isZh ? "复制此讨论链接" : "Copy thread link"}
+                  aria-label={
+                    copiedLink
+                      ? isZh ? "已复制链接" : "Link copied"
+                      : isZh ? "复制此讨论链接" : "Copy thread link"
+                  }
+                  className={`inline-flex items-center gap-1 rounded-full transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-95 ${
+                    isReply ? "h-9 px-2 text-[11px] sm:h-7 sm:px-1.5" : "h-9 px-2.5 text-xs sm:h-8 sm:px-2"
+                  }`}
+                >
+                  {copiedLink ? (
+                    <Check
+                      aria-hidden="true"
+                      className={`${isReply ? "size-[13.5px]" : "size-[15px]"} text-emerald-600 dark:text-emerald-400`}
+                    />
+                  ) : (
+                    <Link2
+                      aria-hidden="true"
+                      className={isReply ? "size-[13.5px]" : "size-[15px]"}
+                    />
+                  )}
                 </button>
               )}
 
