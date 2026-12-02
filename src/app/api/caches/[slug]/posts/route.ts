@@ -65,6 +65,12 @@ export async function POST(req: Request, { params }: RouteParams) {
 
     const res = NextResponse.json(result, { status: 201 });
     res.headers.set("X-Author-Token", result.authorToken);
+    if (result._agentWarning) {
+      res.headers.set(
+        "X-Popflock-Warning",
+        result._agentWarning.replace(/[^\x20-\x7e]/g, " ")
+      );
+    }
     return res;
   } catch (err) {
     return handleApiError(err);

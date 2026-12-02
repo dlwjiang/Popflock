@@ -16,6 +16,8 @@ import {
   Moon,
   Sparkles,
   Sun,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import { AvatarBadge } from "./AvatarBadge";
@@ -34,6 +36,8 @@ export interface RoomMenuModalProps {
   open: boolean;
   theme: "light" | "dark";
   onSelectTheme: (next: "light" | "dark") => void;
+  joinSoundEnabled?: boolean;
+  onSelectJoinSound?: (next: boolean) => void;
   isHost: boolean;
   hostNeedsBackup: boolean;
   myName: string;
@@ -52,6 +56,8 @@ export function RoomMenuModal({
   open,
   theme,
   onSelectTheme,
+  joinSoundEnabled = true,
+  onSelectJoinSound,
   isHost,
   hostNeedsBackup,
   myName,
@@ -298,6 +304,51 @@ export function RoomMenuModal({
               </button>
             </div>
           </div>
+
+          {onSelectJoinSound && (
+            <div className="flex items-center justify-between gap-3 py-3">
+              <div className="flex items-center gap-2.5 text-xs font-medium text-[var(--ink-primary)]">
+                {joinSoundEnabled ? (
+                  <Volume2 className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
+                ) : (
+                  <VolumeX className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
+                )}
+                <span>{isZh ? "入群提示音" : "Join sound"}</span>
+              </div>
+              <div
+                role="group"
+                aria-label={isZh ? "入群提示音" : "Join sound"}
+                className="inline-flex h-8 items-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] p-0.5 text-[11px] font-medium"
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectJoinSound(true)}
+                  aria-pressed={joinSoundEnabled}
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 transition-all duration-150 active:scale-95 ${
+                    joinSoundEnabled
+                      ? "bg-[var(--accent-ink)] text-[var(--accent-contrast)] shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
+                      : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  <Volume2 className="h-3 w-3" />
+                  <span>{isZh ? "开启" : "On"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectJoinSound(false)}
+                  aria-pressed={!joinSoundEnabled}
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 transition-all duration-150 active:scale-95 ${
+                    !joinSoundEnabled
+                      ? "bg-[var(--accent-ink)] text-[var(--accent-contrast)] shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
+                      : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  <VolumeX className="h-3 w-3" />
+                  <span>{isZh ? "静音" : "Off"}</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {canChangeAvatar && (
             <button

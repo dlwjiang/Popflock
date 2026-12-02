@@ -1,6 +1,7 @@
 import {
   buildPostIdsMarkdownIndex,
   buildRoomAgentGuideMarkdown,
+  buildRoomAgentQuickstartBanner,
 } from "./agent-guide";
 import { isPermanentExpiresAt } from "./plans";
 import { decodePollOption, isPollOptionContent } from "./polls";
@@ -105,6 +106,18 @@ export function formatCacheAsMarkdown(
       : `Locks: ${view.expiresAt}`,
   ];
   lines.push("", `_${meta.join(" · ")}_`);
+
+  if (options?.agentGuideOrigin) {
+    lines.push(
+      "",
+      buildRoomAgentQuickstartBanner({
+        origin: options.agentGuideOrigin,
+        slug: view.slug,
+        hasPin: view.hasPin,
+        isFrozen: view.isFrozen,
+      })
+    );
+  }
 
   if (view.pinnedAiSummary) {
     lines.push(

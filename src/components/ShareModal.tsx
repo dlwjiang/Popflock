@@ -11,6 +11,8 @@ import {
   Minimize2,
   Terminal,
   Users,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import { formatCacheAsMarkdown } from "@/lib/formatters";
@@ -28,12 +30,16 @@ export function ShareModal({
   view,
   initialBigScreen = false,
   latestPortalJoiner = null,
+  joinSoundEnabled = true,
+  onSelectJoinSound,
   onClose,
 }: {
   open: boolean;
   view: PublicCacheView;
   initialBigScreen?: boolean;
   latestPortalJoiner?: PortalJoinEvent | null;
+  joinSoundEnabled?: boolean;
+  onSelectJoinSound?: (next: boolean) => void;
   onClose: () => void;
 }) {
   const { isZh } = useLocale();
@@ -241,14 +247,52 @@ ${authorHeader} \\
           tabIndex={-1}
           className={`fixed inset-0 flex flex-col items-center overflow-y-auto overscroll-contain bg-[var(--bg-canvas)] px-5 pt-16 pb-8 text-center outline-none sm:justify-center sm:p-8 ${cardMotion}`}
         >
-          <button
-            type="button"
-            onClick={() => (initialBigScreen ? onClose() : setBigScreen(false))}
-            className="fixed top-5 right-5 z-10 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3.5 py-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
-          >
-            <Minimize2 className="h-3.5 w-3.5" />
-            {isZh ? "退出大屏" : "Exit big screen"}
-          </button>
+          <div className="fixed top-5 right-5 z-10 flex items-center gap-2">
+            {onSelectJoinSound && (
+              <button
+                type="button"
+                onClick={() => onSelectJoinSound(!joinSoundEnabled)}
+                aria-pressed={joinSoundEnabled}
+                aria-label={
+                  joinSoundEnabled
+                    ? isZh
+                      ? "关闭入群提示音"
+                      : "Mute join sound"
+                    : isZh
+                      ? "开启入群提示音"
+                      : "Unmute join sound"
+                }
+                className={`inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3 py-2 text-xs font-medium transition hover:bg-[var(--bg-subtle)] ${
+                  joinSoundEnabled
+                    ? "text-[var(--ink-secondary)]"
+                    : "text-[var(--ink-muted)] opacity-75"
+                }`}
+              >
+                {joinSoundEnabled ? (
+                  <Volume2 className="h-3.5 w-3.5" />
+                ) : (
+                  <VolumeX className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {joinSoundEnabled
+                    ? isZh
+                      ? "提示音"
+                      : "Sound on"
+                    : isZh
+                      ? "已静音"
+                      : "Muted"}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => (initialBigScreen ? onClose() : setBigScreen(false))}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3.5 py-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
+            >
+              <Minimize2 className="h-3.5 w-3.5" />
+              {isZh ? "退出大屏" : "Exit big screen"}
+            </button>
+          </div>
 
           <p className="text-sm font-medium uppercase tracking-[0.2em] text-[var(--ink-muted)]">
             {isZh ? "加入 Popflock" : "Join Popflock"}

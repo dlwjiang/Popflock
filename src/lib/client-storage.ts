@@ -9,6 +9,7 @@ const LEGACY_RECENT_KEY = "geocache:recent:v1";
 const PREF_NAME_KEY = "geocache:preferred-name";
 const PREF_AVATAR_KEY = "geocache:preferred-avatar";
 const THEME_KEY = "geocache:theme";
+const JOIN_SOUND_KEY = "geocache:join-sound";
 
 function hasStorage(): boolean {
   return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
@@ -144,4 +145,28 @@ export function setActiveTheme(next: "light" | "dark"): "light" | "dark" {
 
 export function toggleActiveTheme(): "light" | "dark" {
   return setActiveTheme(getActiveTheme() === "dark" ? "light" : "dark");
+}
+
+export function getJoinSoundEnabled(): boolean {
+  if (!hasStorage()) return true;
+  try {
+    return window.localStorage.getItem(JOIN_SOUND_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+export function setJoinSoundEnabled(enabled: boolean): boolean {
+  if (hasStorage()) {
+    try {
+      window.localStorage.setItem(JOIN_SOUND_KEY, enabled ? "on" : "off");
+    } catch {
+      // ignore quota errors
+    }
+  }
+  return enabled;
+}
+
+export function toggleJoinSoundEnabled(): boolean {
+  return setJoinSoundEnabled(!getJoinSoundEnabled());
 }

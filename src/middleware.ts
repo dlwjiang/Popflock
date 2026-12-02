@@ -1,8 +1,11 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-const SLUG_PATH_RE = /^\/([a-z]{2,20}-[a-z]{2,20})$/i;
-const CLI_UA_RE = /\b(curl|wget|httpie)\//i;
+const SLUG_PATH_RE = /^\/([a-z]{2,20}-[a-z]{2,20})(?:\/t\/[^/]+)?$/i;
+// Link-preview & search crawlers expect HTML with OpenGraph/Twitter meta tags,
+// even when they send a bare Accept: */* header.
+const HTML_PREVIEW_CRAWLER_RE =
+  /Googlebot|[\w-]+-Google|Google-[\w-]+|Chrome-Lighthouse|Slurp|DuckDuckBot|baiduspider|yandex|sogou|bitlybot|tumblr|vkShare|quora link preview|redditbot|ia_archiver|Bingbot|BingPreview|applebot|facebookexternalhit|facebookcatalog|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|SkypeUriPreview|Yeti|TelegramBot|Embedly|Iframely|iMessage/i;
 
 // Guard static two-word hyphenated routes so content negotiation never rewrites them as room slugs.
 export const RESERVED_TWO_WORD_ROUTES = new Set([
@@ -24,6 +27,16 @@ export const RESERVED_TWO_WORD_ROUTES = new Set([
 
 function resolveDirectAgentFormat(request: NextRequest): "md" | "json" | "txt" | null {
   if (request.method !== "GET" && request.method !== "HEAD") return null;
+
+  // Never intercept Next.js App Router RSC / prefetch navigations.
+  if (
+    request.headers.has("rsc") ||
+    request.headers.has("next-router-prefetch") ||
+    request.headers.has("next-router-state-tree")
+  ) {
+    return null;
+  }
+
   const accept = (request.headers.get("accept") ?? "").toLowerCase();
   const wantsHtml = accept.includes("text/html") || accept.includes("application/xhtml+xml");
   if (wantsHtml) return null;
@@ -33,9 +46,12 @@ function resolveDirectAgentFormat(request: NextRequest): "md" | "json" | "txt" |
   if (accept.includes("text/plain")) return "txt";
 
   const ua = request.headers.get("user-agent") ?? "";
-  if (CLI_UA_RE.test(ua)) return "md";
+  if (HTML_PREVIEW_CRAWLER_RE.test(ua)) return null;
 
-  return null;
+  // Non-browser HTTP clients (curl, wget, httpie, python-requests, httpx, node fetch,
+  // Go-http-client, LLM WebFetch tools) typically send Accept: */* or omit Accept.
+  // Serve the full Markdown transcript + post IDs + Agent/Swarm Guide on request #1.
+  return "md";
 }
 
 export async function middleware(request: NextRequest) {

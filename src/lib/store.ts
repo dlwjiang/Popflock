@@ -103,6 +103,7 @@ export interface JoinCacheResult {
   authorToken: string;
   slotId: string;
   view: PublicCacheView;
+  _agentWarning?: string;
 }
 
 export interface UpdateSlotInput {
@@ -130,6 +131,7 @@ export interface CreatePostInput extends JoinCacheInput {
 
 export interface CreatePostResult extends UpdateSlotResult {
   postId: string;
+  _agentWarning?: string;
 }
 
 export interface HostPatchInput {
@@ -2417,6 +2419,17 @@ export async function getCacheView(
   };
 }
 
+function buildSharedTokenCollisionWarning(
+  previousName: string,
+  requestedName: string,
+  action: "post" | "join"
+): string {
+  if (action === "join") {
+    return `Shared X-Author-Token detected: this token already belongs to "${previousName}", so POST /join returned the existing identity instead of creating "${requestedName}". For separate agents/workers in a swarm, omit X-Author-Token on each worker's POST /join or first POST /posts to mint a distinct token and identity.`;
+  }
+  return `Shared X-Author-Token detected: this token already belonged to "${previousName}", so posting with displayName "${requestedName}" renamed all previous posts by that token instead of creating a new participant. For separate agents/workers in a swarm, omit X-Author-Token on each worker's first POST /posts or POST /join to mint a distinct token and identity.`;
+}
+
 export async function joinCache(
   rawSlug: string,
   auth: AuthContext,
@@ -2436,10 +2449,19 @@ export async function joinCache(
   const planFlags = await resolveViewPlanFlags(backend, bundle, auth.userId);
 
   if (mySlot) {
+    const requestedName = sanitizeName(input.displayName, "");
+    const identityWarning =
+      auth.authorToken?.trim() &&
+      (input.isAgent || mySlot.isAgent) &&
+      requestedName &&
+      requestedName.toLowerCase() !== mySlot.displayName.toLowerCase()
+        ? buildSharedTokenCollisionWarning(mySlot.displayName, requestedName, "join")
+        : undefined;
     return {
       authorToken: auth.authorToken?.trim() ?? "",
       slotId: mySlot.id,
       view: buildPublicView(bundle, backend.mode, isHost, mySlot, mySlots, planFlags),
+      ...(identityWarning ? { _agentWarning: identityWarning } : {}),
     };
   }
 
@@ -2654,7 +2676,15 @@ export async function createPost(
     };
 
     if (mySlot) {
+      const previousName = mySlot.displayName;
       const displayName = sanitizeName(input.displayName, "");
+      const identityWarning =
+        authorToken &&
+        (input.isAgent || mySlot.isAgent) &&
+        displayName &&
+        displayName.toLowerCase() !== previousName.toLowerCase()
+          ? buildSharedTokenCollisionWarning(previousName, displayName, "post")
+          : undefined;
       let postId: string;
       let ownerSlot: SlotRecord = mySlot;
       if (created) {
@@ -2698,6 +2728,7 @@ export async function createPost(
         postId,
         created,
         view: buildPublicView(bundle, backend.mode, isHost, mySlot, mySlots, planFlags),
+        ...(identityWarning ? { _agentWarning: identityWarning } : {}),
       };
     }
 

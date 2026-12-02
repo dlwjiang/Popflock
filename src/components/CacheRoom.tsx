@@ -37,6 +37,8 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import { AuthControls } from "./AuthControls";
@@ -67,6 +69,7 @@ import {
   clearCacheCredentials,
   clearCachePin,
   getActiveTheme,
+  getJoinSoundEnabled,
   loadCacheCredentials,
   loadPreferredAvatar,
   loadPreferredName,
@@ -74,8 +77,14 @@ import {
   savePreferredAvatar,
   savePreferredName,
   setActiveTheme,
+  setJoinSoundEnabled,
   toggleActiveTheme,
 } from "@/lib/client-storage";
+import {
+  installJoinSoundUnlockListeners,
+  playJoinSound,
+  unlockJoinSoundAudio,
+} from "@/lib/join-sound";
 import { getAuthorColor, getSlugAccentColor } from "@/lib/colors";
 import { findShortcodeTrigger, saveRecentEmoji } from "@/lib/emojis";
 import { formatRelativeTime, formatTimeRemaining } from "@/lib/formatters";
@@ -1103,6 +1112,8 @@ function CacheRoomContent({
   const toastIdRef = useRef(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [joinSoundEnabled, setJoinSoundEnabledState] = useState(true);
+  const joinSoundEnabledRef = useRef(true);
   const [clockMs, setClockMs] = useState<number>(() => Date.now());
   const lastPinnedKeyRef = useRef<string | null>(null);
   const lastSyncedJsonRef = useRef<string | null>(null);
@@ -1115,8 +1126,24 @@ function CacheRoomContent({
     toastTimerRef.current = setTimeout(() => setToast(null), 2400);
   }, []);
 
+  const handleSelectJoinSound = useCallback((next: boolean) => {
+    setJoinSoundEnabled(next);
+    joinSoundEnabledRef.current = next;
+    setJoinSoundEnabledState(next);
+    if (next) {
+      void unlockJoinSoundAudio().then((running) => {
+        if (running) {
+          void playJoinSound({ preview: true });
+        }
+      });
+    }
+  }, []);
+
   useEffect(() => {
     setTheme(getActiveTheme());
+    const storedJoinSound = getJoinSoundEnabled();
+    joinSoundEnabledRef.current = storedJoinSound;
+    setJoinSoundEnabledState(storedJoinSound);
     setPreferredName(loadPreferredName());
     setPreferredAvatar(loadPreferredAvatar());
 
@@ -2726,7 +2753,12 @@ function CacheRoomContent({
   }, [slug]);
 
   useEffect(() => {
-    if (!view) return;
+    if (!joinSoundEnabled) return;
+    return installJoinSoundUnlockListeners();
+  }, [joinSoundEnabled]);
+
+  useEffect(() => {
+    if (!view || view.slug !== slug) return;
     if (knownParticipantIdsRef.current === null) {
       knownParticipantIdsRef.current = new Set(participants.map((p) => p.authorId));
       return;
@@ -2764,6 +2796,9 @@ function CacheRoomContent({
       };
 
       scheduleTimer(() => {
+        if (joinSoundEnabledRef.current) {
+          void playJoinSound({ burstIndex: idx, isAgent: joiner.isAgent });
+        }
         setLatestPortalJoiner(event);
         setPortalPulseKey((k) => k + 1);
         scheduleTimer(() => {
@@ -2855,7 +2890,7 @@ function CacheRoomContent({
         }, 1780);
       }, idx * 220);
     });
-  }, [participants, view]);
+  }, [participants, view, slug]);
 
   const activeAuthorFilter = useMemo(
     () => (selectedAuthorId && participants.some((p) => p.authorId === selectedAuthorId) ? selectedAuthorId : null),
@@ -4309,18 +4344,54 @@ function CacheRoomContent({
             </div>
             <div className="flex items-center justify-between gap-1.5 px-1.5">
               <LocaleToggle />
-              <button
-                type="button"
-                onClick={() => setTheme(toggleActiveTheme())}
-                aria-label={isZh ? "切换主题" : "Toggle theme"}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)]"
-              >
-                {theme === "dark" ? (
-                  <Sun className="h-3.5 w-3.5" />
-                ) : (
-                  <Moon className="h-3.5 w-3.5" />
-                )}
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleSelectJoinSound(!joinSoundEnabled)}
+                  aria-pressed={joinSoundEnabled}
+                  aria-label={
+                    joinSoundEnabled
+                      ? isZh
+                        ? "关闭入群提示音"
+                        : "Mute join sound"
+                      : isZh
+                        ? "开启入群提示音"
+                        : "Unmute join sound"
+                  }
+                  title={
+                    joinSoundEnabled
+                      ? isZh
+                        ? "入群提示音已开启"
+                        : "Join sound on"
+                      : isZh
+                        ? "入群提示音已静音"
+                        : "Join sound muted"
+                  }
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] transition hover:bg-[var(--bg-subtle)] ${
+                    joinSoundEnabled
+                      ? "text-[var(--ink-secondary)]"
+                      : "text-[var(--ink-muted)] opacity-65"
+                  }`}
+                >
+                  {joinSoundEnabled ? (
+                    <Volume2 className="h-3.5 w-3.5" />
+                  ) : (
+                    <VolumeX className="h-3.5 w-3.5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTheme(toggleActiveTheme())}
+                  aria-label={isZh ? "切换主题" : "Toggle theme"}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)]"
+                >
+                  {theme === "dark" ? (
+                    <Sun className="h-3.5 w-3.5" />
+                  ) : (
+                    <Moon className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
             </div>
           </div>
         </aside>
@@ -5505,6 +5576,8 @@ function CacheRoomContent({
           initialBigScreen={overlay === "share-qr"}
           view={view}
           latestPortalJoiner={latestPortalJoiner}
+          joinSoundEnabled={joinSoundEnabled}
+          onSelectJoinSound={handleSelectJoinSound}
           onClose={closeOverlay}
         />
       )}
@@ -5513,6 +5586,8 @@ function CacheRoomContent({
           open
           theme={theme}
           onSelectTheme={(next) => setTheme(setActiveTheme(next))}
+          joinSoundEnabled={joinSoundEnabled}
+          onSelectJoinSound={handleSelectJoinSound}
           isHost={view.isHost}
           hostNeedsBackup={view.isHost && !auth.user && !view.hasOwner}
           myName={myName}

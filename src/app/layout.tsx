@@ -29,6 +29,9 @@ export const metadata: Metadata = {
   creator: SITE_AUTHOR.name,
   alternates: {
     canonical: "/",
+    types: {
+      "text/markdown": "/llms.txt",
+    },
   },
   openGraph: {
     type: "website",
