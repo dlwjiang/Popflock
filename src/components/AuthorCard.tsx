@@ -434,15 +434,15 @@ export const AuthorCard = React.memo(function AuthorCard({
         : "text-[15px] leading-[1.45] [&_p]:my-0 [&_p]:text-[15px] [&_p]:leading-[1.45] [&_ul]:text-[15px] [&_ol]:text-[15px]";
 
   const articleSpacingClass = isFocusedRoot
-    ? `px-3.5 pt-3.5 sm:px-4 sm:pt-4 ${hasThreadBelow ? "pb-2" : "pb-3.5"}`
+    ? `px-[var(--room-px)] pt-3 sm:pt-4 ${hasThreadBelow ? "pb-1.5 sm:pb-2" : "pb-3 sm:pb-3.5"}`
     : isDeepReply
       ? "rounded-lg px-1.5 py-1 hover:bg-[var(--bg-subtle)]/45 sm:px-2"
       : isNestedReply
         ? `rounded-xl px-2 pt-1.5 hover:bg-[var(--bg-subtle)]/45 sm:px-2.5 ${
             hasThreadBelow ? "pb-0" : "pb-1.5"
           }`
-        : `px-3.5 pt-3 hover:bg-[var(--bg-subtle)]/35 sm:px-4 ${
-            hasThreadBelow ? "pb-0" : "pb-3"
+        : `px-[var(--room-px)] pt-2.5 hover:bg-[var(--bg-subtle)]/35 sm:pt-3 ${
+            hasThreadBelow ? "pb-0" : "pb-2.5 sm:pb-3"
           }`;
 
   const avatarSize = isDeepReply ? "xs" : isNestedReply ? "sm" : "md";
@@ -450,7 +450,7 @@ export const AuthorCard = React.memo(function AuthorCard({
     ? "w-5 pt-0.5"
     : isNestedReply
       ? "w-6 pt-0.5 sm:w-7"
-      : "w-9 sm:w-10";
+      : "w-[var(--room-avatar)]";
 
   return (
     <article
@@ -466,7 +466,7 @@ export const AuthorCard = React.memo(function AuthorCard({
             ? "gap-2"
             : isNestedReply
               ? "gap-2 sm:gap-2.5"
-              : "gap-2.5 sm:gap-3"
+              : "gap-[var(--room-gap)]"
         }`}
       >
         {/* Left Avatar Gutter + Thread Connector */}
@@ -553,7 +553,11 @@ export const AuthorCard = React.memo(function AuthorCard({
         {/* Right Post Body */}
         <div
           className={`min-w-0 flex-1 ${
-            !isDeepReply && hasThreadBelow ? (isNestedReply ? "pb-1.5" : "pb-2") : ""
+            !isDeepReply && hasThreadBelow
+              ? isNestedReply
+                ? "pb-0.5 sm:pb-1.5"
+                : "pb-1 sm:pb-2"
+              : ""
           }`}
         >
           {/* Author Header Line */}
@@ -685,7 +689,7 @@ export const AuthorCard = React.memo(function AuthorCard({
                   aria-expanded={menuOpen}
                   aria-label={isZh ? "更多操作" : "More actions"}
                   title={isZh ? "更多操作" : "More actions"}
-                  className={`-mr-1 -mt-0.5 inline-flex shrink-0 items-center justify-center rounded-full text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-95 ${
+                  className={`-mr-1 -my-1.5 inline-flex shrink-0 items-center justify-center rounded-full text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-95 sm:my-0 sm:-mt-0.5 ${
                     isReply ? "h-8 w-8 sm:h-6 sm:w-6" : "h-8 w-8 sm:h-7 sm:w-7"
                   } ${menuOpen ? "bg-[var(--bg-subtle)] text-[var(--ink-primary)]" : ""}`}
                 >
@@ -805,7 +809,7 @@ export const AuthorCard = React.memo(function AuthorCard({
           )}
 
           {/* Post Content / Edit History Editor */}
-          <div className={isReply ? "mt-0.5" : "mt-1"}>
+          <div className={isReply ? "mt-0.5" : "mt-0.5 sm:mt-1"}>
             {isEditing ? (
               <form
                 onSubmit={saveEdit}
@@ -1050,10 +1054,10 @@ export const AuthorCard = React.memo(function AuthorCard({
             <footer
               className={`flex flex-wrap items-center ${
                 isReply
-                  ? "mt-1 -ml-1.5 gap-x-2 gap-y-1 text-[var(--ink-muted)]/85 sm:gap-x-5"
+                  ? "mt-0.5 -ml-1.5 gap-x-2 gap-y-0.5 text-[var(--ink-muted)]/85 sm:mt-1 sm:gap-x-5 sm:gap-y-1"
                   : isFocusedRoot
-                    ? "mt-1.5 -ml-2 gap-x-4 gap-y-1 text-[var(--ink-muted)] sm:gap-x-7"
-                    : "mt-2 -ml-2 gap-x-3 gap-y-1 text-[var(--ink-muted)] sm:gap-x-6"
+                    ? "mt-1 -ml-2 gap-x-4 gap-y-1 text-[var(--ink-muted)] sm:mt-1.5 sm:gap-x-7"
+                    : "mt-1 -ml-2 gap-x-2.5 gap-y-0.5 text-[var(--ink-muted)] sm:mt-2 sm:gap-x-6 sm:gap-y-1"
               }`}
             >
               {/* Reply */}
@@ -1071,7 +1075,7 @@ export const AuthorCard = React.memo(function AuthorCard({
                   aria-label={isZh ? "回复" : "Reply"}
                   title={isZh ? "回复" : "Reply"}
                   className={`group/btn inline-flex items-center gap-1 rounded-full transition active:scale-95 ${
-                    isReply ? "h-9 px-2 text-[11px] sm:h-7 sm:px-1.5" : "h-9 px-2.5 text-xs sm:h-8 sm:px-2"
+                    isReply ? "-my-0.5 h-8 px-2 text-[11px] sm:my-0 sm:h-7 sm:px-1.5" : "h-8 px-2 text-xs sm:h-8 sm:px-2"
                   } ${
                     isReplying
                       ? "bg-sky-500/12 font-semibold text-sky-600 dark:text-sky-400"
@@ -1096,7 +1100,7 @@ export const AuthorCard = React.memo(function AuthorCard({
                   disabled={isFrozen || slot.isHidden}
                   onClick={handleLikeClick}
                   className={`group/like relative inline-flex items-center gap-1 rounded-full transition active:scale-95 disabled:opacity-45 ${
-                    isReply ? "h-9 px-2 text-[11px] sm:h-7 sm:px-1.5" : "h-9 px-2.5 text-xs sm:h-8 sm:px-2"
+                    isReply ? "-my-0.5 h-8 px-2 text-[11px] sm:my-0 sm:h-7 sm:px-1.5" : "h-8 px-2 text-xs sm:h-8 sm:px-2"
                   } ${
                     slot.votedByMe
                       ? "font-semibold text-rose-600 dark:text-rose-400"
@@ -1169,7 +1173,7 @@ export const AuthorCard = React.memo(function AuthorCard({
                       : isZh ? "复制此讨论链接" : "Copy thread link"
                   }
                   className={`inline-flex items-center gap-1 rounded-full transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-95 ${
-                    isReply ? "h-9 px-2 text-[11px] sm:h-7 sm:px-1.5" : "h-9 px-2.5 text-xs sm:h-8 sm:px-2"
+                    isReply ? "-my-0.5 h-8 px-2 text-[11px] sm:my-0 sm:h-7 sm:px-1.5" : "h-8 px-2 text-xs sm:h-8 sm:px-2"
                   }`}
                 >
                   {copiedLink ? (

@@ -3,16 +3,11 @@
 import React, { useEffect, useState } from "react";
 import {
   Check,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  ChevronUp,
   Copy,
   Plus,
   RefreshCw,
   Sparkles,
   Trash2,
-  X,
 } from "lucide-react";
 import { formatRelativeTime } from "@/lib/formatters";
 import { useLocale } from "@/lib/i18n";
@@ -36,70 +31,48 @@ function modeShortLabel(mode: AiOrganizeMode, isZh: boolean): string {
 
 export function AiOrganizePanel({
   recaps,
+  totalRecapCount,
+  searchQuery,
   mentions,
   isHost,
   showGenerator,
-  expanded,
   aiConfigured,
   aiCallsUsed = 0,
   aiCallsLimit = null,
   loading,
   error,
   onToggleGenerator,
-  onToggleExpanded,
   onRun,
   onDeleteRecap,
   onUpgrade,
-  onCloseEmpty,
 }: {
   recaps: readonly PinnedAiSummary[];
+  totalRecapCount?: number;
+  searchQuery?: string;
   mentions?: readonly MentionTarget[];
   isHost: boolean;
   showGenerator: boolean;
-  expanded: boolean;
   aiConfigured: boolean;
   aiCallsUsed?: number;
   aiCallsLimit?: number | null;
   loading: boolean;
   error: string | null;
   onToggleGenerator: (open: boolean) => void;
-  onToggleExpanded: (open: boolean) => void;
   onRun: (mode: AiOrganizeMode, customPrompt: string) => void;
   onDeleteRecap?: (recap: PinnedAiSummary) => void;
   onUpgrade?: () => void;
-  onCloseEmpty?: () => void;
 }) {
   const { locale, isZh } = useLocale();
-  const [selectedKey, setSelectedKey] = useState<string | null>(
-    recaps[0] ? getRecapKey(recaps[0]) : null
-  );
   const [mode, setMode] = useState<AiOrganizeMode>(recaps[0]?.mode ?? "organize");
   const [customPrompt, setCustomPrompt] = useState("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [morphAfterLoad, setMorphAfterLoad] = useState(false);
 
-  const newestKey = recaps[0] ? getRecapKey(recaps[0]) : null;
-  const [lastNewestKey, setLastNewestKey] = useState<string | null>(newestKey);
-
-  // Auto-select the newest recap whenever the host publishes a fresh one
-  if (newestKey !== lastNewestKey) {
-    setLastNewestKey(newestKey);
-    if (newestKey) {
-      setSelectedKey(newestKey);
-    }
-  }
-
-  const activeIndex = Math.max(
-    0,
-    recaps.findIndex((r) => getRecapKey(r) === selectedKey)
-  );
-  const activeRecap = recaps[activeIndex] ?? recaps[0] ?? null;
-  const activeKey = activeRecap ? getRecapKey(activeRecap) : null;
-
+  const totalCount = totalRecapCount ?? recaps.length;
   const remainingCalls =
     aiCallsLimit !== null ? Math.max(0, aiCallsLimit - aiCallsUsed) : null;
   const isQuotaExhausted = aiConfigured && remainingCalls === 0;
-  const generatorVisible = isHost && (showGenerator || recaps.length === 0);
+  const generatorVisible = isHost && (showGenerator || totalCount === 0);
 
   useEffect(() => {
     if (loading) {
@@ -109,74 +82,40 @@ export function AiOrganizePanel({
     }
   }, [loading, morphAfterLoad]);
 
-  const handleCopy = async () => {
-    if (!activeRecap || !activeKey) return;
+  const handleCopy = async (recap: PinnedAiSummary, key: string) => {
     try {
-      await navigator.clipboard.writeText(activeRecap.content);
-      setCopiedKey(activeKey);
-      setTimeout(() => setCopiedKey((curr) => (curr === activeKey ? null : curr)), 1600);
+      await navigator.clipboard.writeText(recap.content);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((curr) => (curr === key ? null : curr)), 1600);
     } catch {
       // ignore
     }
   };
 
-  const handleStep = (delta: number) => {
-    if (recaps.length <= 1) return;
-    const nextIndex = (activeIndex + delta + recaps.length) % recaps.length;
-    setSelectedKey(getRecapKey(recaps[nextIndex]));
-    if (!expanded) onToggleExpanded(true);
-  };
-
   return (
     <section
-      aria-label={isZh ? "公开 AI 摘要" : "Public AI Recaps"}
-      className="animate-panel-enter overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-[0_2px_10px_rgba(0,0,0,0.03)]"
+      aria-label={isZh ? "AI 摘要" : "AI Recaps"}
+      className="animate-panel-enter"
     >
-      {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-subtle)]/55 px-3.5 py-2.5 sm:px-4">
+      {/* Tab Header Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/35 px-[var(--room-px)] py-2.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Sparkles aria-hidden="true" className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-          <span className="text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
-            {isZh ? "AI 摘要" : recaps.length > 1 ? "AI Recaps" : "AI Recap"}
-          </span>
-          {recaps.length > 0 && (
+          <h2 className="text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
+            {isZh ? "AI 摘要" : "AI Recaps"}
+          </h2>
+          {totalCount > 0 && (
             <span className="inline-flex items-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2 py-0.5 font-mono-code text-[10px] font-semibold tabular-nums text-[var(--ink-secondary)]">
-              {recaps.length}
+              {totalCount}
             </span>
           )}
-          {recaps.length > 0 && (
-            <span className="text-[11px] text-[var(--ink-muted)]">
-              {isZh ? "主持人发布 · 全员可见" : "By host · Public"}
-            </span>
-          )}
+          <span className="text-[11px] text-[var(--ink-muted)]">
+            {isZh ? "主持人发布 · 全员可见" : "By host · Public"}
+          </span>
         </div>
 
-        <div className="flex items-center gap-1">
-          {recaps.length > 1 && (
-            <div className="mr-0.5 inline-flex items-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] p-0.5">
-              <button
-                type="button"
-                onClick={() => handleStep(-1)}
-                aria-label={isZh ? "上一篇摘要" : "Newer recap"}
-                className="rounded-full p-1 text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </button>
-              <span className="px-1.5 font-mono-code text-[10px] font-semibold tabular-nums text-[var(--ink-secondary)]">
-                {activeIndex + 1}/{recaps.length}
-              </span>
-              <button
-                type="button"
-                onClick={() => handleStep(1)}
-                aria-label={isZh ? "下一篇摘要" : "Older recap"}
-                className="rounded-full p-1 text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-
-          {isHost && recaps.length > 0 && (
+        <div className="flex items-center gap-2">
+          {isHost && totalCount > 0 && (
             <button
               type="button"
               onClick={() => onToggleGenerator(!showGenerator)}
@@ -191,95 +130,12 @@ export function AiOrganizePanel({
               <span>{isZh ? (showGenerator ? "收起生成" : "生成新摘要") : (showGenerator ? "Close" : "New recap")}</span>
             </button>
           )}
-
-          {recaps.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => onToggleExpanded(!expanded)}
-              aria-expanded={expanded}
-              aria-label={expanded ? (isZh ? "折叠摘要内容" : "Collapse recap") : (isZh ? "展开摘要内容" : "Expand recap")}
-              className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-[var(--ink-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-            >
-              {expanded ? (
-                <ChevronUp className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronDown className="h-3.5 w-3.5" />
-              )}
-            </button>
-          ) : isHost && onCloseEmpty ? (
-            <button
-              type="button"
-              onClick={onCloseEmpty}
-              aria-label={isZh ? "关闭 AI 摘要面板" : "Close AI Recap panel"}
-              className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          ) : null}
         </div>
       </div>
 
-      {/* Browsable Recap Pills Strip (always accessible at the top when recaps exist) */}
-      {recaps.length > 0 && (
-        <div
-          role="tablist"
-          aria-label={isZh ? "浏览已发布的 AI 摘要" : "Browse published AI recaps"}
-          className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)]/60 px-3.5 py-2 sm:px-4"
-        >
-          {recaps.map((recap, idx) => {
-            const key = getRecapKey(recap);
-            const isSelected = key === activeKey;
-            const modeLabel = modeShortLabel(recap.mode, isZh);
-            return (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                onClick={() => {
-                  setSelectedKey(key);
-                  if (!expanded) onToggleExpanded(true);
-                }}
-                title={recap.customPrompt ? `${recap.title} — ${recap.customPrompt}` : recap.title}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
-                  isSelected
-                    ? "border-[var(--ink-primary)] bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
-                    : "border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
-                }`}
-              >
-                {idx === 0 && (
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      isSelected ? "bg-[#24C99E]" : "bg-emerald-500/80"
-                    }`}
-                  />
-                )}
-                <span>{modeLabel}</span>
-                {recap.customPrompt && (
-                  <span
-                    className={`max-w-[110px] truncate text-[10px] ${
-                      isSelected ? "opacity-80" : "text-[var(--ink-muted)]"
-                    }`}
-                  >
-                    · {recap.customPrompt}
-                  </span>
-                )}
-                <span
-                  className={`text-[10px] tabular-nums ${
-                    isSelected ? "opacity-75" : "text-[var(--ink-muted)]"
-                  }`}
-                >
-                  {formatRelativeTime(recap.generatedAt, undefined, locale)}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
       {/* Host-only Generator Controls */}
       {generatorVisible && (
-        <div className="space-y-3 border-t border-[var(--border-hairline)] bg-[var(--bg-card)] px-3.5 py-3 sm:px-4">
+        <div className="space-y-3 border-b border-[var(--border-hairline)] bg-[var(--bg-card)] px-[var(--room-px)] py-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               {MODES.map((m) => (
@@ -376,8 +232,8 @@ export function AiOrganizePanel({
 
           <p className="text-[11px] text-[var(--ink-muted)]">
             {isZh
-              ? "仅主持人可生成；发布后的摘要将置顶公开，供所有人浏览切换。"
-              : "Host-only generation. Published recaps appear publicly at the top for everyone to browse."}
+              ? "仅主持人可生成；发布后的摘要将显示在此标签页中，供所有人查阅。"
+              : "Host-only generation. Published recaps appear in this tab for everyone to read."}
           </p>
 
           {isQuotaExhausted && (
@@ -411,12 +267,12 @@ export function AiOrganizePanel({
         </div>
       )}
 
-      {/* Selected Recap Body */}
-      {loading ? (
+      {/* Pending Recap Shimmer */}
+      {loading && (
         <div
           role="status"
-          aria-label={isZh ? "正在生成 AI 总结" : "Generating AI recap"}
-          className="border-t border-[var(--border-hairline)] px-3.5 py-3.5 sm:px-4"
+          aria-label={isZh ? "正在生成 AI 摘要" : "Generating AI recap"}
+          className="border-b border-[var(--border-hairline)] px-[var(--room-px)] py-4"
         >
           <div
             aria-hidden="true"
@@ -427,78 +283,132 @@ export function AiOrganizePanel({
             <div className="animate-shimmer h-3 w-[62%] rounded-full bg-[var(--bg-subtle)]" />
           </div>
         </div>
-      ) : expanded && activeRecap ? (
-        <div className="border-t border-[var(--border-hairline)] px-3.5 py-3.5 sm:px-4">
-          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)]">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
-              <strong className="font-semibold text-[var(--ink-secondary)]">
-                {activeRecap.title}
-              </strong>
-              <span>·</span>
-              <span>
-                {isZh
-                  ? `${activeRecap.slotCount} 条帖子`
-                  : `${activeRecap.slotCount} ${activeRecap.slotCount === 1 ? "post" : "posts"}`}
-              </span>
-              <span>·</span>
-              <span className="font-mono-code">{activeRecap.model}</span>
-              <span>·</span>
-              <span>{formatRelativeTime(activeRecap.generatedAt, undefined, locale)}</span>
-              {activeRecap.customPrompt && (
-                <span className="inline-flex max-w-full items-center truncate rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
-                  “{activeRecap.customPrompt}”
-                </span>
-              )}
-            </div>
+      )}
 
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  void handleCopy();
-                }}
-                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] sm:px-2 sm:py-1"
-              >
-                {copiedKey === activeKey ? (
-                  <>
-                    <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-                    {isZh ? "已复制" : "Copied"}
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3 w-3" />
-                    {isZh ? "复制 Markdown" : "Copy MD"}
-                  </>
-                )}
-              </button>
-
-              {isHost && onDeleteRecap && (
-                <button
-                  type="button"
-                  onClick={() => onDeleteRecap(activeRecap)}
-                  title={isZh ? "移除此摘要" : "Remove this recap"}
-                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--ink-muted)] transition hover:border-red-300 hover:bg-red-50 hover:text-red-700 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-300 sm:px-2 sm:py-1"
+      {/* All Published Recaps Feed (newest first) */}
+      {recaps.length > 0 ? (
+        <>
+          <div className="divide-y divide-[var(--border-hairline)]">
+            {recaps.map((recap, idx) => {
+              const key = getRecapKey(recap);
+              const modeLabel = modeShortLabel(recap.mode, isZh);
+              return (
+                <article
+                  key={key}
+                  className="px-[var(--room-px)] py-4"
                 >
-                  <Trash2 className="h-3 w-3" />
-                  <span>{isZh ? "移除" : "Remove"}</span>
-                </button>
-              )}
-            </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[var(--ink-muted)]">
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--ink-primary)]">
+                        {idx === 0 && (
+                          <span
+                            aria-hidden="true"
+                            className="h-1.5 w-1.5 rounded-full bg-emerald-500"
+                          />
+                        )}
+                        {modeLabel}
+                      </span>
+                      {idx === 0 && recaps.length > 1 && (
+                        <span className="font-mono-code text-[10px] font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">
+                          {isZh ? "最新" : "Latest"}
+                        </span>
+                      )}
+                      <span>
+                        {isZh
+                          ? `${recap.slotCount} 条帖子`
+                          : `${recap.slotCount} ${recap.slotCount === 1 ? "post" : "posts"}`}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-code">{recap.model}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">
+                        {formatRelativeTime(recap.generatedAt, undefined, locale)}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void handleCopy(recap, key);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] sm:px-2 sm:py-1"
+                      >
+                        {copiedKey === key ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                            {isZh ? "已复制" : "Copied"}
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" />
+                            {isZh ? "复制 Markdown" : "Copy MD"}
+                          </>
+                        )}
+                      </button>
+
+                      {isHost && onDeleteRecap && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteRecap(recap)}
+                          title={isZh ? "移除此摘要" : "Remove this recap"}
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--ink-muted)] transition hover:border-red-300 hover:bg-red-50 hover:text-red-700 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-300 sm:px-2 sm:py-1"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          <span>{isZh ? "移除" : "Remove"}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                    <h3 className="text-[15px] font-semibold leading-snug text-[var(--ink-primary)]">
+                      {recap.title}
+                    </h3>
+                    {recap.customPrompt && (
+                      <span className="inline-flex max-w-full items-center truncate rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+                        “{recap.customPrompt}”
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mt-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/75 px-3.5 py-3">
+                    {idx === 0 ? (
+                      <MorphText
+                        text={recap.content}
+                        mentions={mentions}
+                        animateOnMount={morphAfterLoad}
+                      >
+                        <SimpleMarkdown content={recap.content} mentions={mentions} />
+                      </MorphText>
+                    ) : (
+                      <SimpleMarkdown content={recap.content} mentions={mentions} />
+                    )}
+                  </div>
+                </article>
+              );
+            })}
           </div>
 
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
-            <MorphText
-              text={activeRecap.content}
-              mentions={mentions}
-              animateOnMount={morphAfterLoad}
-            >
-              <SimpleMarkdown content={activeRecap.content} mentions={mentions} />
-            </MorphText>
-          </div>
-          <p className="mt-2 text-[11px] text-[var(--ink-muted)]">
+          <p className="border-t border-[var(--border-hairline)] px-[var(--room-px)] py-3 text-[11px] text-[var(--ink-muted)]">
             {isZh
               ? "AI 摘要不会修改任何人的原始帖子。"
               : "AI Recaps never alter anyone's original posts."}
+          </p>
+        </>
+      ) : !loading ? (
+        <div className="px-6 py-14 text-center">
+          <p className="text-sm font-semibold text-[var(--ink-primary)]">
+            {searchQuery?.trim()
+              ? (isZh ? "没有匹配的 AI 摘要" : "No matching AI recaps")
+              : (isZh ? "还没有发布 AI 摘要" : "No AI recaps yet")}
+          </p>
+          <p className="mt-1 text-xs text-[var(--ink-muted)]">
+            {searchQuery?.trim()
+              ? (isZh ? "试试换个关键词或清除搜索。" : "Try clearing your search query.")
+              : isHost
+                ? (isZh ? "在上方选择一个模式，为全员生成第一份摘要。" : "Pick a mode above to publish the first AI recap for everyone.")
+                : (isZh ? "主持人发布 AI 摘要后会显示在这里。" : "Published AI recaps from the host will appear here.")}
           </p>
         </div>
       ) : null}

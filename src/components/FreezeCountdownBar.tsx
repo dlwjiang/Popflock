@@ -6,7 +6,6 @@ import { formatFreezeCountdown } from "@/lib/formatters";
 import { useLocale } from "@/lib/i18n";
 
 interface FreezeCountdownBarProps {
-  createdAt: string;
   expiresAt: string;
   isFrozen: boolean;
   isHost: boolean;
@@ -15,96 +14,11 @@ interface FreezeCountdownBarProps {
   onExpire?: () => void;
 }
 
-type FlipTone = "default" | "urgent" | "critical";
-
-function FlipDigit({ digit, tone }: { digit: string; tone: FlipTone }) {
-  const [state, setState] = useState(() => ({
-    current: digit,
-    prev: digit,
-    flipId: 0,
-  }));
-
-  if (digit !== state.current) {
-    setState({
-      current: digit,
-      prev: state.current,
-      flipId: state.flipId + 1,
-    });
-  }
-
-  const isFlipping = state.flipId > 0 && state.prev !== state.current;
-
-  return (
-    <span className="flip-clock-digit font-mono-code" data-tone={tone} aria-hidden="true">
-      {/* Static upper half: always shows the target digit revealed as top flap folds down */}
-      <span className="flip-half flip-half-top">
-        <span className="flip-glyph">{state.current}</span>
-      </span>
-
-      {/* Static lower half: holds the previous digit until the bottom flap lands over it */}
-      <span className="flip-half flip-half-bottom">
-        <span className="flip-glyph">{isFlipping ? state.prev : state.current}</span>
-      </span>
-
-      {/* Mechanical top & bottom folding flaps */}
-      {isFlipping && (
-        <>
-          <span key={`top-${state.flipId}`} className="flip-half flip-half-top flip-flap-top">
-            <span className="flip-glyph">{state.prev}</span>
-          </span>
-          <span
-            key={`bot-${state.flipId}`}
-            className="flip-half flip-half-bottom flip-flap-bottom"
-            onAnimationEnd={() =>
-              setState((s) => (s.prev === s.current ? s : { ...s, prev: s.current }))
-            }
-          >
-            <span className="flip-glyph">{state.current}</span>
-          </span>
-        </>
-      )}
-    </span>
-  );
-}
-
-function FlipColon({ tone }: { tone: FlipTone }) {
-  const dotClass =
-    tone === "critical"
-      ? "bg-rose-600/80 dark:bg-rose-400/80"
-      : tone === "urgent"
-        ? "bg-amber-600/80 dark:bg-amber-400/80"
-        : "bg-[var(--ink-muted)]/70";
-  return (
-    <span className="flex flex-col items-center justify-center gap-[3px] px-0.5" aria-hidden="true">
-      <span className={`h-[2.5px] w-[2.5px] rounded-full ${dotClass}`} />
-      <span className={`h-[2.5px] w-[2.5px] rounded-full ${dotClass}`} />
-    </span>
-  );
-}
-
-function FlipUnitGroup({
-  value,
-  unitKey,
-  minDigits = 2,
-  tone,
-}: {
-  value: number;
-  unitKey: string;
-  minDigits?: number;
-  tone: FlipTone;
-}) {
-  const digits = String(Math.max(0, value)).padStart(minDigits, "0").split("");
-  return (
-    <span className="inline-flex items-center gap-[2px]">
-      {digits.map((d, idx) => (
-        <FlipDigit key={`${unitKey}-${digits.length - idx}`} digit={d} tone={tone} />
-      ))}
-    </span>
-  );
+function pad2(n: number): string {
+  return String(Math.max(0, n)).padStart(2, "0");
 }
 
 export function FreezeCountdownBar({
-  createdAt,
   expiresAt,
   isFrozen,
   isHost,
@@ -149,7 +63,7 @@ export function FreezeCountdownBar({
         setNowMs(now);
         return;
       }
-      // Align right past the next exact second boundary so flips never skip or double-tick
+      // Align right past the next exact second boundary so ticks never skip or double-tick
       const remainder = remaining % 1_000;
       const delayMs = Math.min(1_050, Math.max(40, (remainder === 0 ? 1_000 : remainder) + 15));
       timerId = setTimeout(() => {
@@ -203,69 +117,54 @@ export function FreezeCountdownBar({
     };
   }, [isFrozen, countdown.isPermanent, countdown.isExpired, expiresAt]);
 
-  const createdMs = Date.parse(createdAt);
-  const expiresMs = Date.parse(expiresAt);
-  const totalLifeMs =
-    Number.isFinite(createdMs) && Number.isFinite(expiresMs)
-      ? Math.max(1, expiresMs - createdMs)
-      : 1;
-  const fusePercent = isFrozen || countdown.isExpired || countdown.isPermanent
-    ? 0
-    : Math.min(100, Math.max(2, (countdown.remainingMs / totalLifeMs) * 100));
-
-  const exactFreezeTime = useMemo(
-    () =>
-      !countdown.isPermanent && Number.isFinite(expiresMs)
-        ? new Date(expiresMs).toLocaleString(isZh ? "zh-CN" : "en-US", {
-            month: "short",
-            day: "numeric",
-            hour: "2-digit",
-            minute: "2-digit",
-          })
-        : undefined,
-    [countdown.isPermanent, expiresMs, isZh]
-  );
-
   const isLocked = isFrozen || countdown.isExpired;
   const isPermanent = !isLocked && countdown.isPermanent;
-  const surfaceClass = isLocked
-    ? "bg-[var(--bg-subtle)] text-[var(--ink-primary)]"
-    : countdown.isCritical
-      ? "bg-rose-50/80 text-rose-900 dark:bg-rose-950/40 dark:text-rose-200"
-      : countdown.isUrgent
-        ? "bg-amber-50/80 text-amber-900 dark:bg-amber-950/35 dark:text-amber-200"
-        : "bg-[var(--bg-canvas)]/75 text-[var(--ink-secondary)]";
 
-  const iconClass = isLocked
+  const exactFreezeTime = useMemo(() => {
+    const expiresMs = Date.parse(expiresAt);
+    if (!Number.isFinite(expiresMs)) return "";
+    try {
+      return new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-US", {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      }).format(new Date(expiresMs));
+    } catch {
+      return "";
+    }
+  }, [expiresAt, locale]);
+
+  const toneTextClass = isLocked
     ? "text-[var(--ink-secondary)]"
     : countdown.isCritical
-      ? "text-rose-600 dark:text-rose-400"
+      ? "text-rose-700 dark:text-rose-300"
       : countdown.isUrgent
-        ? "text-amber-600 dark:text-amber-400"
+        ? "text-amber-700 dark:text-amber-300"
         : "text-[var(--ink-muted)]";
 
-  const flipTone: FlipTone = countdown.isCritical
-    ? "critical"
-    : countdown.isUrgent
-      ? "urgent"
-      : "default";
+  const iconClass = isLocked
+    ? "text-[var(--ink-muted)]"
+    : countdown.isCritical
+      ? "text-rose-600/90 dark:text-rose-400/90"
+      : countdown.isUrgent
+        ? "text-amber-600/90 dark:text-amber-400/90"
+        : "text-[var(--ink-muted)]/75";
 
-  const fuseColor = countdown.isCritical
-    ? "#E11D48"
+  const timeClass = countdown.isCritical
+    ? "text-rose-700 dark:text-rose-300"
     : countdown.isUrgent
-      ? "#D97706"
-      : "var(--room-accent)";
-
-  const fuseOpacity = countdown.isCritical ? 0.9 : countdown.isUrgent ? 0.8 : 0.45;
+      ? "text-amber-700 dark:text-amber-300"
+      : "text-[var(--ink-secondary)]";
 
   const label = isLocked
     ? isZh
-      ? "快闪群已锁定 · 只读模式"
-      : "Flock locked · Read-only"
+      ? "已锁定 · 只读"
+      : "Locked · Read-only"
     : isPermanent
       ? isZh
-        ? "永久开放 · 不会自动锁定"
-        : "Permanent · Never auto-locks"
+        ? "永久开放"
+        : "Permanent"
       : countdown.isCritical
         ? isZh
           ? "即将锁定"
@@ -287,66 +186,44 @@ export function FreezeCountdownBar({
         : label;
 
   const showHours = countdown.days > 0 || countdown.hours > 0;
+  const compactClock = `${countdown.days > 0 ? `${countdown.days}${isZh ? "天 " : "d "}` : ""}${
+    showHours ? `${pad2(countdown.hours)}:` : ""
+  }${pad2(countdown.minutes)}:${pad2(countdown.seconds)}`;
 
   return (
     <div
       title={tooltip}
       aria-label={isLocked || isPermanent ? label : `${label} ${countdown.formatted}`}
-      className={`relative flex min-h-10 items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3 py-1.5 text-xs transition-colors sm:px-4 ${surfaceClass}`}
+      className={`mx-auto flex h-8 w-full max-w-[600px] items-center justify-between gap-2 px-[var(--room-px)] text-[11px] transition-colors ${toneTextClass}`}
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
-          {!isLocked && !isPermanent && (countdown.isCritical || countdown.isUrgent) && (
-            <span
-              aria-hidden="true"
-              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                countdown.isCritical
-                  ? "animate-pulse bg-rose-500 motion-reduce:animate-none"
-                  : "bg-amber-500"
-              }`}
-            />
-          )}
-          {isLocked ? (
-            <Lock aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${iconClass}`} />
-          ) : isPermanent ? (
-            <InfinityIcon aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${iconClass}`} />
-          ) : (
-            <Clock aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${iconClass}`} />
-          )}
-          <span className="truncate text-[11px] font-medium tracking-tight">{label}</span>
-        </div>
+      <div className="flex min-w-0 items-center gap-1.5">
+        {!isLocked && !isPermanent && (countdown.isCritical || countdown.isUrgent) && (
+          <span
+            aria-hidden="true"
+            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+              countdown.isCritical
+                ? "animate-pulse bg-rose-500 motion-reduce:animate-none"
+                : "bg-amber-500"
+            }`}
+          />
+        )}
+        {isLocked ? (
+          <Lock aria-hidden="true" className={`h-3 w-3 shrink-0 ${iconClass}`} />
+        ) : isPermanent ? (
+          <InfinityIcon aria-hidden="true" className={`h-3 w-3 shrink-0 ${iconClass}`} />
+        ) : (
+          <Clock aria-hidden="true" className={`h-3 w-3 shrink-0 ${iconClass}`} />
+        )}
+        <span className="truncate font-normal tracking-tight">{label}</span>
 
         {!isLocked && !isPermanent && (
           <time
             dateTime={expiresAt}
             aria-live="off"
-            className="inline-flex shrink-0 items-center gap-0.5"
+            className={`font-mono-code shrink-0 font-medium tabular-nums tracking-tight ${timeClass}`}
           >
             <span className="sr-only">{countdown.formatted}</span>
-            {countdown.days > 0 && (
-              <span
-                aria-hidden="true"
-                className="flip-clock-day font-mono-code mr-1.5"
-              >
-                <span className="inline-flex items-baseline gap-[1.5px] leading-none">
-                  <span className="text-[12.5px] font-bold tracking-[-0.02em] sm:text-[13.5px]">
-                    {countdown.days}
-                  </span>
-                  <span className="text-[10px] font-semibold opacity-85 sm:text-[10.5px]">
-                    {isZh ? "天" : "d"}
-                  </span>
-                </span>
-              </span>
-            )}
-            {showHours && (
-              <>
-                <FlipUnitGroup value={countdown.hours} unitKey="hr" tone={flipTone} />
-                <FlipColon tone={flipTone} />
-              </>
-            )}
-            <FlipUnitGroup value={countdown.minutes} unitKey="min" tone={flipTone} />
-            <FlipColon tone={flipTone} />
-            <FlipUnitGroup value={countdown.seconds} unitKey="sec" tone={flipTone} />
+            <span aria-hidden="true">{compactClock}</span>
           </time>
         )}
       </div>
@@ -357,7 +234,7 @@ export function FreezeCountdownBar({
             <button
               type="button"
               onClick={onUnfreezeClick}
-              className="rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-primary)] transition hover:bg-[var(--bg-canvas)] active:scale-[0.97] sm:px-2 sm:py-0.5"
+              className="-mr-2 rounded-full px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
             >
               {isZh ? "解锁" : "Unlock"}
             </button>
@@ -367,7 +244,7 @@ export function FreezeCountdownBar({
             <button
               type="button"
               onClick={onExtendClick}
-              className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)]/90 px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] active:scale-[0.97] sm:px-2 sm:py-0.5"
+              className="-mr-2 rounded-full px-2 py-1 text-[11px] font-medium text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-[0.97]"
             >
               {isPermanent
                 ? isZh
@@ -378,23 +255,6 @@ export function FreezeCountdownBar({
                   : "Extend"}
             </button>
           )}
-        </div>
-      )}
-
-      {/* Integrated 1.5px Ephemeral Lifespan Fuse */}
-      {!isLocked && !isPermanent && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute right-0 bottom-0 left-0 h-[1.5px] overflow-hidden bg-transparent"
-        >
-          <div
-            className="h-full w-full origin-left transition-transform duration-700 ease-out motion-reduce:transition-none"
-            style={{
-              transform: `scaleX(${fusePercent / 100})`,
-              backgroundColor: fuseColor,
-              opacity: fuseOpacity,
-            }}
-          />
         </div>
       )}
     </div>

@@ -128,8 +128,7 @@ export function getActiveTheme(): "light" | "dark" {
     : "light";
 }
 
-export function toggleActiveTheme(): "light" | "dark" {
-  const next = getActiveTheme() === "dark" ? "light" : "dark";
+export function setActiveTheme(next: "light" | "dark"): "light" | "dark" {
   if (typeof document !== "undefined") {
     document.documentElement.setAttribute("data-theme", next);
   }
@@ -141,4 +140,8 @@ export function toggleActiveTheme(): "light" | "dark" {
     }
   }
   return next;
+}
+
+export function toggleActiveTheme(): "light" | "dark" {
+  return setActiveTheme(getActiveTheme() === "dark" ? "light" : "dark");
 }

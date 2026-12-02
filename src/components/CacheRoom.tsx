@@ -73,6 +73,7 @@ import {
   saveCacheCredentials,
   savePreferredAvatar,
   savePreferredName,
+  setActiveTheme,
   toggleActiveTheme,
 } from "@/lib/client-storage";
 import { getAuthorColor, getSlugAccentColor } from "@/lib/colors";
@@ -135,6 +136,10 @@ const HostDrawer = dynamic(
   () => import("./HostDrawer").then((m) => m.HostDrawer),
   { ssr: false }
 );
+const RoomMenuModal = dynamic(
+  () => import("./RoomMenuModal").then((m) => m.RoomMenuModal),
+  { ssr: false }
+);
 const ShareModal = dynamic(
   () => import("./ShareModal").then((m) => m.ShareModal),
   { ssr: false }
@@ -146,8 +151,8 @@ function scrollToTopSmooth() {
   window.scrollTo({ top: 0, behavior: prefersReduced ? "auto" : "smooth" });
 }
 
-type SortMode = "mine" | "recent" | "votes" | "media" | "links";
-type RoomOverlay = "share" | "share-qr" | "host" | "compose";
+type SortMode = "mine" | "recent" | "votes" | "media" | "links" | "recaps";
+type RoomOverlay = "share" | "share-qr" | "host" | "compose" | "menu";
 type RoomUpdate = (view: PublicCacheView) => PublicCacheView;
 type Message = [en: string, zh: string];
 
@@ -344,6 +349,7 @@ function PostComposer({
   textareaRef,
   placeholder,
   replyMode,
+  modalMode = false,
   autoFocus,
   pollOpen = false,
   pollChoices = [],
@@ -364,6 +370,7 @@ function PostComposer({
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
   placeholder?: string;
   replyMode?: boolean;
+  modalMode?: boolean;
   autoFocus?: boolean;
   pollOpen?: boolean;
   pollChoices?: string[];
@@ -524,7 +531,7 @@ function PostComposer({
         ref={inputRef}
         autoFocus={shouldAutoFocus}
         disabled={pending}
-        rows={isReply ? 2 : 2}
+        rows={modalMode ? 3 : onCancel ? 2 : 1}
         maxLength={4_000}
         value={value}
         onChange={(event) => {
@@ -544,7 +551,13 @@ function PostComposer({
         }}
         aria-label={label}
         placeholder={label}
-        className="block max-h-56 w-full resize-none bg-transparent text-base leading-relaxed text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)]/85 disabled:opacity-60 sm:text-[15px]"
+        className={`block max-h-56 w-full resize-none bg-transparent text-base leading-relaxed text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)]/85 disabled:opacity-60 sm:text-[15px] ${
+          modalMode
+            ? "min-h-[4.5rem]"
+            : onCancel
+              ? "min-h-[2.75rem]"
+              : "min-h-[2.25rem] pt-1.5"
+        }`}
       />
 
       {screenshots.length > 0 && onRemoveScreenshot && (
@@ -656,8 +669,8 @@ function PostComposer({
       )}
 
       {/* Composer Action Toolbar */}
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-strong)]/45 pt-2">
-        <div className="-ml-1.5 flex min-w-0 items-center gap-0.5">
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-strong)]/45 pt-2.5">
+        <div className="-ml-2 flex min-w-0 items-center gap-1">
           {onAddFiles && (
             <>
               <input
@@ -755,6 +768,7 @@ const RoomComposer = React.memo(function RoomComposer({
   slug,
   votingEnabled,
   pending,
+  modalMode = false,
   textareaRef,
   onSubmitPost,
   onShowToast,
@@ -762,6 +776,7 @@ const RoomComposer = React.memo(function RoomComposer({
   slug: string;
   votingEnabled: boolean;
   pending: boolean;
+  modalMode?: boolean;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
   onSubmitPost: (
     content: string,
@@ -873,6 +888,7 @@ const RoomComposer = React.memo(function RoomComposer({
       onChange={setContent}
       onSubmit={handleSubmit}
       pending={pending}
+      modalMode={modalMode}
       textareaRef={textareaRef}
       placeholder={
         effectivePollOpen
@@ -1068,7 +1084,6 @@ function CacheRoomContent({
   const overlayTriggerRef = useRef<HTMLElement | null>(null);
   const sortTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [showAiGenerator, setShowAiGenerator] = useState(false);
-  const [aiShelfExpanded, setAiShelfExpanded] = useState(true);
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
   const [focusedPostId, setFocusedPostId] = useState<string | null>(initialThreadId ?? null);
   const [showAllAncestors, setShowAllAncestors] = useState(false);
@@ -1442,12 +1457,8 @@ function CacheRoomContent({
         setStatus("ready");
 
         const nextPinnedKey = data.pinnedAiSummary ? getRecapKey(data.pinnedAiSummary) : null;
-        const prevPinnedKey = lastPinnedKeyRef.current;
-        if (nextPinnedKey !== prevPinnedKey) {
+        if (nextPinnedKey !== lastPinnedKeyRef.current) {
           lastPinnedKeyRef.current = nextPinnedKey;
-          if (nextPinnedKey) {
-            setAiShelfExpanded(true);
-          }
         }
 
         // Establish session identity asynchronously in the background without blocking initial render
@@ -1636,16 +1647,13 @@ function CacheRoomContent({
         }
       }
       if ((e.metaKey || e.ctrlKey) && e.key === ".") {
-        if (view?.isHost) {
-          e.preventDefault();
-          setAiShelfExpanded(true);
-          setShowAiGenerator((v) => !v);
-        } else if (
+        const hasRecaps =
           (view?.aiRecaps?.length ?? 0) > 0 ||
-          Boolean(view?.pinnedAiSummary)
-        ) {
+          Boolean(view?.pinnedAiSummary);
+        if (view?.isHost || hasRecaps) {
           e.preventDefault();
-          setAiShelfExpanded((v) => !v);
+          setSortMode((prev) => (prev === "recaps" ? "recent" : "recaps"));
+          scrollToTopSmooth();
         }
       }
     };
@@ -2492,7 +2500,7 @@ function CacheRoomContent({
           });
         }
         setShowAiGenerator(false);
-        setAiShelfExpanded(true);
+        setSortMode("recaps");
         showToast(["AI recap published for everyone.", "AI 摘要已公开发布，所有人可见。"]);
       } else {
         const confirmed = confirmedViewRef.current;
@@ -2579,18 +2587,18 @@ function CacheRoomContent({
   const handleToggleAiPanel = () => {
     const hasRecaps =
       (view?.aiRecaps?.length ?? 0) > 0 || Boolean(view?.pinnedAiSummary);
-    if (view?.isHost) {
-      if (hasRecaps) {
-        setAiShelfExpanded(true);
-        setShowAiGenerator((v) => !v);
-      } else {
+    if (!view?.isHost && !hasRecaps) return;
+    if (focusedPostId) closeThread();
+    setMobileSearchOpen(false);
+    if (sortMode === "recaps") {
+      if (view?.isHost && hasRecaps) {
         setShowAiGenerator((v) => !v);
       }
       scrollToTopSmooth();
-    } else if (hasRecaps) {
-      setAiShelfExpanded(true);
-      scrollToTopSmooth();
+      return;
     }
+    handleSortChange("recaps");
+    scrollToTopSmooth();
   };
 
   const handleSaveInlinePrompt = async (e: React.FormEvent) => {
@@ -3408,7 +3416,7 @@ function CacheRoomContent({
     <div
       key={toast.id}
       role="status"
-      className="animate-toast-enter pointer-events-none fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] left-1/2 z-50 w-max max-w-[calc(100%_-_2rem)] transform-[translateX(-50%)] rounded-full bg-[var(--accent-ink)] px-4 py-2 text-xs font-medium text-[var(--accent-contrast)] shadow-lg lg:bottom-6"
+      className="animate-toast-enter pointer-events-none fixed bottom-[calc(6rem+env(safe-area-inset-bottom))] left-1/2 z-50 w-max max-w-[calc(100%_-_2rem)] transform-[translateX(-50%)] rounded-full bg-[var(--accent-ink)] px-4 py-2 text-xs font-medium text-[var(--accent-contrast)] shadow-lg lg:bottom-10"
     >
       {toast.message[isZh ? 1 : 0]}
     </div>
@@ -3501,7 +3509,14 @@ function CacheRoomContent({
 
   const publicAiRecaps = view.aiRecaps ?? unpackAiRecaps(view.pinnedAiSummary);
   const canShowAiNav = view.isHost || publicAiRecaps.length > 0;
-  const showTopAiShelf = publicAiRecaps.length > 0 || (view.isHost && showAiGenerator);
+  const normalizedRecapQuery = deferredSearchQuery.trim().toLowerCase();
+  const visibleAiRecaps = normalizedRecapQuery
+    ? publicAiRecaps.filter((recap) =>
+        `${recap.title}\n${recap.customPrompt ?? ""}\n${recap.content}`
+          .toLowerCase()
+          .includes(normalizedRecapQuery)
+      )
+    : publicAiRecaps;
   const handleDeleteAiRecap = (target: PinnedAiSummary) => {
     if (!view.isHost) return;
     const targetKey = getRecapKey(target);
@@ -3559,10 +3574,23 @@ function CacheRoomContent({
           },
         ]
       : []),
+    ...(canShowAiNav || activeSort === "recaps"
+      ? [
+          {
+            id: "recaps" as const,
+            label: isZh ? "AI 摘要" : "AI Recaps",
+            count: publicAiRecaps.length,
+          },
+        ]
+      : []),
     { id: "mine", label: isZh ? "我的" : "Mine" },
   ];
 
   const focusDesktopComposer = () => {
+    if (focusedPostId) closeThread();
+    if (sortMode === "recaps") {
+      handleSortChange("recent");
+    }
     setShowAiGenerator(false);
     scrollToTopSmooth();
     window.setTimeout(() => composerRef.current?.focus(), 80);
@@ -3732,9 +3760,9 @@ function CacheRoomContent({
         </div>
 
         {isFocused && !view.isFrozen && !root.isHidden && (
-          <div className="border-y border-[var(--border-strong)]/75 bg-[var(--bg-subtle)]/90 px-3.5 py-3.5 transition-colors focus-within:bg-[var(--bg-subtle)] sm:px-4">
-            <div className="flex gap-2.5 sm:gap-3">
-              <div className="w-9 shrink-0 pt-0.5 sm:w-10">
+          <div className="border-y border-[var(--border-strong)]/75 bg-[var(--bg-subtle)]/90 px-[var(--room-px)] pt-3 pb-2.5 transition-colors focus-within:bg-[var(--bg-subtle)]">
+            <div className="flex gap-[var(--room-gap)]">
+              <div className="flex w-[var(--room-avatar)] shrink-0 flex-col items-center">
                 <button
                   type="button"
                   onClick={openAvatarPicker}
@@ -3780,19 +3808,19 @@ function CacheRoomContent({
             aria-hidden={rootDrawerCollapsed}
             inert={rootDrawerCollapsed || undefined}
             data-collapsed={rootDrawerCollapsed ? "true" : "false"}
-            className={`thread-drawer ml-[24px] sm:ml-[28px] ${
+            className={`thread-drawer ml-[calc(var(--room-px)+var(--room-avatar)/2-0.5rem)] ${
               rootDrawerCollapsed ? "pointer-events-none" : ""
             }`}
           >
             <div className="min-h-0 overflow-hidden">
-              <div className="relative pb-2.5 pl-[19px] pr-2 sm:pl-[21px] sm:pr-2.5">
+              <div className="relative pb-2 pl-4 pr-1 sm:pb-2.5 sm:pl-5 sm:pr-1.5">
                 {canCollapseRoot ? (
                   <button
                     type="button"
                     onClick={() => handleToggleCollapseReplies(root.id)}
                     aria-label={isZh ? "收起评论" : "Collapse comments"}
                     title={isZh ? "点击收起评论" : "Collapse comments"}
-                    className="group/rail absolute bottom-2.5 left-0 top-0 flex w-4 cursor-pointer justify-center"
+                    className="group/rail absolute bottom-2 left-0 top-0 flex w-4 cursor-pointer justify-center sm:bottom-2.5"
                   >
                     <span
                       aria-hidden="true"
@@ -3803,7 +3831,7 @@ function CacheRoomContent({
                 ) : (
                   <span
                     aria-hidden="true"
-                    className="pointer-events-none absolute bottom-2.5 left-[7px] top-0 w-[2px] rounded-b-full"
+                    className="pointer-events-none absolute bottom-2 left-[7px] top-0 w-[2px] rounded-b-full sm:bottom-2.5"
                     style={{ backgroundColor: rootLineColor }}
                   />
                 )}
@@ -4049,7 +4077,7 @@ function CacheRoomContent({
     <div
       ref={roomRef}
       style={{ "--room-accent": roomAccent.hex } as React.CSSProperties}
-      className="room-field-canvas min-h-dvh pb-[calc(6.5rem+env(safe-area-inset-bottom))] lg:pb-0"
+      className="room-field-canvas min-h-dvh pb-[calc(8rem+env(safe-area-inset-bottom))] lg:pb-0"
     >
       {/* Subtle 2px slug-tinted hairline along the top edge */}
       <div
@@ -4122,12 +4150,13 @@ function CacheRoomContent({
                 type="button"
                 onClick={() => {
                   if (focusedPostId) closeThread();
+                  if (activeSort === "recaps") handleSortChange("recent");
                   setSelectedAuthorId(null);
                   setShowAiGenerator(false);
                   scrollToTopSmooth();
                 }}
                 className={`flex w-full items-center gap-3.5 rounded-full px-3.5 py-2.5 text-[15px] transition active:scale-[0.98] hover:bg-[var(--bg-subtle)] ${
-                  !focusedPostId && !showAiGenerator && !selectedAuthorId
+                  !focusedPostId && activeSort !== "recaps" && !selectedAuthorId
                     ? "font-bold text-[var(--ink-primary)]"
                     : "font-medium text-[var(--ink-secondary)]"
                 }`}
@@ -4157,16 +4186,16 @@ function CacheRoomContent({
                 <button
                   type="button"
                   onClick={handleToggleAiPanel}
-                  aria-expanded={showTopAiShelf}
+                  aria-current={!focusedPostId && activeSort === "recaps" ? "page" : undefined}
                   className={`flex w-full items-center justify-between gap-2 rounded-full px-3.5 py-2.5 text-[15px] transition active:scale-[0.98] hover:bg-[var(--bg-subtle)] ${
-                    showAiGenerator || publicAiRecaps.length > 0
+                    !focusedPostId && activeSort === "recaps"
                       ? "font-bold text-[var(--ink-primary)]"
                       : "font-medium text-[var(--ink-secondary)]"
                   }`}
                 >
                   <span className="flex items-center gap-3.5">
                     <Sparkles className="h-5 w-5 shrink-0" />
-                    <span>{isZh ? "AI 摘要" : publicAiRecaps.length > 1 ? "AI Recaps" : "AI Recap"}</span>
+                    <span>{isZh ? "AI 摘要" : "AI Recaps"}</span>
                   </span>
                   {publicAiRecaps.length > 0 && (
                     <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2 py-0.5 font-mono-code text-[10px] font-semibold tabular-nums text-[var(--ink-secondary)]">
@@ -4299,31 +4328,20 @@ function CacheRoomContent({
         {/* ================================================================ */}
         {/* CENTER TIMELINE COLUMN (Full-bleed mobile, 600px Twitter feed)   */}
         {/* ================================================================ */}
-        <main className="min-h-dvh w-full min-w-0 max-w-[600px] border-[var(--border-hairline)] bg-[var(--bg-card)] sm:border-x">
-          {/* Sticky Translucent Timeline Header + Live Freeze Countdown + Underline Tabs */}
+        <main className="flex min-h-dvh w-full min-w-0 max-w-[600px] flex-col border-[var(--border-hairline)] bg-[var(--bg-card)] sm:border-x">
+          {/* Sticky Translucent Timeline Header + Compact Tabs */}
           <header className="sticky top-0 z-30 border-b border-[var(--border-hairline)] bg-[var(--bg-card)]/90 backdrop-blur-md">
             {/* Cartographic crosshair registration ticks at column border intersections */}
             <span aria-hidden="true" className="carto-tick -bottom-[5px] -left-[5px] hidden sm:block" />
             <span aria-hidden="true" className="carto-tick -right-[5px] -bottom-[5px] hidden sm:block" />
 
-            {/* Live Freeze Countdown Bar (visible on mobile & desktop) */}
-            <FreezeCountdownBar
-              createdAt={view.createdAt}
-              expiresAt={view.expiresAt}
-              isFrozen={view.isFrozen}
-              isHost={view.isHost}
-              onExtendClick={view.isHost ? () => openOverlay("host") : undefined}
-              onUnfreezeClick={view.isHost ? () => void handleHostPatch({ isFrozen: false }) : undefined}
-              onExpire={() => void syncViewFromServer()}
-            />
-
-            {/* Mobile & Tablet Top Row (< lg) */}
-            <div className="flex h-12 items-center justify-between gap-2 px-3 sm:px-4 lg:hidden">
+            {/* Mobile & Tablet Top Row (< lg): App icon, room name, user avatar */}
+            <div className="flex h-11 items-center justify-between gap-2 px-[var(--room-px)] lg:hidden">
               <div className="flex min-w-0 items-center gap-2">
                 <Link
                   href="/"
                   aria-label={isZh ? "Popflock 首页" : "Popflock home"}
-                  className="inline-flex shrink-0 items-center rounded-full p-1 transition hover:bg-[var(--bg-subtle)]"
+                  className="inline-flex shrink-0 items-center rounded-full p-0.5 transition hover:bg-[var(--bg-subtle)]"
                 >
                   <BrandMark size={24} />
                 </Link>
@@ -4342,69 +4360,44 @@ function CacheRoomContent({
                   </span>
                   {view.hasPin && <KeyRound className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />}
                 </button>
-                <button
-                  type="button"
-                  onClick={handleCopySlugLink}
-                  aria-label={isZh ? "复制链接" : "Copy link"}
-                  className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] sm:inline-flex"
-                >
-                  {copiedSlug ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                </button>
               </div>
 
-              <div className="flex shrink-0 items-center gap-1">
-                {view.isHost && (
-                  <button
-                    type="button"
-                    onClick={() => openOverlay("host")}
-                    aria-label={isZh ? "主持人设置" : "Host controls"}
-                    title={
-                      !auth.user && !view.hasOwner
-                        ? isZh
-                          ? "主持人权限尚未绑定账号，点击备份"
-                          : "Host access isn't backed up yet"
-                        : undefined
-                    }
-                    className="relative inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] text-amber-600 transition active:scale-95 dark:text-amber-400"
-                  >
-                    <Crown className="h-3.5 w-3.5" />
-                    {!auth.user && !view.hasOwner && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-amber-500"
-                      />
-                    )}
-                  </button>
+              <button
+                type="button"
+                onClick={() => openOverlay("menu")}
+                aria-label={isZh ? "账号与偏好设置" : "Account & preferences"}
+                title={isZh ? "账号与偏好设置" : "Account & preferences"}
+                className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] p-0.5 transition hover:bg-[var(--bg-subtle)] active:scale-95"
+              >
+                {auth.user && !auth.effectiveAvatarId && auth.user.avatarUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={auth.user.avatarUrl}
+                    alt={auth.effectiveDisplayName || auth.user.displayName || myName}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full rounded-full object-cover"
+                  />
+                ) : (
+                  <AvatarBadge
+                    seed={auth.user?.id ?? view.me?.slotId ?? slug}
+                    avatarId={auth.user ? auth.effectiveAvatarId ?? myAvatarId : myAvatarId}
+                    isAgent={!auth.user && (view.me?.isAgent ?? false)}
+                    colorHex={myColor}
+                    size="sm"
+                    className="size-full rounded-full border-0 shadow-none"
+                  />
                 )}
-                <LocaleToggle className="shrink-0" />
-                <button
-                  type="button"
-                  onClick={() => setTheme(toggleActiveTheme())}
-                  aria-label={isZh ? "切换主题" : "Toggle theme"}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)] transition active:scale-95"
-                >
-                  {theme === "dark" ? (
-                    <Sun className="h-3.5 w-3.5" />
-                  ) : (
-                    <Moon className="h-3.5 w-3.5" />
-                  )}
-                </button>
-                <AuthControls
-                  compact
-                  onAuthChange={() => {
-                    lastSyncedJsonRef.current = null;
-                    void syncViewFromServer({ autoJoin: true });
-                  }}
-                />
-              </div>
+                {view.isHost && !auth.user && !view.hasOwner && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-[var(--bg-card)]"
+                  />
+                )}
+              </button>
             </div>
 
             {/* Desktop Header Row (lg+) */}
-            <div className="hidden items-center justify-between gap-3 px-4 pt-3 pb-2 lg:flex">
+            <div className="hidden items-center justify-between gap-3 px-[var(--room-px)] pt-3 pb-1 lg:flex">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span
@@ -4427,9 +4420,9 @@ function CacheRoomContent({
               </div>
             </div>
 
-            {/* Focused Thread Bar OR Twitter-style Underline Tabs */}
+            {/* Focused Thread Bar OR Compact Underline Tabs */}
             {focusedPostId ? (
-              <div className="flex items-center justify-between gap-2 px-3 py-2 sm:px-4">
+              <div className="flex items-center justify-between gap-2 px-[var(--room-px)] py-2">
                 <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
                   <button
                     type="button"
@@ -4493,72 +4486,61 @@ function CacheRoomContent({
             <div
               role="tablist"
               aria-label={isZh ? "时间线筛选" : "Timeline tabs"}
-              className="relative grid"
-              style={{ gridTemplateColumns: `repeat(${sortTabs.length}, minmax(0, 1fr))` }}
+              className="flex items-center overflow-x-auto px-[var(--room-px)]"
             >
-              {sortTabs.map((tab, idx) => {
-                const active = activeSort === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    ref={(el) => {
-                      sortTabRefs.current[idx] = el;
-                    }}
-                    type="button"
-                    role="tab"
-                    tabIndex={active ? 0 : -1}
-                    aria-selected={active}
-                    onClick={() => handleSortChange(tab.id)}
-                    onKeyDown={(e) => {
-                      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-                      e.preventDefault();
-                      const delta = e.key === "ArrowRight" ? 1 : -1;
-                      const nextIdx = (idx + delta + sortTabs.length) % sortTabs.length;
-                      handleSortChange(sortTabs[nextIdx].id);
-                      sortTabRefs.current[nextIdx]?.focus();
-                    }}
-                    className="relative flex h-11 items-center justify-center text-sm transition hover:bg-[var(--bg-subtle)]/50"
-                  >
-                    <span
-                      className={`inline-flex items-center gap-1 ${
+              <div className="-ml-2.5 flex items-center gap-1 lg:-ml-3 lg:gap-2">
+                {sortTabs.map((tab, idx) => {
+                  const active = activeSort === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      ref={(el) => {
+                        sortTabRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      role="tab"
+                      tabIndex={active ? 0 : -1}
+                      aria-selected={active}
+                      onClick={() => handleSortChange(tab.id)}
+                      onKeyDown={(e) => {
+                        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                        e.preventDefault();
+                        const delta = e.key === "ArrowRight" ? 1 : -1;
+                        const nextIdx = (idx + delta + sortTabs.length) % sortTabs.length;
+                        handleSortChange(sortTabs[nextIdx].id);
+                        sortTabRefs.current[nextIdx]?.focus();
+                      }}
+                      className={`relative flex h-10 min-w-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap px-2.5 text-[13px] transition-colors hover:text-[var(--ink-primary)] lg:h-11 lg:px-3 lg:text-sm ${
                         active
-                          ? "font-bold text-[var(--ink-primary)] transition-colors duration-200"
-                          : "font-medium text-[var(--ink-muted)] transition-colors duration-200"
+                          ? "font-semibold text-[var(--ink-primary)]"
+                          : "font-medium text-[var(--ink-muted)]"
                       }`}
                     >
                       <span>{tab.label}</span>
                       {typeof tab.count === "number" && tab.count > 0 && (
-                        <span className="font-mono-code text-[11px] font-medium tabular-nums opacity-65">
+                        <span className="font-mono-code text-[11px] font-medium tabular-nums opacity-65 lg:text-xs">
                           {tab.count}
                         </span>
                       )}
-                    </span>
-                  </button>
-                );
-              })}
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute bottom-0 left-0 flex justify-center transition-transform duration-300 ease-spring motion-reduce:transition-none"
-                style={{
-                  width: `${100 / Math.max(1, sortTabs.length)}%`,
-                  transform: `translate3d(${Math.max(
-                    0,
-                    sortTabs.findIndex((t) => t.id === activeSort)
-                  ) * 100}%, 0, 0)`,
-                }}
-              >
-                <span
-                  className="h-[3px] w-14 rounded-full"
-                  style={{ backgroundColor: "var(--room-accent)" }}
-                />
-              </span>
+                      {active && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute inset-x-2.5 bottom-0 h-[2px] rounded-full lg:inset-x-3 lg:h-[2.5px]"
+                          style={{ backgroundColor: "var(--room-accent)" }}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
             )}
           </header>
 
+          <div className="flex-1">
           {/* Floating "↑ N new posts" pill when scrolled down */}
-          {!focusedPostId && bufferedNewPosts && bufferedNewPosts.count > 0 && (
-            <div className="pointer-events-none sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-20 flex h-0 justify-center overflow-visible">
+          {!focusedPostId && activeSort !== "recaps" && bufferedNewPosts && bufferedNewPosts.count > 0 && (
+            <div className="pointer-events-none sticky top-[calc(5.25rem+env(safe-area-inset-top))] z-20 flex h-0 justify-center overflow-visible lg:top-[6.5rem]">
               <button
                 type="button"
                 onClick={() => flushBufferedView(true)}
@@ -4596,7 +4578,7 @@ function CacheRoomContent({
               <div>
                 {/* Compact Ancestor Context Trail */}
                 {focusedThread.ancestors.length > 0 && (
-                  <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/20 px-3.5 py-2.5 sm:px-4">
+                  <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/20 px-[var(--room-px)] py-2">
                     {(() => {
                       const allAncestors = focusedThread.ancestors;
                       const collapsedMiddleCount =
@@ -4731,7 +4713,7 @@ function CacheRoomContent({
           <>
           {/* Expandable Mobile/Tablet Search Bar (< xl) */}
           {(mobileSearchOpen || searchQuery) && (
-            <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/25 px-3.5 py-2 xl:hidden">
+            <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/25 px-[var(--room-px)] py-2 xl:hidden">
               <div className="relative flex items-center">
                 <Search
                   aria-hidden="true"
@@ -4762,9 +4744,29 @@ function CacheRoomContent({
             </div>
           )}
 
+          {activeSort === "recaps" ? (
+            <AiOrganizePanel
+              recaps={visibleAiRecaps}
+              totalRecapCount={publicAiRecaps.length}
+              searchQuery={deferredSearchQuery}
+              mentions={roomMentions}
+              isHost={view.isHost}
+              showGenerator={showAiGenerator}
+              aiConfigured={view.aiConfigured}
+              aiCallsUsed={view.aiCallsUsed ?? 0}
+              aiCallsLimit={view.aiCallsLimit ?? null}
+              loading={aiLoading}
+              error={aiError?.[isZh ? 1 : 0] ?? null}
+              onToggleGenerator={setShowAiGenerator}
+              onRun={handleRunAi}
+              onDeleteRecap={view.isHost ? handleDeleteAiRecap : undefined}
+              onUpgrade={() => auth.openUpgradeModal("ai")}
+            />
+          ) : (
+            <>
           {/* Mobile/Tablet Members Strip + Compact Self-Identity Control (< xl) */}
           {(participants.length > 0 || !view.isFrozen) && (
-            <div className="border-b border-[var(--border-hairline)] px-3.5 py-2 xl:hidden">
+            <div className="border-b border-[var(--border-hairline)] px-[var(--room-px)] py-2 xl:hidden">
               <div className="flex items-center justify-between gap-2">
                 <div
                   role="group"
@@ -4876,7 +4878,7 @@ function CacheRoomContent({
 
           {/* Pinned Flock Topic / Prompt Strip */}
           {(view.prompt || view.isHost) && (
-            <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/25 px-3.5 py-2.5 sm:px-4">
+            <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/25 px-[var(--room-px)] py-2">
               {editingPromptInline && view.isHost ? (
                 <form onSubmit={handleSaveInlinePrompt} className="flex flex-wrap items-center gap-2">
                   <input
@@ -4957,35 +4959,11 @@ function CacheRoomContent({
             </div>
           )}
 
-          {/* Public Browsable AI Recaps Shelf (always visible at top when host publishes recaps; host-only generator) */}
-          {showTopAiShelf && (
-            <div className="border-b border-[var(--border-hairline)] p-3 sm:p-4">
-              <AiOrganizePanel
-                recaps={publicAiRecaps}
-                mentions={roomMentions}
-                isHost={view.isHost}
-                showGenerator={showAiGenerator}
-                expanded={aiShelfExpanded}
-                aiConfigured={view.aiConfigured}
-                aiCallsUsed={view.aiCallsUsed ?? 0}
-                aiCallsLimit={view.aiCallsLimit ?? null}
-                loading={aiLoading}
-                error={aiError?.[isZh ? 1 : 0] ?? null}
-                onToggleGenerator={setShowAiGenerator}
-                onToggleExpanded={setAiShelfExpanded}
-                onRun={handleRunAi}
-                onDeleteRecap={view.isHost ? handleDeleteAiRecap : undefined}
-                onUpgrade={() => auth.openUpgradeModal("ai")}
-                onCloseEmpty={() => setShowAiGenerator(false)}
-              />
-            </div>
-          )}
-
           {/* Twitter-style Inline Composer (Desktop lg+; mobile uses the FAB compose sheet) */}
           {view.isFrozen ? (
             <div
               role="status"
-              className="flex items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 px-4 py-3 text-xs font-medium text-[var(--ink-secondary)]"
+              className="flex items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 px-[var(--room-px)] py-2.5 text-xs font-medium text-[var(--ink-secondary)]"
             >
               <Lock aria-hidden="true" className="size-4 text-[var(--ink-muted)]" />
               {isZh ? "此快闪群已锁定，当前为只读模式。" : "This flock is locked and read-only."}
@@ -4993,10 +4971,10 @@ function CacheRoomContent({
           ) : (
             <section
               aria-label={isZh ? "发布新帖" : "Compose post"}
-              className="hidden border-b border-[var(--border-strong)]/80 bg-[var(--bg-subtle)]/90 px-3.5 py-3.5 transition-colors focus-within:bg-[var(--bg-subtle)] sm:px-4 lg:block"
+              className="hidden border-b border-[var(--border-strong)]/80 bg-[var(--bg-subtle)]/90 px-[var(--room-px)] pt-3 pb-2.5 transition-colors focus-within:bg-[var(--bg-subtle)] lg:block"
             >
-              <div className="flex gap-2.5 sm:gap-3">
-                <div className="w-9 shrink-0 pt-0.5 sm:w-10">
+              <div className="flex gap-[var(--room-gap)]">
+                <div className="flex w-[var(--room-avatar)] shrink-0 flex-col items-center">
                   <button
                     type="button"
                     onClick={openAvatarPicker}
@@ -5032,7 +5010,7 @@ function CacheRoomContent({
           {activeSort === "links" &&
             (trackedLinksSummary.subFlocks.length > 0 ||
               trackedLinksSummary.externalUrls.length > 0) && (
-              <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/25 px-3.5 py-3 sm:px-4">
+              <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/25 px-[var(--room-px)] py-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
                     {trackedLinksSummary.subFlocks.length > 0 ? (
@@ -5062,7 +5040,7 @@ function CacheRoomContent({
 
           {/* Active Author Filter Banner */}
           {selectedParticipant && (
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/35 px-4 py-2 text-xs">
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/35 px-[var(--room-px)] py-2 text-xs">
               <span className="text-[var(--ink-secondary)]">
                 {isZh ? "仅看来自 " : "Showing posts from "}
                 <strong className="text-[var(--ink-primary)]">{selectedParticipant.displayName}</strong>
@@ -5099,8 +5077,23 @@ function CacheRoomContent({
               </p>
             </div>
           )}
+            </>
+          )}
           </>
           )}
+          </div>
+
+          {/* Subtle Bottom Freeze Countdown Strip (separate feed utility strip above mobile footer / sticky desktop footer) */}
+          <div className="fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-30 border-t border-[var(--border-hairline)] bg-[var(--bg-card)]/95 backdrop-blur-md lg:sticky lg:inset-x-auto lg:bottom-0 lg:z-20 lg:mt-auto lg:w-full lg:bg-[var(--bg-card)]/92">
+            <FreezeCountdownBar
+              expiresAt={view.expiresAt}
+              isFrozen={view.isFrozen}
+              isHost={view.isHost}
+              onExtendClick={view.isHost ? () => openOverlay("host") : undefined}
+              onUnfreezeClick={view.isHost ? () => void handleHostPatch({ isFrozen: false }) : undefined}
+              onExpire={() => void syncViewFromServer()}
+            />
+          </div>
         </main>
 
         {/* ================================================================ */}
@@ -5238,11 +5231,12 @@ function CacheRoomContent({
                     <button
                       key={participant.authorId}
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        if (activeSort === "recaps") handleSortChange("recent");
                         setSelectedAuthorId((current) =>
                           current === participant.authorId ? null : participant.authorId
-                        )
-                      }
+                        );
+                      }}
                       aria-pressed={isSelected}
                       title={
                         isZh
@@ -5326,7 +5320,7 @@ function CacheRoomContent({
           inert={overlayOpen}
           onClick={openComposeModal}
           aria-label={isZh ? "发布新帖" : "New post"}
-          className="fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 inline-flex h-13 w-13 items-center justify-center rounded-full bg-[var(--accent-ink)] text-[var(--accent-contrast)] shadow-[0_8px_24px_rgba(0,0,0,0.22)] transition active:scale-95 lg:hidden"
+          className="fixed right-4 bottom-[calc(6.5rem+env(safe-area-inset-bottom))] z-30 inline-flex h-13 w-13 items-center justify-center rounded-full bg-[var(--accent-ink)] text-[var(--accent-contrast)] shadow-[0_8px_24px_rgba(0,0,0,0.22)] transition active:scale-95 lg:hidden"
         >
           <Feather className="h-5 w-5" />
         </button>
@@ -5351,7 +5345,7 @@ function CacheRoomContent({
             }}
             aria-label={isZh ? "动态" : "Feed"}
             className={`flex flex-col items-center justify-center gap-1 text-[10px] leading-none font-medium transition active:scale-95 ${
-              !focusedPostId && !mobileSearchOpen && !showAiGenerator
+              !focusedPostId && !mobileSearchOpen && activeSort !== "recaps"
                 ? "text-[var(--ink-primary)]"
                 : "text-[var(--ink-muted)]"
             }`}
@@ -5382,10 +5376,10 @@ function CacheRoomContent({
             <button
               type="button"
               onClick={handleToggleAiPanel}
-              aria-expanded={showTopAiShelf}
+              aria-current={!focusedPostId && !mobileSearchOpen && activeSort === "recaps" ? "page" : undefined}
               aria-label={isZh ? "AI 摘要" : "AI Recaps"}
               className={`relative flex flex-col items-center justify-center gap-1 text-[10px] leading-none font-medium transition active:scale-95 ${
-                showAiGenerator || publicAiRecaps.length > 0
+                !focusedPostId && !mobileSearchOpen && activeSort === "recaps"
                   ? "text-[var(--ink-primary)]"
                   : "text-[var(--ink-muted)]"
               }`}
@@ -5394,11 +5388,11 @@ function CacheRoomContent({
               <span>
                 {publicAiRecaps.length > 0
                   ? isZh
-                    ? `摘要 (${publicAiRecaps.length})`
-                    : `Recaps (${publicAiRecaps.length})`
+                    ? `AI 摘要 (${publicAiRecaps.length})`
+                    : `AI Recaps (${publicAiRecaps.length})`
                   : isZh
                     ? "AI 摘要"
-                    : "Recap"}
+                    : "AI Recaps"}
               </span>
             </button>
           )}
@@ -5437,12 +5431,12 @@ function CacheRoomContent({
             tabIndex={-1}
             className="animate-panel-enter relative z-10 w-full max-w-[580px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] shadow-[0_24px_64px_-24px_rgba(0,0,0,0.45)]"
           >
-            <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-3">
+            <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-2.5">
               <button
                 type="button"
                 onClick={closeOverlay}
                 aria-label={isZh ? "关闭发帖弹窗" : "Close compose dialog"}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] sm:h-8 sm:w-8"
+                className="-ml-1.5 inline-flex h-9 w-9 items-center justify-center rounded-full text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] sm:h-8 sm:w-8"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -5450,8 +5444,8 @@ function CacheRoomContent({
                 /{view.slug}
               </span>
             </div>
-            <div className="flex gap-3 px-4 py-4">
-              <div className="w-10 shrink-0 pt-0.5">
+            <div className="flex gap-[var(--room-gap)] px-4 pt-3 pb-2.5">
+              <div className="flex w-[var(--room-avatar)] shrink-0 flex-col items-center">
                 <button
                   type="button"
                   onClick={openAvatarPicker}
@@ -5470,13 +5464,14 @@ function CacheRoomContent({
                 </button>
               </div>
               <div className="min-w-0 flex-1">
-                <div className="mb-1.5 flex items-center gap-1.5">
+                <div className="mb-1 flex items-center gap-1.5">
                   {renderNameEditor(true)}
                 </div>
                 <RoomComposer
                   slug={view.slug}
                   votingEnabled={view.votingEnabled}
                   pending={posting}
+                  modalMode
                   onSubmitPost={submitModalPost}
                   onShowToast={showToast}
                 />
@@ -5510,6 +5505,28 @@ function CacheRoomContent({
           initialBigScreen={overlay === "share-qr"}
           view={view}
           latestPortalJoiner={latestPortalJoiner}
+          onClose={closeOverlay}
+        />
+      )}
+      {overlay === "menu" && (
+        <RoomMenuModal
+          open
+          theme={theme}
+          onSelectTheme={(next) => setTheme(setActiveTheme(next))}
+          isHost={view.isHost}
+          hostNeedsBackup={view.isHost && !auth.user && !view.hasOwner}
+          myName={myName}
+          myAvatarId={myAvatarId}
+          myColor={myColor}
+          seed={view.me?.slotId ?? slug}
+          isAgent={view.me?.isAgent ?? false}
+          canChangeAvatar={canChangeAvatar}
+          onOpenHostControls={() => openOverlay("host")}
+          onOpenAvatarPicker={openAvatarPicker}
+          onAuthChange={() => {
+            lastSyncedJsonRef.current = null;
+            void syncViewFromServer({ autoJoin: true });
+          }}
           onClose={closeOverlay}
         />
       )}

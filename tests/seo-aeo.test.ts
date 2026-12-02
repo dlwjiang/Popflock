@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import React from "react";
@@ -495,6 +495,11 @@ describe("middleware.ts SEO exclusions & RESERVED_TWO_WORD_ROUTES guard", () => 
       "/opengraph-image",
       "/twitter-image",
       "/apple-icon",
+      "/apple-touch-icon.png",
+      "/icons/icon-192.png",
+      "/icons/icon-512.png",
+      "/icons/icon-maskable-192.png",
+      "/icons/icon-maskable-512.png",
       "/.well-known/security.txt",
       "/manifest.json",
       "/icon.svg",
@@ -586,6 +591,83 @@ describe("Social & icon ImageResponse routes (Satori runtime check)", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+function readPngHeader(buf: Uint8Array): {
+  width: number;
+  height: number;
+  colorType: number;
+} {
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  return {
+    width: view.getUint32(16, false),
+    height: view.getUint32(20, false),
+    colorType: buf[25],
+  };
+}
+
+describe("PWA manifest & static icon assets", () => {
+  it("declares valid 192x192 and 512x512 any + maskable PNG icons and full-bleed opaque apple-touch-icon", async () => {
+    const publicDir = join(process.cwd(), "public");
+    const manifestRaw = await readFile(join(publicDir, "manifest.json"), "utf8");
+    const manifest = JSON.parse(manifestRaw) as {
+      id?: string;
+      start_url?: string;
+      scope?: string;
+      display?: string;
+      icons?: Array<{
+        src: string;
+        sizes: string;
+        type: string;
+        purpose?: string;
+      }>;
+    };
+
+    expect(manifest.id).toBe("/");
+    expect(manifest.start_url).toBe("/");
+    expect(manifest.scope).toBe("/");
+    expect(manifest.display).toBe("standalone");
+    expect(Array.isArray(manifest.icons)).toBe(true);
+
+    const icons = manifest.icons ?? [];
+    for (const icon of icons) {
+      expect(icon.purpose).not.toBe("any maskable");
+    }
+
+    const requiredPngIcons = [
+      { sizes: "192x192", purpose: "any" },
+      { sizes: "512x512", purpose: "any" },
+      { sizes: "192x192", purpose: "maskable" },
+      { sizes: "512x512", purpose: "maskable" },
+    ];
+
+    for (const req of requiredPngIcons) {
+      const entry = icons.find(
+        (i) => i.sizes === req.sizes && i.type === "image/png" && i.purpose === req.purpose
+      );
+      expect(entry, `Missing manifest PNG icon ${req.sizes} (${req.purpose})`).toBeDefined();
+      const fileBytes = new Uint8Array(
+        await readFile(join(publicDir, entry!.src.replace(/^\//, "")))
+      );
+      expect(isPng(fileBytes.buffer.slice(fileBytes.byteOffset, fileBytes.byteOffset + fileBytes.byteLength))).toBe(true);
+      const [expectedW, expectedH] = req.sizes.split("x").map(Number);
+      const { width, height, colorType } = readPngHeader(fileBytes);
+      expect(width).toBe(expectedW);
+      expect(height).toBe(expectedH);
+      if (req.purpose === "maskable") {
+        // Pure RGB (colorType === 2) guarantees full-bleed opaque corners with zero transparency artifacts
+        expect(colorType).toBe(2);
+      }
+    }
+
+    // Static root fallback apple-touch-icon.png (180x180, pure RGB opaque for iOS squircle mask)
+    const applePng = new Uint8Array(await readFile(join(publicDir, "apple-touch-icon.png")));
+    expect(isPng(applePng.buffer.slice(applePng.byteOffset, applePng.byteOffset + applePng.byteLength))).toBe(true);
+    const appleHeader = readPngHeader(applePng);
+    expect(appleHeader.width).toBe(180);
+    expect(appleHeader.height).toBe(180);
+    expect(appleHeader.colorType).toBe(2);
   });
 });
 
