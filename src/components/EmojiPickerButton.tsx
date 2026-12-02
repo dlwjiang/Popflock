@@ -286,14 +286,14 @@ export function EmojiPickerButton({
         aria-label={isZh ? "插入表情" : "Insert emoji"}
         title={isZh ? "插入表情" : "Insert emoji"}
         className={`inline-flex items-center justify-center gap-1.5 rounded-full font-medium transition active:scale-95 disabled:opacity-45 ${
-          compact ? "h-9 px-2.5 text-xs sm:h-7 sm:px-2" : "h-9 px-2.5 text-xs sm:h-8"
+          compact ? "h-8 w-8 text-xs" : "h-8 px-2.5 text-xs"
         } ${
           open
             ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-            : "text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+            : "text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
         }`}
       >
-        <Smile aria-hidden="true" className={compact ? "h-3.5 w-3.5" : "h-4 w-4"} />
+        <Smile aria-hidden="true" className="h-[17px] w-[17px]" />
         {!compact && <span className="hidden sm:inline">{isZh ? "表情" : "Emoji"}</span>}
       </button>
 

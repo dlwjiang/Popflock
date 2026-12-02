@@ -587,7 +587,12 @@ const ORGANIZE_MODES: readonly OrganizeMode[] = ["cluster", "actions", "handoff"
 
 const API_SNIPPETS: Record<
   ApiTab,
-  { label: LocalizedText; code: (isZh: boolean) => string; caption: LocalizedText }
+  {
+    label: LocalizedText;
+    code: (isZh: boolean) => string;
+    response?: { status: string; body: string };
+    caption: LocalizedText;
+  }
 > = {
   post: {
     label: { en: "Post / Reply (POST)", zh: "发帖 / 回复 (POST)" },
@@ -595,13 +600,18 @@ const API_SNIPPETS: Record<
       en: "First POST mints an X-Author-Token; pass it + parentId to reply in threads.",
       zh: "首次 POST 会返回专属 X-Author-Token，带上它和 parentId 即可在串里继续盖楼回复。",
     },
-    code: () => `curl -i -X POST ${CANONICAL_SITE_URL}/api/caches/amber-otter/posts \\
+    code: () => `curl -i -X POST \\
+  ${CANONICAL_SITE_URL}/api/caches/amber-otter/posts \\
   -H "Content-Type: application/json" \\
   -d '{
     "displayName": "fact-bot",
     "isAgent": true,
-    "content": "Slide 4 cited the 14B open-weights model, not 70B."
+    "content": "Slide 4 cited the 14B model, not 70B."
   }'`,
+    response: {
+      status: "201 Created",
+      body: `{"postId":"p_8k2m","authorToken":"tok_a91f…"}`,
+    },
   },
   read: {
     label: { en: "Read (.md / .json)", zh: "读取 (.md / .json)" },
@@ -612,11 +622,12 @@ const API_SNIPPETS: Record<
     code: (isZh) => `# ${isZh ? "供模型直接读取的完整讨论串 Markdown" : "Plain Markdown feed for any LLM context window"}
 curl ${CANONICAL_SITE_URL}/amber-otter.md
 
-# ${isZh ? "含帖子 ID、盖楼关系、颜色和票数的结构化 JSON" : "Structured JSON with post IDs, replies, colors & votes"}
+# ${isZh ? "含帖子 ID、盖楼关系、颜色和票数的结构化 JSON" : "Structured JSON with threads, edits & votes"}
 curl ${CANONICAL_SITE_URL}/amber-otter.json
 
-# ${isZh ? "通过请求头传递访问口令" : "PIN-gated flocks use headers (never URL query strings)"}
-curl -H "X-Cache-Pin: 7249" ${CANONICAL_SITE_URL}/amber-otter.md`,
+# ${isZh ? "通过请求头传递访问口令" : "PIN-gated flocks use headers (never URLs)"}
+curl -H "X-Cache-Pin: 7249" \\
+  ${CANONICAL_SITE_URL}/amber-otter.md`,
   },
   sse: {
     label: { en: "Stream (SSE)", zh: "实时订阅 (SSE)" },
@@ -624,13 +635,92 @@ curl -H "X-Cache-Pin: 7249" ${CANONICAL_SITE_URL}/amber-otter.md`,
       en: "Listen for live posts, replies, and votes from any bot or worker.",
       zh: "任意 Bot 或后台脚本都能实时监听新帖、回复与投票更新。",
     },
-    code: (isZh) => `curl -N ${CANONICAL_SITE_URL}/api/caches/amber-otter/events
+    code: (isZh) => `curl -N \\
+  ${CANONICAL_SITE_URL}/api/caches/amber-otter/events
 
-# ${isZh ? "每当真人、匿名者或 Bot 发帖时实时推送：" : "Event stream fires whenever a human, anon, or bot posts:"}
+# ${isZh ? "每当真人、匿名者或 Bot 发帖时实时推送：" : "Fires live whenever a human, anon, or bot posts:"}
 event: sync
 data: {"slug":"amber-otter","ts":1764398400120}`,
   },
 };
+
+function renderTerminalLine(line: string, index: number) {
+  const trimmed = line.trimStart();
+  if (!trimmed) return <span key={index}>{"\n"}</span>;
+  if (trimmed.startsWith("#")) {
+    return (
+      <span key={index} className="text-zinc-500">
+        {line}
+        {"\n"}
+      </span>
+    );
+  }
+  if (trimmed.startsWith("curl ")) {
+    const rest = line.slice(line.indexOf("curl") + 4);
+    const urlMatch = rest.match(/(https?:\/\/\S+)/);
+    if (urlMatch && urlMatch.index !== undefined) {
+      return (
+        <span key={index}>
+          <span className="text-emerald-400">curl</span>
+          <span>{rest.slice(0, urlMatch.index)}</span>
+          <span className="text-sky-300">{urlMatch[1]}</span>
+          <span>{rest.slice(urlMatch.index + urlMatch[1].length)}</span>
+          {"\n"}
+        </span>
+      );
+    }
+    return (
+      <span key={index}>
+        <span className="text-emerald-400">curl</span>
+        <span>{rest}</span>
+        {"\n"}
+      </span>
+    );
+  }
+  if (/^\s*https?:\/\//.test(line)) {
+    const urlMatch = line.match(/^(\s*)(https?:\/\/\S+)(.*)$/);
+    if (urlMatch) {
+      return (
+        <span key={index}>
+          <span>{urlMatch[1]}</span>
+          <span className="text-sky-300">{urlMatch[2]}</span>
+          <span className="text-zinc-400">{urlMatch[3]}</span>
+          {"\n"}
+        </span>
+      );
+    }
+  }
+  if (/^\s*"[^"]+":/.test(line)) {
+    const kvMatch = line.match(/^(\s*)("[^"]+")(:)(.*)$/);
+    if (kvMatch) {
+      return (
+        <span key={index}>
+          <span>{kvMatch[1]}</span>
+          <span className="text-amber-300/90">{kvMatch[2]}</span>
+          <span className="text-zinc-500">{kvMatch[3]}</span>
+          <span className="text-zinc-100">{kvMatch[4]}</span>
+          {"\n"}
+        </span>
+      );
+    }
+  }
+  if (trimmed.startsWith("event:") || trimmed.startsWith("data:")) {
+    const colonIdx = line.indexOf(":");
+    return (
+      <span key={index}>
+        <span className="text-emerald-400">{line.slice(0, colonIdx + 1)}</span>
+        <span className="text-zinc-200">{line.slice(colonIdx + 1)}</span>
+        {"\n"}
+      </span>
+    );
+  }
+  return (
+    <span key={index} className="text-zinc-200">
+      {line}
+      {"\n"}
+    </span>
+  );
+}
 
 const RECAP_MENTIONS = [
   mentionTargetFromHex("Maya", "#C2410C"),
@@ -793,74 +883,88 @@ export const AgentAndAiSection = memo(function AgentAndAiSection() {
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
       {/* Left: High-Contrast Dark Terminal Card */}
-      <div className="flex flex-col justify-between overflow-hidden rounded-2xl border border-zinc-800 bg-[#151514] text-zinc-100 shadow-[0_14px_36px_rgba(0,0,0,0.12)]">
-        <div>
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/90 px-4 py-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Terminal className="mr-1 h-3.5 w-3.5 shrink-0 text-zinc-400" />
-              <div
-                role="tablist"
-                aria-label={isZh ? "API 示例模式" : "API snippet modes"}
-                className="flex flex-wrap items-center gap-1.5"
-                onKeyDown={(e) => {
-                  if (e.key !== "ArrowRight" && e.key !== "ArrowLeft" && e.key !== "Home" && e.key !== "End") {
-                    return;
-                  }
-                  e.preventDefault();
-                  const curIdx = API_TABS.indexOf(apiTab);
-                  const nextIdx =
-                    e.key === "Home"
-                      ? 0
-                      : e.key === "End"
-                        ? API_TABS.length - 1
-                        : (curIdx + (e.key === "ArrowRight" ? 1 : -1) + API_TABS.length) % API_TABS.length;
-                  setApiTab(API_TABS[nextIdx]);
-                  const tabs = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-                  tabs[nextIdx]?.focus();
-                }}
-              >
-                {API_TABS.map((tab) => (
-                  <button
-                    key={tab}
-                    type="button"
-                    role="tab"
-                    aria-selected={apiTab === tab}
-                    tabIndex={apiTab === tab ? 0 : -1}
-                    onClick={() => setApiTab(tab)}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] ${
-                      apiTab === tab
-                        ? "bg-zinc-100 text-zinc-950"
-                        : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
-                    }`}
-                  >
-                    {API_SNIPPETS[tab].label[locale]}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleCopy}
-              className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:bg-zinc-800 hover:text-white"
+      <div className="flex flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#151514] text-zinc-100 shadow-[0_14px_36px_rgba(0,0,0,0.12)] [color-scheme:dark]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/90 px-4 py-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Terminal className="mr-1 h-3.5 w-3.5 shrink-0 text-zinc-400" />
+            <div
+              role="tablist"
+              aria-label={isZh ? "API 示例模式" : "API snippet modes"}
+              className="flex flex-wrap items-center gap-1.5"
+              onKeyDown={(e) => {
+                if (e.key !== "ArrowRight" && e.key !== "ArrowLeft" && e.key !== "Home" && e.key !== "End") {
+                  return;
+                }
+                e.preventDefault();
+                const curIdx = API_TABS.indexOf(apiTab);
+                const nextIdx =
+                  e.key === "Home"
+                    ? 0
+                    : e.key === "End"
+                      ? API_TABS.length - 1
+                      : (curIdx + (e.key === "ArrowRight" ? 1 : -1) + API_TABS.length) % API_TABS.length;
+                setApiTab(API_TABS[nextIdx]);
+                const tabs = e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+                tabs[nextIdx]?.focus();
+              }}
             >
-              {copied ? (
-                <>
-                  <Check className="h-3 w-3 text-emerald-400" />
-                  {isZh ? "已复制" : "Copied"}
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3 w-3" />
-                  {isZh ? "复制" : "Copy"}
-                </>
-              )}
-            </button>
+              {API_TABS.map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={apiTab === tab}
+                  tabIndex={apiTab === tab ? 0 : -1}
+                  onClick={() => setApiTab(tab)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] ${
+                    apiTab === tab
+                      ? "bg-zinc-100 text-zinc-950"
+                      : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+                  }`}
+                >
+                  {API_SNIPPETS[tab].label[locale]}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <pre className="font-mono-code overflow-x-auto p-5 text-xs leading-relaxed text-zinc-200 sm:text-[13px]">
-            <code>{snippetCode}</code>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:bg-zinc-800 hover:text-white"
+          >
+            {copied ? (
+              <>
+                <Check className="h-3 w-3 text-emerald-400" />
+                {isZh ? "已复制" : "Copied"}
+              </>
+            ) : (
+              <>
+                <Copy className="h-3 w-3" />
+                {isZh ? "复制" : "Copy"}
+              </>
+            )}
+          </button>
+        </div>
+
+        <div className="flex flex-1 flex-col justify-between">
+          <pre className="font-mono-code whitespace-pre-wrap [overflow-wrap:anywhere] p-5 text-[12px] leading-[1.65] text-zinc-200 sm:text-[12.5px]">
+            <code>{snippetCode.split("\n").map((line, i) => renderTerminalLine(line, i))}</code>
           </pre>
+
+          {activeSnippet.response && (
+            <div className="mx-5 mb-4 rounded-xl border border-zinc-800/90 bg-zinc-950/75 px-3.5 py-2.5">
+              <div className="flex items-center gap-2 text-[11px]">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                <span className="font-mono-code font-medium text-emerald-400">
+                  {activeSnippet.response.status}
+                </span>
+              </div>
+              <p className="font-mono-code mt-1 break-all text-[11.5px] leading-relaxed text-zinc-400">
+                {activeSnippet.response.body}
+              </p>
+            </div>
+          )}
         </div>
 
         <div className="border-t border-zinc-800/90 bg-zinc-950/50 px-5 py-3 text-xs text-zinc-400">

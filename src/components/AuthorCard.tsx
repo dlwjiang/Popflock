@@ -838,9 +838,7 @@ export const AuthorCard = React.memo(function AuthorCard({
                   <div className="flex items-center gap-1.5">
                     <EmojiPickerButton compact onSelect={insertDraftEmoji} />
                     <p className="text-[11px] text-[var(--ink-muted)]">
-                      {isZh
-                        ? "原文保留删除线 · 修改内容高亮留痕"
-                        : "Original stays struck through · edits stay visible"}
+                      {isZh ? "修改保留删除线" : "Edits show strikethrough"}
                     </p>
                   </div>
                   <div className="ml-auto flex items-center gap-2">

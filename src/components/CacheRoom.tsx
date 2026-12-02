@@ -656,13 +656,8 @@ function PostComposer({
       )}
 
       {/* Composer Action Toolbar */}
-      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)]/70 pt-2.5">
-        <div className="flex min-w-0 items-center gap-1">
-          <EmojiPickerButton
-            disabled={pending}
-            compact={isReply}
-            onSelect={(emoji) => insertEmojiAtCursor(emoji)}
-          />
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-strong)]/45 pt-2">
+        <div className="-ml-1.5 flex min-w-0 items-center gap-0.5">
           {onAddFiles && (
             <>
               <input
@@ -681,20 +676,22 @@ function PostComposer({
                 type="button"
                 disabled={pending || screenshots.length >= MAX_ATTACHMENTS_PER_POST}
                 onClick={() => fileInputRef.current?.click()}
-                aria-label={isZh ? "添加截图" : "Attach screenshot"}
+                aria-label={isZh ? "添加图片" : "Add image"}
                 title={
                   isZh
-                    ? "添加截图（也可直接粘贴或拖拽图片）"
-                    : "Attach screenshot (or paste / drop image)"
+                    ? "添加图片（也可直接粘贴或拖拽）"
+                    : "Add image (or paste / drop)"
                 }
-                className="inline-flex h-9 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-95 disabled:opacity-40 sm:h-8"
+                className={`inline-flex items-center justify-center gap-1 rounded-full text-[var(--ink-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] active:scale-95 disabled:opacity-40 ${
+                  screenshots.length > 0
+                    ? "h-8 px-2 text-[11px] font-medium tabular-nums"
+                    : "h-8 w-8"
+                }`}
               >
-                <ImagePlus className="h-4 w-4" />
-                {!isReply && (
-                  <span className="hidden sm:inline">
-                    {screenshots.length > 0
-                      ? `${isZh ? "截图" : "Image"} (${screenshots.length}/${MAX_ATTACHMENTS_PER_POST})`
-                      : (isZh ? "截图" : "Image")}
+                <ImagePlus className="h-[17px] w-[17px]" />
+                {screenshots.length > 0 && (
+                  <span>
+                    {screenshots.length}/{MAX_ATTACHMENTS_PER_POST}
                   </span>
                 )}
               </button>
@@ -707,31 +704,36 @@ function PostComposer({
               aria-pressed={pollOpen}
               aria-label={isZh ? "添加投票" : "Add poll"}
               title={isZh ? "添加投票" : "Add poll"}
-              className={`inline-flex h-9 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition active:scale-95 sm:h-8 ${
+              className={`inline-flex h-8 items-center gap-1 rounded-full px-2 text-xs font-medium transition active:scale-95 ${
                 pollOpen
                   ? "bg-sky-500/15 text-sky-600 dark:text-sky-400"
-                  : "text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
+                  : "text-[var(--ink-muted)] hover:bg-sky-500/10 hover:text-sky-600 dark:hover:text-sky-400"
               }`}
             >
-              <BarChart3 className="h-4 w-4" />
-              <span>{isZh ? "投票" : "Poll"}</span>
+              <BarChart3 className="h-[17px] w-[17px]" />
+              <span className="hidden sm:inline">{isZh ? "投票" : "Poll"}</span>
             </button>
           )}
+          <EmojiPickerButton
+            disabled={pending}
+            compact
+            onSelect={(emoji) => insertEmojiAtCursor(emoji)}
+          />
           {leftAccessory}
-          <span className="hidden truncate text-[11px] text-[var(--ink-muted)] sm:inline">
-            {pollOpen && validPollCount < MIN_POLL_OPTIONS
-              ? (isZh ? "至少填写 2 个选项" : "Add at least 2 choices")
-              : (isZh ? "支持粘贴截图 · 修改留痕" : "Paste screenshots · Edits show history")}
-          </span>
+          {pollOpen && validPollCount < MIN_POLL_OPTIONS && (
+            <span className="ml-1 hidden truncate text-[11px] text-[var(--ink-muted)] sm:inline">
+              {isZh ? "至少填写 2 个选项" : "Add at least 2 choices"}
+            </span>
+          )}
         </div>
 
-        <div className="ml-auto flex shrink-0 items-center gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <CharLimitIndicator length={normalizedLength} />
           {onCancel && (
             <button
               type="button"
               onClick={onCancel}
-              className="rounded-full px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)]"
+              className="h-8 rounded-full px-3 text-xs font-medium text-[var(--ink-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
               {isZh ? "取消" : "Cancel"}
             </button>
@@ -739,7 +741,7 @@ function PostComposer({
           <button
             type="submit"
             disabled={!canSubmit}
-            className="rounded-full bg-[var(--accent-ink)] px-4 py-1.5 text-xs font-bold text-[var(--accent-contrast)] shadow-sm transition active:scale-95 hover:opacity-90 disabled:opacity-40"
+            className="h-8 rounded-full bg-[var(--accent-ink)] px-4 text-xs font-semibold text-[var(--accent-contrast)] transition active:scale-95 hover:opacity-90 disabled:opacity-35"
           >
             {isReply ? (isZh ? "回复" : "Reply") : (isZh ? "发布" : "Post")}
           </button>
@@ -3730,7 +3732,7 @@ function CacheRoomContent({
         </div>
 
         {isFocused && !view.isFrozen && !root.isHidden && (
-          <div className="border-y border-[var(--border-hairline)] bg-[var(--bg-card)] px-3.5 py-3 sm:px-4">
+          <div className="border-y border-[var(--border-strong)]/75 bg-[var(--bg-subtle)]/90 px-3.5 py-3.5 transition-colors focus-within:bg-[var(--bg-subtle)] sm:px-4">
             <div className="flex gap-2.5 sm:gap-3">
               <div className="w-9 shrink-0 pt-0.5 sm:w-10">
                 <button
@@ -4991,7 +4993,7 @@ function CacheRoomContent({
           ) : (
             <section
               aria-label={isZh ? "发布新帖" : "Compose post"}
-              className="hidden border-b border-[var(--border-hairline)] px-3.5 py-3 sm:px-4 lg:block"
+              className="hidden border-b border-[var(--border-strong)]/80 bg-[var(--bg-subtle)]/90 px-3.5 py-3.5 transition-colors focus-within:bg-[var(--bg-subtle)] sm:px-4 lg:block"
             >
               <div className="flex gap-2.5 sm:gap-3">
                 <div className="w-9 shrink-0 pt-0.5 sm:w-10">
