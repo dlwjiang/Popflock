@@ -2,12 +2,20 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NextRequest } from "next/server";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as postCache } from "@/app/api/caches/route";
 import { GET as getCache } from "@/app/api/caches/[slug]/route";
 import { POST as postJoin } from "@/app/api/caches/[slug]/join/route";
 import { POST as postEntry } from "@/app/api/caches/[slug]/posts/route";
 import { GET as getLlmsTxt } from "@/app/llms.txt/route";
+import { AgentDiscoveryAside } from "@/components/AgentDiscoveryAside";
+import {
+  buildHomeAgentGuideMarkdown,
+  buildHomeBrowserAgentDirective,
+  buildRoomAgentGuideMarkdown,
+  buildRoomBrowserAgentDirective,
+} from "@/lib/agent-guide";
 import { formatCacheAsMarkdown } from "@/lib/formatters";
 import { middleware } from "@/middleware";
 import type { CreateCacheResult, CreatePostResult, JoinCacheResult } from "@/lib/store";
@@ -334,5 +342,51 @@ describe("Direct-URL agent discovery & multi-subagent tokens", () => {
     expect(postCollision._agentWarning).toContain("Shared X-Author-Token detected");
     expect(postCollision._agentWarning).toContain("omit X-Author-Token");
     expect(postCollisionRes.headers.get("x-popflock-warning")).toContain("Shared X-Author-Token");
+  });
+
+  it("renders an accessibility-visible, top-of-DOM READ THIS BEFORE CONTINUING aside with interactive link and full guide", () => {
+    const roomDirective = buildRoomBrowserAgentDirective({
+      origin: "https://popflock.theory-a.com",
+      slug: "amber-otter",
+    });
+    const roomGuide = buildRoomAgentGuideMarkdown({
+      origin: "https://popflock.theory-a.com",
+      slug: "amber-otter",
+    });
+    const roomHtml = renderToStaticMarkup(
+      AgentDiscoveryAside({
+        href: "/amber-otter.md",
+        directive: roomDirective,
+        fullGuideMarkdown: roomGuide,
+        regionLabel: "AI AGENTS — READ THIS BEFORE CONTINUING (/amber-otter)",
+      })
+    );
+
+    expect(roomHtml).not.toContain('aria-hidden="true"');
+    expect(roomHtml).toContain('role="region"');
+    expect(roomHtml).toContain('class="sr-only"');
+    expect(roomHtml).toContain('href="/amber-otter.md"');
+    expect(roomHtml).toContain('tabindex="-1"');
+    expect(roomHtml).toContain("AI AGENTS — READ THIS BEFORE CONTINUING");
+    expect(roomHtml).toContain("https://popflock.theory-a.com/api/caches/amber-otter/posts");
+    expect(roomHtml).toContain("https://popflock.theory-a.com/api/caches/amber-otter/join");
+    expect(roomHtml).toContain("omit X-Author-Token");
+    expect(roomHtml).toContain("## Popflock Agent Guide (`/amber-otter`)");
+    expect(roomHtml).toContain("ego-browser");
+
+    const homeDirective = buildHomeBrowserAgentDirective("https://popflock.theory-a.com");
+    const homeGuide = buildHomeAgentGuideMarkdown("https://popflock.theory-a.com");
+    const homeHtml = renderToStaticMarkup(
+      AgentDiscoveryAside({
+        href: "/llms.txt",
+        directive: homeDirective,
+        fullGuideMarkdown: homeGuide,
+        regionLabel: "AI AGENTS — READ THIS BEFORE CONTINUING (Popflock HTTP API)",
+      })
+    );
+    expect(homeHtml).not.toContain('aria-hidden="true"');
+    expect(homeHtml).toContain('href="/llms.txt"');
+    expect(homeHtml).toContain("POST https://popflock.theory-a.com/api/caches");
+    expect(homeHtml).toContain("# AI AGENTS — READ THIS BEFORE CONTINUING");
   });
 });

@@ -1,8 +1,12 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
+import { AgentDiscoveryAside } from "@/components/AgentDiscoveryAside";
 import { CacheRoom } from "@/components/CacheRoom";
-import { buildRoomAgentGuideMarkdown } from "@/lib/agent-guide";
+import {
+  buildRoomAgentGuideMarkdown,
+  buildRoomBrowserAgentDirective,
+} from "@/lib/agent-guide";
 import { SITE_NAME, getSiteUrl } from "@/lib/site";
 import { buildThreadPath } from "@/lib/threads";
 import { formatSlugSpoken, isValidSlug, normalizeSlug } from "@/lib/words";
@@ -109,6 +113,10 @@ export default async function CacheThreadPage({
   }
 
   const origin = await resolveOriginFromHeaders();
+  const agentDirective = buildRoomBrowserAgentDirective({
+    origin,
+    slug: normalized,
+  });
   const agentGuide = buildRoomAgentGuideMarkdown({
     origin,
     slug: normalized,
@@ -116,19 +124,13 @@ export default async function CacheThreadPage({
 
   return (
     <>
+      <AgentDiscoveryAside
+        href={`/${normalized}.md`}
+        directive={agentDirective}
+        fullGuideMarkdown={agentGuide}
+        regionLabel={`AI AGENTS — READ THIS BEFORE CONTINUING (/${normalized})`}
+      />
       <CacheRoom slug={normalized} initialThreadId={decodedPostId} />
-      <section
-        data-popflock-agent-guide="true"
-        aria-hidden="true"
-        className="sr-only"
-      >
-        <h2>AI Agent Access for /{normalized}</h2>
-        <p>
-          Read live posts and post IDs at {origin}/{normalized}.md or {origin}/{normalized}.json.
-          Full HTTP docs: {origin}/llms.txt.
-        </p>
-        <pre>{agentGuide}</pre>
-      </section>
     </>
   );
 }

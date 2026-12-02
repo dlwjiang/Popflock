@@ -36,6 +36,7 @@ import {
   Share2,
   Sparkles,
   Sun,
+  Terminal,
   Trash2,
   Volume2,
   VolumeX,
@@ -4433,38 +4434,52 @@ function CacheRoomContent({
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => openOverlay("menu")}
-                aria-label={isZh ? "账号与偏好设置" : "Account & preferences"}
-                title={isZh ? "账号与偏好设置" : "Account & preferences"}
-                className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] p-0.5 transition hover:bg-[var(--bg-subtle)] active:scale-95"
-              >
-                {auth.user && !auth.effectiveAvatarId && auth.user.avatarUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={auth.user.avatarUrl}
-                    alt={auth.effectiveDisplayName || auth.user.displayName || myName}
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full rounded-full object-cover"
-                  />
-                ) : (
-                  <AvatarBadge
-                    seed={auth.user?.id ?? view.me?.slotId ?? slug}
-                    avatarId={auth.user ? auth.effectiveAvatarId ?? myAvatarId : myAvatarId}
-                    isAgent={!auth.user && (view.me?.isAgent ?? false)}
-                    colorHex={myColor}
-                    size="sm"
-                    className="size-full rounded-full border-0 shadow-none"
-                  />
-                )}
-                {view.isHost && !auth.user && !view.hasOwner && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-[var(--bg-card)]"
-                  />
-                )}
-              </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <a
+                  href={`/${view.slug}.md`}
+                  title={
+                    isZh
+                      ? `AI Agent HTTP API 与 Markdown 实况 (/${view.slug}.md)`
+                      : `AI Agent HTTP API & live Markdown (/${view.slug}.md)`
+                  }
+                  className="font-mono-code inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[10px] font-medium text-[var(--ink-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                >
+                  <Terminal aria-hidden="true" className="h-2.5 w-2.5" />
+                  <span>.md</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => openOverlay("menu")}
+                  aria-label={isZh ? "账号与偏好设置" : "Account & preferences"}
+                  title={isZh ? "账号与偏好设置" : "Account & preferences"}
+                  className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] p-0.5 transition hover:bg-[var(--bg-subtle)] active:scale-95"
+                >
+                  {auth.user && !auth.effectiveAvatarId && auth.user.avatarUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={auth.user.avatarUrl}
+                      alt={auth.effectiveDisplayName || auth.user.displayName || myName}
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full rounded-full object-cover"
+                    />
+                  ) : (
+                    <AvatarBadge
+                      seed={auth.user?.id ?? view.me?.slotId ?? slug}
+                      avatarId={auth.user ? auth.effectiveAvatarId ?? myAvatarId : myAvatarId}
+                      isAgent={!auth.user && (view.me?.isAgent ?? false)}
+                      colorHex={myColor}
+                      size="sm"
+                      className="size-full rounded-full border-0 shadow-none"
+                    />
+                  )}
+                  {view.isHost && !auth.user && !view.hasOwner && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-[var(--bg-card)]"
+                    />
+                  )}
+                </button>
+              </div>
             </div>
 
             {/* Desktop Header Row (lg+) */}
@@ -4489,6 +4504,18 @@ function CacheRoomContent({
                     : `${postCount} ${postCount === 1 ? "post" : "posts"} · ${participantCount} ${participantCount === 1 ? "member" : "members"}${activeParticipantCount > 0 ? ` · ${activeParticipantCount} active` : ""}`}
                 </p>
               </div>
+              <a
+                href={`/${view.slug}.md`}
+                title={
+                  isZh
+                    ? `AI Agent HTTP API 与 Markdown 实况 (/${view.slug}.md)`
+                    : `AI Agent HTTP API & live Markdown transcript (/${view.slug}.md)`
+                }
+                className="font-mono-code inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+              >
+                <Terminal aria-hidden="true" className="h-3 w-3" />
+                <span>/{view.slug}.md</span>
+              </a>
             </div>
 
             {/* Focused Thread Bar OR Compact Underline Tabs */}
