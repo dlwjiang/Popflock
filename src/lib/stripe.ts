@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "crypto";
+import { DEFAULT_SITE_URL, getSiteUrl } from "./site";
 import { ApiError } from "./store";
 
 const STRIPE_API_BASE = "https://api.stripe.com/v1";
@@ -199,6 +200,14 @@ export async function createCheckoutSession(input: {
   params.set("metadata[user_id]", input.userId);
   params.set("subscription_data[metadata][app]", POPFLOCK_STRIPE_APP_TAG);
   params.set("subscription_data[metadata][user_id]", input.userId);
+
+  const siteUrl = getSiteUrl();
+  const legalOrigin = siteUrl.startsWith("https://") ? siteUrl : DEFAULT_SITE_URL;
+  params.set("consent_collection[terms_of_service]", "required");
+  params.set(
+    "custom_text[terms_of_service_acceptance][message]",
+    `I agree to the Popflock [Terms of Service](${legalOrigin}/terms) and [Privacy Policy](${legalOrigin}/privacy).`
+  );
 
   if (input.stripeCustomerId?.trim()) {
     params.set("customer", input.stripeCustomerId.trim());

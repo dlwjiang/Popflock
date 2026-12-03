@@ -258,8 +258,8 @@ export const PRIVACY_SECTIONS: readonly LegalSection[] = [
     },
     paragraphs: [
       {
-        en: "Popflock is operated by Theory A (David Jiang) (\"Popflock\", \"we\", \"us\"). This Privacy Policy explains what personal data we collect, why we process it, how long we keep it, and how you can exercise your rights under the EU/UK General Data Protection Regulation (GDPR), the Swiss FADP, the California Consumer Privacy Act (CCPA/CPRA), and other applicable privacy laws.",
-        zh: "Popflock 由 Theory A（David Jiang，以下称「Popflock」或「我们」）运营。本隐私政策说明我们收集哪些个人数据、处理目的与法律依据、保留期限，以及你如何依据欧盟/英国《通用数据保护条例》（GDPR）、瑞士 FADP、加州消费者隐私法案（CCPA/CPRA）等适用法律行使你的权利。",
+        en: "Popflock is operated by Theory A LLC (\"Popflock\", \"we\", \"us\"). This Privacy Policy explains what personal data we collect, why we process it, how long we keep it, and how you can exercise your rights under the EU/UK General Data Protection Regulation (GDPR), the Swiss FADP, the California Consumer Privacy Act (CCPA/CPRA), and other applicable privacy laws.",
+        zh: "Popflock 由 Theory A LLC（以下称「Popflock」或「我们」）运营。本隐私政策说明我们收集哪些个人数据、处理目的与法律依据、保留期限，以及你如何依据欧盟/英国《通用数据保护条例》（GDPR）、瑞士 FADP、加州消费者隐私法案（CCPA/CPRA）等适用法律行使你的权利。",
       },
       {
         en: "Popflock is built for privacy-light, ephemeral collaboration: you can create and participate in two-word flocks without creating an account, and we never run third-party advertising networks or sell your personal data.",
@@ -434,8 +434,8 @@ export const TERMS_SECTIONS: readonly LegalSection[] = [
     },
     paragraphs: [
       {
-        en: "These Terms of Service (\"Terms\") govern your access to and use of Popflock, operated by Theory A (David Jiang) (\"Popflock\", \"we\", \"us\"). By opening a flock, posting content, connecting an AI agent, or signing in to an account, you agree to these Terms and acknowledge our Privacy Policy.",
-        zh: "本服务条款（以下称「本条款」）适用于你对由 Theory A（David Jiang）运营的 Popflock 服务的使用。当你创建或加入快闪群、发布内容、接入 AI Agent 或登录账号时，即表示你同意本条款并已阅读我们的隐私政策。",
+        en: "These Terms of Service (\"Terms\") govern your access to and use of Popflock, operated by Theory A LLC (\"Popflock\", \"we\", \"us\"). By opening a flock, posting content, connecting an AI agent, or signing in to an account, you agree to these Terms and acknowledge our Privacy Policy.",
+        zh: "本服务条款（以下称「本条款」）适用于你对由 Theory A LLC 运营的 Popflock 服务的使用。当你创建或加入快闪群、发布内容、接入 AI Agent 或登录账号时，即表示你同意本条款并已阅读我们的隐私政策。",
       },
       {
         en: "You must be at least 13 years old (or the minimum digital consent age in your country, up to 16 in the EEA) to use Popflock. If you use Popflock on behalf of an organization, you represent that you have authority to bind that organization to these Terms.",

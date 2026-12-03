@@ -30,6 +30,7 @@ import {
   updateUserBilling,
   upsertUserProfile,
 } from "@/lib/store";
+import { createCheckoutSession } from "@/lib/stripe";
 import { buildLegalPageJsonLd } from "@/lib/structured-data";
 import type { AuthUserSummary } from "@/lib/types";
 
@@ -555,5 +556,42 @@ describe("Legal pages metadata & structured data", () => {
         item: "https://popflock.example.com/privacy",
       },
     ]);
+  });
+
+  it("includes Popflock Terms & Privacy consent collection in Stripe Checkout sessions", async () => {
+    vi.stubEnv("STRIPE_API_KEY", "sk_test_mock");
+    vi.stubEnv("STRIPE_PRO_PRICE_ID", "price_test_pro");
+    vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://popflock.theory-a.com");
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: "cs_test_123",
+          url: "https://checkout.stripe.com/c/pay/cs_test_123",
+          customer: null,
+          subscription: null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    try {
+      await createCheckoutSession({
+        userId: "user-checkout-1",
+        email: "ada@example.com",
+        successUrl: "https://popflock.theory-a.com/pricing?billing=success",
+        cancelUrl: "https://popflock.theory-a.com/pricing?billing=canceled",
+      });
+
+      const [, init] = fetchSpy.mock.calls[0];
+      const bodyParams = new URLSearchParams(String(init?.body ?? ""));
+      expect(bodyParams.get("consent_collection[terms_of_service]")).toBe("required");
+      expect(bodyParams.get("custom_text[terms_of_service_acceptance][message]")).toBe(
+        "I agree to the Popflock [Terms of Service](https://popflock.theory-a.com/terms) and [Privacy Policy](https://popflock.theory-a.com/privacy)."
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+    }
   });
 });

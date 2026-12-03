@@ -27,13 +27,13 @@ export const SITE_KEYWORDS = [
 export const DEFAULT_SITE_URL = "https://popflock.theory-a.com";
 
 export const SITE_AUTHOR = {
-  name: "David Jiang",
-  url: "https://dj.theory-a.com",
+  name: "Theory A LLC",
+  url: "https://www.theory-a.com",
 } as const;
 
 export const SITE_OPERATOR = {
-  name: "Theory A (David Jiang)",
-  url: "https://dj.theory-a.com",
+  name: "Theory A LLC",
+  url: "https://www.theory-a.com",
 } as const;
 
 export const LEGAL_EFFECTIVE_DATE = "2026-12-03";

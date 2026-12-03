@@ -126,10 +126,10 @@ export function buildHomeJsonLd(
           url: `${cleanOrigin}/icon.svg`,
         },
         description: POPFLOCK_DEFINITION.en,
-        founder: {
-          "@type": "Person",
-          name: "David Jiang",
-          url: "https://dj.theory-a.com",
+        parentOrganization: {
+          "@type": "Organization",
+          name: "Theory A LLC",
+          url: "https://www.theory-a.com",
         },
       },
       {
