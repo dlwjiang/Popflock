@@ -303,8 +303,8 @@ export const LANDING_FAQS: readonly FaqItem[] = [
       zh: "双词房间地址和大屏二维码是如何运作的？",
     },
     a: {
-      en: "Every new flock receives a curated, phonetic-safe two-word address such as amber-otter drawn from over 54,000 combinations chosen to be easy to say aloud across a room. Hosts can read the two words out loud, share the short link, or open Big-Screen QR mode—with an optional 4–16 character PIN when a room needs access control.",
-      zh: "每个新建的快闪群都会从超过 54,000 个易读、无谐音混淆的组合中自动分配双词地址（例如 amber-otter），方便现场直接口播。主持人可口头念出两个词、发送短链接或投屏大屏二维码，并按需设置 4–16 位访问口令。",
+      en: "Every new flock receives a curated, phonetic-safe two-word address such as amber-otter drawn from over 60,000 combinations chosen to be easy to say aloud across a room. Hosts can read the two words out loud, share the short link, or open Big-Screen QR mode—with an optional 4–16 character PIN when a room needs access control.",
+      zh: "每个新建的快闪群都会从超过 60,000 个易读、无谐音混淆的组合中自动分配双词地址（例如 amber-otter），方便现场直接口播。主持人可口头念出两个词、发送短链接或投屏大屏二维码，并按需设置 4–16 位访问口令。",
     },
   },
   {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
@@ -307,12 +307,14 @@ export function AuthControls({
   triggerVariant = "default",
   dropdownAlign = "right",
   dropdownDirection = "down",
+  onOpenAvatarPicker,
   onAuthChange,
 }: {
   compact?: boolean;
   triggerVariant?: "default" | "chevron" | "footer";
   dropdownAlign?: "left" | "right";
   dropdownDirection?: "up" | "down";
+  onOpenAvatarPicker?: () => void;
   onAuthChange?: () => void;
 }) {
   const { isZh } = useLocale();
@@ -340,23 +342,42 @@ export function AuthControls({
   const menuRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
 
+  const updatePopoverPosition = useCallback(() => {
+    const rect = menuRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const POPOVER_WIDTH = 256;
+    const MARGIN = 8;
+    const rawLeft = dropdownAlign === "left" ? rect.left : rect.right - POPOVER_WIDTH;
+    const maxLeft = Math.max(MARGIN, window.innerWidth - POPOVER_WIDTH - MARGIN);
+    const left = Math.round(Math.min(Math.max(rawLeft, MARGIN), maxLeft));
+    const next: React.CSSProperties = {
+      position: "fixed",
+      left,
+      ...(dropdownDirection === "up"
+        ? { bottom: Math.max(MARGIN, Math.round(window.innerHeight - rect.top + 8)) }
+        : { top: Math.max(MARGIN, Math.round(rect.bottom + 8)) }),
+    };
+    setPopoverStyle((prev) =>
+      prev &&
+      prev.left === next.left &&
+      prev.top === next.top &&
+      prev.bottom === next.bottom
+        ? prev
+        : next
+    );
+  }, [dropdownDirection, dropdownAlign]);
+
+  useLayoutEffect(() => {
+    if (!menuOpen) {
+      setPopoverStyle(null);
+      return;
+    }
+    updatePopoverPosition();
+  }, [menuOpen, updatePopoverPosition]);
+
   // Close dropdown on click-outside or Escape, and keep portal position synced
   useEffect(() => {
     if (!menuOpen) return;
-    const updatePosition = () => {
-      const rect = menuRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      setPopoverStyle({
-        position: "fixed",
-        ...(dropdownDirection === "up"
-          ? { bottom: window.innerHeight - rect.top + 8 }
-          : { top: rect.bottom + 8 }),
-        ...(dropdownAlign === "left"
-          ? { left: rect.left }
-          : { right: window.innerWidth - rect.right }),
-      });
-    };
-    updatePosition();
     const handlePointerDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (
@@ -373,17 +394,23 @@ export function AuthControls({
         setMenuOpen(false);
       }
     };
+    const handleScroll = (e: Event) => {
+      if (popoverRef.current && e.target instanceof Node && popoverRef.current.contains(e.target)) {
+        return;
+      }
+      updatePopoverPosition();
+    };
     document.addEventListener("mousedown", handlePointerDown);
     document.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("resize", updatePosition);
-    window.addEventListener("scroll", updatePosition, true);
+    window.addEventListener("resize", updatePopoverPosition);
+    window.addEventListener("scroll", handleScroll, true);
     return () => {
       document.removeEventListener("mousedown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("resize", updatePosition);
-      window.removeEventListener("scroll", updatePosition, true);
+      window.removeEventListener("resize", updatePopoverPosition);
+      window.removeEventListener("scroll", handleScroll, true);
     };
-  }, [menuOpen, dropdownDirection, dropdownAlign]);
+  }, [menuOpen, updatePopoverPosition]);
 
   const handleSignOut = async () => {
     setSigningOut(true);
@@ -408,7 +435,7 @@ export function AuthControls({
   const initials = displayName.trim().slice(0, 1).toUpperCase() || "P";
 
   const renderUserAvatar = (size: "xs" | "sm") => {
-    const px = size === "xs" ? "h-5 w-5 text-[10px]" : "h-8 w-8 text-xs";
+    const px = size === "xs" ? "h-6 w-6 text-[10px]" : "h-9 w-9 text-xs";
     if (effectiveAvatarId) {
       return (
         <AvatarBadge
@@ -439,10 +466,6 @@ export function AuthControls({
       </span>
     );
   };
-
-  const popoverPosClass = `${dropdownDirection === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${
-    dropdownAlign === "left" ? "left-0" : "right-0"
-  }`;
 
   if (user) {
     return (
@@ -486,10 +509,25 @@ export function AuthControls({
               ref={popoverRef}
               role="menu"
               style={popoverStyle}
-              className="z-[90] w-64 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-2 shadow-xl"
+              className="z-[70] w-64 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-2 shadow-xl"
             >
             <div className="flex items-center gap-2.5 px-2 py-2">
-              {renderUserAvatar("sm")}
+              {onOpenAvatarPicker ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenAvatarPicker();
+                  }}
+                  title={isZh ? "点击更换头像" : "Click to change avatar"}
+                  aria-label={isZh ? "更换头像" : "Change your avatar"}
+                  className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
+                >
+                  {renderUserAvatar("sm")}
+                </button>
+              ) : (
+                renderUserAvatar("sm")
+              )}
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
                   <p className="truncate text-xs font-semibold text-[var(--ink-primary)]">

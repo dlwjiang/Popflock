@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { Check, Shuffle, X } from "lucide-react";
 import {
   AGENT_AVATARS,
@@ -29,6 +30,10 @@ export function AvatarPickerModal({
 }: AvatarPickerModalProps) {
   const { isZh } = useLocale();
   const dialogRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
   const currentAvatar = getAvatarById(currentAvatarId);
 
   useEffect(() => {
@@ -41,7 +46,7 @@ export function AvatarPickerModal({
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
@@ -50,7 +55,7 @@ export function AvatarPickerModal({
       document.body.style.overflow = prevOverflow;
       previouslyFocused?.focus?.({ preventScroll: true });
     };
-  }, [onClose]);
+  }, []);
 
   const handleRandom = () => {
     const candidates = AVATARS.filter((avatar) => avatar.id !== currentAvatar.id);
@@ -119,9 +124,11 @@ export function AvatarPickerModal({
     </section>
   );
 
-  return (
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[82] flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -183,6 +190,7 @@ export function AvatarPickerModal({
           {renderGroup(isZh ? "小机器人" : "Mini-bots", AGENT_AVATARS)}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

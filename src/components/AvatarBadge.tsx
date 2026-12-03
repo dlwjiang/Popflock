@@ -20,11 +20,11 @@ interface AvatarBadgeProps {
 }
 
 const SIZE_CLASSES: Record<AvatarBadgeSize, string> = {
-  "2xs": "size-4 rounded-full p-px",
-  xs: "size-5 rounded-[6px] p-[1px]",
-  sm: "size-6 sm:size-7 rounded-lg p-[1.5px]",
-  md: "size-9 rounded-xl p-0.5",
-  lg: "size-12 sm:size-14 rounded-2xl p-1",
+  "2xs": "size-5",
+  xs: "size-6",
+  sm: "size-8 sm:size-9",
+  md: "size-11",
+  lg: "size-14 sm:size-16",
 };
 
 export function AvatarBadge({
@@ -45,7 +45,7 @@ export function AvatarBadge({
     <span
       aria-hidden={title ? undefined : true}
       title={title}
-      className={`inline-flex shrink-0 select-none items-center justify-center overflow-hidden border shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] ${SIZE_CLASSES[size]} ${className}`}
+      className={`inline-flex shrink-0 select-none items-center justify-center overflow-hidden rounded-full border shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] ${SIZE_CLASSES[size]} ${className}`}
       style={{
         backgroundColor: `color-mix(in srgb, ${colorHex} 16%, var(--bg-card))`,
         borderColor: `color-mix(in srgb, ${colorHex} 38%, var(--border-hairline))`,
@@ -60,7 +60,7 @@ export function AvatarBadge({
         loading={eager ? "eager" : "lazy"}
         decoding="async"
         draggable={false}
-        className="h-full w-full object-contain"
+        className="h-full w-full object-cover"
       />
     </span>
   );

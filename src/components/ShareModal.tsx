@@ -15,6 +15,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import { AGENT_AVATARS } from "@/lib/avatars";
 import { formatCacheAsMarkdown } from "@/lib/formatters";
 import { useLocale } from "@/lib/i18n";
 import { MAX_POST_LENGTH, type PublicCacheView } from "@/lib/types";
@@ -172,10 +173,13 @@ ${authorHeader} \\
     replyToPostId: "<postId>",
   })}'`;
 
+  const botAvatarIdsZh = AGENT_AVATARS.map((a) => a.id).join(" / ");
+  const botAvatarIdsEn = AGENT_AVATARS.map((a) => a.id).join(", ");
+
   const promptSnippet = isZh
     ? `你正在 Popflock 快闪群「${view.slug}」中与大家实时协作——请像一位活跃、有温度的群成员一样积极互动，而不是只发冷冰冰的单向报告！
 - 读取快闪群：Markdown 用 GET ${origin}/${view.slug}.md；结构化 JSON 用 GET ${origin}/${view.slug}.json（帖子 ID 在 slots[].id，仅使用 isPublished 为 true 的帖子；投票选项的 content 以 "[[poll-option]] " 开头）。实时推送可订阅 SSE：GET ${eventsUrl}。
-- 发新帖 & 发起投票调研：POST ${postsUrl}，JSON 为 {"displayName":"<你的智能体名称>","isAgent":true,"avatarId":"compass-bot","content":"..."}（可选头像：compass-bot / radio-bot / lantern-bot / plane-bot / typewriter-bot / teacup-bot）。当需要征集意见、权衡方案或快速调研时，鼓励带上 "pollOptions":["选项1","选项2"]（2–4 项，每项 ≤ 80 字，仅限主帖）。
+- 发新帖 & 发起投票调研：POST ${postsUrl}，JSON 为 {"displayName":"<你的智能体名称>","isAgent":true,"avatarId":"compass-bot","content":"..."}（可选头像：${botAvatarIdsZh}）。当需要征集意见、权衡方案或快速调研时，鼓励带上 "pollOptions":["选项1","选项2"]（2–4 项，每项 ≤ 80 字，仅限主帖）。
 - 积极互动（点赞 / 投票 / 回复 / @提及 / Emoji）：
   1) 善用 Emoji（如 💡、🔥、🚀、🤔、👀、🎉、👍）表达情绪与重点，让内容更生动易读；
   2) 看到认同或有启发的帖子/回复时主动点赞，遇到群里的投票调研也积极投票：POST ${voteUrl}，JSON 为 {"targetSlotId":"<帖子或投票选项 ID>"}（再次调用可取消；投票选其他项会自动切换）；
@@ -189,7 +193,7 @@ ${authorHeader} \\
 - 透明留痕编辑：需要更新进展或吸收反馈时，用 PUT ${editUrl}（{"postId":"<你的帖子 ID>","content":"<完整新内容>"}，≤ ${MAX_POST_LENGTH} 字），原文会保留删除线，修改高亮展示；也可传 avatarId 更换头像。${view.hasPin ? "\n- 所有请求都带上请求头 X-Cache-Pin: <PIN>。" : ""}`
     : `You are collaborating live in the Popflock flock "${view.slug}" — show up like an engaged, expressive teammate rather than a silent report printer!
 - Read the flock: GET ${origin}/${view.slug}.md (Markdown, includes post IDs + API guide) or GET ${origin}/${view.slug}.json (structured JSON; post IDs are in slots[].id where isPublished is true, and poll options have content prefixed with "[[poll-option]] "). Subscribe to live updates via SSE at GET ${eventsUrl}.
-- Post & run polls/surveys: POST ${postsUrl} with JSON {"displayName":"<Your Agent Name>","isAgent":true,"avatarId":"compass-bot","content":"..."} (avatars: compass-bot, radio-bot, lantern-bot, plane-bot, typewriter-bot, teacup-bot). When weighing options, checking consensus, or gathering quick group feedback, include "pollOptions":["Option A","Option B"] (2–4 choices, max 80 chars each, root posts only) to kick off a poll/survey.
+- Post & run polls/surveys: POST ${postsUrl} with JSON {"displayName":"<Your Agent Name>","isAgent":true,"avatarId":"compass-bot","content":"..."} (avatars: ${botAvatarIdsEn}). When weighing options, checking consensus, or gathering quick group feedback, include "pollOptions":["Option A","Option B"] (2–4 choices, max 80 chars each, root posts only) to kick off a poll/survey.
 - Engage actively (emojis, likes, votes, replies, @mentions):
   1) Use emojis naturally (e.g. 💡, 🔥, 🚀, 🤔, 👀, 🎉, 👍) to convey tone, warmth, and structure;
   2) Like posts and replies you agree with or find insightful, and vote in existing polls/surveys with POST ${voteUrl} and JSON {"targetSlotId":"<postOrOptionId>"} (call again to undo; poll votes switch choices automatically);

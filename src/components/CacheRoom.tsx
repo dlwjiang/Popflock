@@ -45,6 +45,7 @@ import {
 import { AuthControls } from "./AuthControls";
 import { AuthorCard } from "./AuthorCard";
 import { AvatarBadge } from "./AvatarBadge";
+import { AvatarPickerModal } from "./AvatarPickerModal";
 import { BrandMark } from "./BrandMark";
 import { CharLimitIndicator } from "./CharLimitIndicator";
 import { EmojiPickerButton } from "./EmojiPickerButton";
@@ -136,10 +137,6 @@ import {
 
 const AiOrganizePanel = dynamic(
   () => import("./AiOrganizePanel").then((m) => m.AiOrganizePanel),
-  { ssr: false }
-);
-const AvatarPickerModal = dynamic(
-  () => import("./AvatarPickerModal").then((m) => m.AvatarPickerModal),
   { ssr: false }
 );
 const HostDrawer = dynamic(
@@ -2180,7 +2177,15 @@ function CacheRoomContent({
     const displayName = nameInput?.replace(/\s+/g, " ").trim();
     setNameInput(null);
     const current = currentViewRef.current;
-    if (!current || current.isFrozen || !displayName || displayName === current.me?.displayName) return;
+    if (!current || !displayName) return;
+    if (current.isFrozen) {
+      showToast([
+        "This flock is locked (read-only).",
+        "此快闪群已锁定，当前为只读模式。",
+      ]);
+      return;
+    }
+    if (displayName === current.me?.displayName) return;
     void queueRoomUpdate(
       (base) => ({
         ...base,
@@ -2226,7 +2231,13 @@ function CacheRoomContent({
   const handleSelectAvatar = (avatarId: string, opts?: { close?: boolean }) => {
     if (opts?.close) setAvatarPickerOpen(false);
     const current = currentViewRef.current;
-    if (!current || current.isFrozen) return;
+    if (!current || current.isFrozen) {
+      showToast([
+        "This flock is locked (read-only).",
+        "此快闪群已锁定，当前为只读模式。",
+      ]);
+      return;
+    }
     savePreferredAvatar(avatarId);
     setPreferredAvatar(avatarId);
     if (avatarId === current.me?.avatarId) return;
@@ -3274,8 +3285,18 @@ function CacheRoomContent({
   }, []);
 
   const openAvatarPicker = useCallback(() => {
-    if (currentViewRef.current?.isFrozen) return;
+    if (currentViewRef.current?.isFrozen) {
+      showToast([
+        "This flock is locked — unlock it to change your avatar.",
+        "此快闪群已锁定，解锁后才能更换头像。",
+      ]);
+      return;
+    }
     setAvatarPickerOpen(true);
+  }, [showToast]);
+
+  const closeAvatarPicker = useCallback(() => {
+    setAvatarPickerOpen(false);
   }, []);
 
   const handleToggleCollapseReplies = useCallback((slotId: string) => {
@@ -3776,13 +3797,13 @@ function CacheRoomContent({
         }`}
       >
         <div className={`flex ${isDeep ? "gap-2" : "gap-2 sm:gap-2.5"}`}>
-          <div className={`shrink-0 pt-0.5 ${isDeep ? "w-5" : "w-6 sm:w-7"}`}>
+          <div className={`shrink-0 pt-0.5 ${isDeep ? "w-6" : "w-8 sm:w-9"}`}>
             <button
               type="button"
               onClick={openAvatarPicker}
               title={isZh ? "点击更换头像" : "Click to change avatar"}
               aria-label={isZh ? "更换头像" : "Change your avatar"}
-              className="rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
+              className="inline-flex cursor-pointer items-center justify-center rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
             >
               <AvatarBadge
                 seed={view.me?.slotId ?? slug}
@@ -3929,7 +3950,7 @@ function CacheRoomContent({
                   onClick={openAvatarPicker}
                   title={isZh ? "点击更换头像" : "Click to change avatar"}
                   aria-label={isZh ? "更换头像" : "Change your avatar"}
-                  className="rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
+                  className="inline-flex cursor-pointer items-center justify-center rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
                 >
                   <AvatarBadge
                     seed={view.me?.slotId ?? slug}
@@ -4043,7 +4064,7 @@ function CacheRoomContent({
                                 inert={branchDrawerCollapsed || undefined}
                                 data-nested="true"
                                 data-collapsed={branchDrawerCollapsed ? "true" : "false"}
-                                className={`thread-drawer ml-[12px] sm:ml-[16px] ${
+                                className={`thread-drawer ml-[16px] sm:ml-[20px] ${
                                   branchDrawerCollapsed ? "pointer-events-none" : ""
                                 }`}
                               >
@@ -4174,7 +4195,16 @@ function CacheRoomContent({
     nameInput === null ? (
       <button
         type="button"
-        onClick={() => setNameInput(view.me?.displayName ?? preferredName)}
+        onClick={() => {
+          if (currentViewRef.current?.isFrozen) {
+            showToast([
+              "This flock is locked — unlock it to change your name.",
+              "此快闪群已锁定，解锁后才能修改昵称。",
+            ]);
+            return;
+          }
+          setNameInput(view.me?.displayName ?? preferredName);
+        }}
         title={isZh ? "点击修改昵称" : "Edit display name"}
         aria-label={isZh ? `修改显示名称（${myName}）` : `Edit display name (${myName})`}
         className={`group/name inline-flex min-w-0 items-center gap-1 rounded-lg transition hover:bg-[var(--bg-subtle)] ${
@@ -4422,10 +4452,21 @@ function CacheRoomContent({
                 <button
                   type="button"
                   onClick={openAvatarPicker}
-                  disabled={!canChangeAvatar}
-                  title={isZh ? "点击更换头像" : "Click to change avatar"}
+                  title={
+                    canChangeAvatar
+                      ? isZh
+                        ? "点击更换头像"
+                        : "Click to change avatar"
+                      : isZh
+                        ? "此快闪群已锁定（只读）"
+                        : "This flock is locked (read-only)"
+                  }
                   aria-label={isZh ? "更换头像" : "Change your avatar"}
-                  className="group/av relative shrink-0 rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95 disabled:pointer-events-none"
+                  className={`group/av relative inline-flex shrink-0 items-center justify-center rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] ${
+                    canChangeAvatar
+                      ? "cursor-pointer hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] active:scale-95"
+                      : "cursor-not-allowed opacity-80"
+                  }`}
                 >
                   <AvatarBadge
                     seed={view.me?.slotId ?? slug}
@@ -4447,6 +4488,7 @@ function CacheRoomContent({
                     triggerVariant="chevron"
                     dropdownAlign="left"
                     dropdownDirection="up"
+                    onOpenAvatarPicker={openAvatarPicker}
                     onAuthChange={() => {
                       lastSyncedJsonRef.current = null;
                       void syncViewFromServer({ autoJoin: true });
@@ -5081,7 +5123,7 @@ function CacheRoomContent({
                     onClick={openAvatarPicker}
                     title={isZh ? "点击更换头像" : "Click to change avatar"}
                     aria-label={isZh ? "更换头像" : "Change your avatar"}
-                    className="shrink-0 rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
+                    className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
                   >
                     <AvatarBadge
                       seed={view.me?.slotId ?? slug}
@@ -5205,7 +5247,7 @@ function CacheRoomContent({
                     onClick={openAvatarPicker}
                     title={isZh ? "点击更换头像" : "Click to change avatar"}
                     aria-label={isZh ? "更换头像" : "Change your avatar"}
-                    className="rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
+                    className="inline-flex cursor-pointer items-center justify-center rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
                   >
                     <AvatarBadge
                       seed={view.me?.slotId ?? slug}
@@ -5690,7 +5732,7 @@ function CacheRoomContent({
                   onClick={openAvatarPicker}
                   title={isZh ? "点击更换头像" : "Click to change avatar"}
                   aria-label={isZh ? "更换头像" : "Change your avatar"}
-                  className="rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
+                  className="inline-flex cursor-pointer items-center justify-center rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
                 >
                   <AvatarBadge
                     seed={view.me?.slotId ?? slug}
@@ -5725,7 +5767,7 @@ function CacheRoomContent({
           colorHex={myColor}
           displayName={myName}
           onSelect={handleSelectAvatar}
-          onClose={() => setAvatarPickerOpen(false)}
+          onClose={closeAvatarPicker}
         />
       )}
       {lightbox && (

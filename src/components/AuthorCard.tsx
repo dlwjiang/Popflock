@@ -169,7 +169,7 @@ function VoterAvatarStack({
         <span
           aria-hidden="true"
           className={`relative z-0 inline-flex items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] font-semibold tabular-nums text-[var(--ink-secondary)] ring-[1.5px] ring-[var(--bg-card)] ${
-            compact ? "h-4 min-w-4 px-1 text-[9px]" : "h-5 min-w-5 px-1 text-[10px]"
+            compact ? "h-5 min-w-5 px-1 text-[9px]" : "h-6 min-w-6 px-1 text-[10px]"
           }`}
         >
           +{overflow}
@@ -454,9 +454,9 @@ export const AuthorCard = React.memo(function AuthorCard({
 
   const avatarSize = isDeepReply ? "xs" : isNestedReply ? "sm" : "md";
   const avatarGutterClass = isDeepReply
-    ? "w-5 pt-0.5"
+    ? "w-6 pt-0.5"
     : isNestedReply
-      ? "w-6 pt-0.5 sm:w-7"
+      ? "w-8 pt-0.5 sm:w-9"
       : "w-[var(--room-avatar)]";
 
   return (
@@ -484,7 +484,7 @@ export const AuthorCard = React.memo(function AuthorCard({
               onClick={onAvatarClick}
               title={isZh ? "点击更换头像" : "Click to change avatar"}
               aria-label={isZh ? "更换头像" : "Change your avatar"}
-              className="rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
+              className="inline-flex cursor-pointer items-center justify-center rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
             >
               <AvatarBadge
                 seed={slot.authorId ?? slot.id}
@@ -501,7 +501,7 @@ export const AuthorCard = React.memo(function AuthorCard({
               onClick={() => onFilterAuthor?.(authorKey)}
               title={isZh ? `只看 ${slot.displayName} 的帖子` : `Filter posts by ${slot.displayName}`}
               aria-label={isZh ? `只看 ${slot.displayName} 的帖子` : `Filter posts by ${slot.displayName}`}
-              className="cursor-pointer rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
+              className="inline-flex cursor-pointer items-center justify-center rounded-full transition hover:scale-105 hover:ring-2 hover:ring-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] active:scale-95"
             >
               <AvatarBadge
                 seed={slot.authorId ?? slot.id}
@@ -569,17 +569,40 @@ export const AuthorCard = React.memo(function AuthorCard({
         >
           {/* Author Header Line */}
           <header
+            data-no-thread-open={canCollapseReplies && onToggleCollapseReplies ? "" : undefined}
+            title={canCollapseReplies && onToggleCollapseReplies ? collapseToggleLabel : undefined}
             onClick={
               canCollapseReplies && onToggleCollapseReplies
                 ? (e) => {
+                    if (
+                      e.defaultPrevented ||
+                      e.button !== 0 ||
+                      e.metaKey ||
+                      e.ctrlKey ||
+                      e.shiftKey ||
+                      e.altKey ||
+                      menuOpen
+                    ) {
+                      return;
+                    }
+                    const selection =
+                      typeof window !== "undefined" ? window.getSelection()?.toString() : "";
+                    if (selection && selection.trim().length > 0) return;
                     const target = e.target as HTMLElement | null;
-                    if (target?.closest("button, a, [data-no-thread-open]")) return;
+                    if (
+                      !target ||
+                      menuRef.current?.contains(target) ||
+                      target.closest('button, a, [role="button"], [role="menu"], [role="menuitem"]')
+                    ) {
+                      return;
+                    }
+                    e.stopPropagation();
                     onToggleCollapseReplies(slot.id);
                   }
                 : undefined
             }
             className={`flex items-start justify-between gap-2 ${
-              canCollapseReplies && onToggleCollapseReplies ? "cursor-pointer" : ""
+              canCollapseReplies && onToggleCollapseReplies ? "group/header cursor-pointer" : ""
             }`}
           >
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-snug">
@@ -706,8 +729,8 @@ export const AuthorCard = React.memo(function AuthorCard({
                   title={collapseToggleLabel}
                   className={`inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)]/20 ${
                     repliesCollapsed
-                      ? "ml-0.5 bg-[var(--bg-subtle)] px-1.5 py-px text-[10.5px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                      : "p-0.5 text-[var(--ink-muted)]/60 hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                      ? "ml-0.5 bg-[var(--bg-subtle)] px-1.5 py-px text-[10.5px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] group-hover/header:bg-[var(--bg-hover)] group-hover/header:text-[var(--ink-primary)]"
+                      : "p-0.5 text-[var(--ink-muted)]/60 hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] group-hover/header:bg-[var(--bg-subtle)] group-hover/header:text-[var(--ink-primary)]"
                   }`}
                 >
                   <ChevronDown

@@ -1,3 +1,4 @@
+import { AGENT_AVATARS } from "./avatars";
 import {
   FREE_AI_CALLS_PER_FLOCK,
   FREE_MAX_TTL_HOURS,
@@ -17,14 +18,9 @@ import {
   type PublicCacheView,
 } from "./types";
 
-export const AGENT_AVATAR_IDS = [
-  "compass-bot",
-  "radio-bot",
-  "lantern-bot",
-  "plane-bot",
-  "typewriter-bot",
-  "teacup-bot",
-] as const;
+export const AGENT_AVATAR_IDS: readonly string[] = AGENT_AVATARS.map(
+  (avatar) => avatar.id
+);
 
 export interface AgentGuideOptions {
   origin: string;

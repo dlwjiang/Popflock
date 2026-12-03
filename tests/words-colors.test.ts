@@ -39,6 +39,19 @@ describe("two-word slugs", () => {
     }
   });
 
+  it("keeps adjective and noun lists clean, unique, short, and disjoint", () => {
+    const adjSet = new Set<string>(ADJECTIVES);
+    const nounSet = new Set<string>(NOUNS);
+    expect(adjSet.size).toBe(ADJECTIVES.length);
+    expect(nounSet.size).toBe(NOUNS.length);
+    for (const word of [...ADJECTIVES, ...NOUNS]) {
+      expect(word).toMatch(/^[a-z]{3,8}$/);
+    }
+    for (const adj of ADJECTIVES) {
+      expect(nounSet.has(adj)).toBe(false);
+    }
+  });
+
   it("generates hyphenated one-block default author names", () => {
     for (let i = 0; i < 32; i++) {
       const name = generateDefaultAuthorName();
