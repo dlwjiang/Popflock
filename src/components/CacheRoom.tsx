@@ -15,7 +15,9 @@ import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   ArrowUp,
+  AtSign,
   BarChart3,
+  Bell,
   Check,
   ChevronRight,
   Clock,
@@ -71,20 +73,25 @@ import {
   clearCacheCredentials,
   clearCachePin,
   getActiveTheme,
+  getBrowserNotifyEnabled,
   getJoinSoundEnabled,
   loadCacheCredentials,
   loadPreferredAvatar,
   loadPreferredName,
+  loadRoomLastReadAt,
   saveCacheCredentials,
   savePreferredAvatar,
   savePreferredName,
+  saveRoomLastReadAt,
   setActiveTheme,
+  setBrowserNotifyEnabled,
   setJoinSoundEnabled,
   toggleActiveTheme,
 } from "@/lib/client-storage";
 import {
   installJoinSoundUnlockListeners,
   playJoinSound,
+  playPersonalPingSound,
   unlockJoinSoundAudio,
 } from "@/lib/join-sound";
 import { getAuthorColor, getSlugAccentColor } from "@/lib/colors";
@@ -97,7 +104,30 @@ import {
   type PendingScreenshot,
 } from "@/lib/image-compress";
 import { extractPostLinks, hasPostLinks } from "@/lib/links";
-import { buildRoomMentions } from "@/lib/mentions";
+import {
+  buildRoomMentions,
+  findMentionTrigger,
+  type MentionCandidate,
+} from "@/lib/mentions";
+import {
+  buildBadgedFaviconDataUrl,
+  collectMissedPersonalNotifications,
+  collectPersonalNotifications,
+  countNewRoomPosts,
+  formatRoomDocumentTitle,
+  mergePersonalNotifications,
+  type PersonalNotification,
+} from "@/lib/notifications";
+import {
+  applyTypingBroadcast,
+  formatTypingSummary,
+  isTypingBroadcastPayload,
+  pruneExpiredTypingPeers,
+  TYPING_BROADCAST_THROTTLE_MS,
+  TYPING_IDLE_STOP_MS,
+  type TypingBroadcastPayload,
+  type TypingPeer,
+} from "@/lib/typing";
 import {
   isPermanentExpiresAt,
   PERMANENT_EXPIRES_AT,
@@ -141,6 +171,10 @@ const AiOrganizePanel = dynamic(
 );
 const HostDrawer = dynamic(
   () => import("./HostDrawer").then((m) => m.HostDrawer),
+  { ssr: false }
+);
+const NotificationsPopover = dynamic(
+  () => import("./NotificationsPopover").then((m) => m.NotificationsPopover),
   { ssr: false }
 );
 const RoomMenuModal = dynamic(
@@ -368,6 +402,9 @@ function PostComposer({
   onAddFiles,
   onRemoveScreenshot,
   leftAccessory,
+  mentionCandidates = [],
+  priorityMentionAuthorIds,
+  onTypingActivity,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -389,15 +426,22 @@ function PostComposer({
   onAddFiles?: (files: File[]) => void;
   onRemoveScreenshot?: (localId: string) => void;
   leftAccessory?: React.ReactNode;
+  mentionCandidates?: readonly MentionCandidate[];
+  priorityMentionAuthorIds?: ReadonlySet<string>;
+  onTypingActivity?: (active: boolean) => void;
 }) {
   const { isZh } = useLocale();
   const ownRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const inputRef = textareaRef ?? ownRef;
+  const onTypingActivityRef = useRef(onTypingActivity);
+  onTypingActivityRef.current = onTypingActivity;
   const [caretPos, setCaretPos] = useState(0);
   const [dragActive, setDragActive] = useState(false);
   const [dismissedShortcodeKey, setDismissedShortcodeKey] = useState<string | null>(null);
   const [selectedShortcodeIdx, setSelectedShortcodeIdx] = useState(0);
+  const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
+  const [selectedMentionIdx, setSelectedMentionIdx] = useState(0);
   const isReply = replyMode ?? Boolean(onCancel);
   const shouldAutoFocus = autoFocus ?? Boolean(onCancel);
   const label =
@@ -416,9 +460,26 @@ function PostComposer({
     hasContentOrMedia &&
     (!pollOpen || (Boolean(value.trim()) && validPollCount >= MIN_POLL_OPTIONS));
 
+  const rawMentionTrigger = useMemo(
+    () =>
+      findMentionTrigger(value, caretPos, mentionCandidates, {
+        limit: 6,
+        priorityAuthorIds: priorityMentionAuthorIds,
+      }),
+    [value, caretPos, mentionCandidates, priorityMentionAuthorIds]
+  );
+  const mentionKey = rawMentionTrigger
+    ? `${rawMentionTrigger.start}:${rawMentionTrigger.query}`
+    : null;
+  const mentionTrigger =
+    rawMentionTrigger && mentionKey !== dismissedMentionKey ? rawMentionTrigger : null;
+  const safeMentionIdx = mentionTrigger
+    ? Math.min(selectedMentionIdx, mentionTrigger.matches.length - 1)
+    : 0;
+
   const rawTrigger = useMemo(
-    () => findShortcodeTrigger(value, caretPos, 6),
-    [value, caretPos]
+    () => (mentionTrigger ? null : findShortcodeTrigger(value, caretPos, 6)),
+    [mentionTrigger, value, caretPos]
   );
   const shortcodeKey = rawTrigger ? `${rawTrigger.start}:${rawTrigger.query}` : null;
   const shortcodeTrigger =
@@ -427,16 +488,22 @@ function PostComposer({
     ? Math.min(selectedShortcodeIdx, shortcodeTrigger.matches.length - 1)
     : 0;
 
-  const insertEmojiAtCursor = (emoji: string, replaceRange?: { start: number; end: number }) => {
+  const insertTextAtCursor = (
+    inserted: string,
+    replaceRange?: { start: number; end: number }
+  ) => {
     const input = inputRef.current;
     const start = replaceRange?.start ?? input?.selectionStart ?? value.length;
     const end = replaceRange?.end ?? input?.selectionEnd ?? value.length;
-    const nextValue = `${value.slice(0, start)}${emoji}${value.slice(end)}`;
-    const nextCaret = start + emoji.length;
+    const nextValue = `${value.slice(0, start)}${inserted}${value.slice(end)}`;
+    const nextCaret = start + inserted.length;
     onChange(nextValue);
+    onTypingActivityRef.current?.(nextValue.trim().length > 0);
     setCaretPos(nextCaret);
     setDismissedShortcodeKey(null);
     setSelectedShortcodeIdx(0);
+    setDismissedMentionKey(null);
+    setSelectedMentionIdx(0);
     requestAnimationFrame(() => {
       const el = inputRef.current;
       if (!el) return;
@@ -444,6 +511,25 @@ function PostComposer({
       el.setSelectionRange(nextCaret, nextCaret);
     });
   };
+
+  const insertEmojiAtCursor = (emoji: string, replaceRange?: { start: number; end: number }) => {
+    insertTextAtCursor(emoji, replaceRange);
+  };
+
+  const insertMentionAtCursor = (
+    displayName: string,
+    replaceRange?: { start: number; end: number }
+  ) => {
+    const afterChar = replaceRange ? value.slice(replaceRange.end, replaceRange.end + 1) : "";
+    const trailingSpace = afterChar && /\s/.test(afterChar) ? "" : " ";
+    insertTextAtCursor(`@${displayName}${trailingSpace}`, replaceRange);
+  };
+
+  useEffect(() => {
+    return () => {
+      onTypingActivityRef.current?.(false);
+    };
+  }, []);
 
   useLayoutEffect(() => {
     const input = inputRef.current;
@@ -467,7 +553,10 @@ function PostComposer({
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        if (canSubmit) onSubmit();
+        if (canSubmit) {
+          onTypingActivityRef.current?.(false);
+          onSubmit();
+        }
       }}
       onDragOver={(event) => {
         if (!onAddFiles || pending) return;
@@ -493,6 +582,36 @@ function PostComposer({
       }
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) return;
+        if (mentionTrigger) {
+          if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+            event.preventDefault();
+            setSelectedMentionIdx((i) => (i + 1) % mentionTrigger.matches.length);
+            return;
+          }
+          if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+            event.preventDefault();
+            setSelectedMentionIdx(
+              (i) => (i - 1 + mentionTrigger.matches.length) % mentionTrigger.matches.length
+            );
+            return;
+          }
+          if (event.key === "Tab" || (event.key === "Enter" && !event.metaKey && !event.ctrlKey)) {
+            event.preventDefault();
+            const picked = mentionTrigger.matches[safeMentionIdx];
+            if (picked) {
+              insertMentionAtCursor(picked.displayName, {
+                start: mentionTrigger.start,
+                end: mentionTrigger.end,
+              });
+            }
+            return;
+          }
+          if (event.key === "Escape") {
+            event.preventDefault();
+            setDismissedMentionKey(mentionKey);
+            return;
+          }
+        }
         if (shortcodeTrigger) {
           if (event.key === "ArrowRight" || event.key === "ArrowDown") {
             event.preventDefault();
@@ -526,6 +645,7 @@ function PostComposer({
         }
         if (onCancel && event.key === "Escape") {
           event.preventDefault();
+          onTypingActivityRef.current?.(false);
           onCancel();
         }
         if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
@@ -542,9 +662,12 @@ function PostComposer({
         maxLength={4_000}
         value={value}
         onChange={(event) => {
-          onChange(event.target.value);
-          setCaretPos(event.target.selectionStart ?? event.target.value.length);
+          const nextVal = event.target.value;
+          onChange(nextVal);
+          onTypingActivityRef.current?.(nextVal.trim().length > 0);
+          setCaretPos(event.target.selectionStart ?? nextVal.length);
           setSelectedShortcodeIdx(0);
+          setSelectedMentionIdx(0);
         }}
         onClick={(event) => setCaretPos(event.currentTarget.selectionStart ?? value.length)}
         onKeyUp={(event) => setCaretPos(event.currentTarget.selectionStart ?? value.length)}
@@ -574,6 +697,75 @@ function PostComposer({
           disabled={pending}
           isZh={isZh}
         />
+      )}
+
+      {/* Lightweight @mention autocomplete strip */}
+      {mentionTrigger && (
+        <div
+          role="listbox"
+          aria-label={isZh ? "提及成员补全" : "Mention suggestions"}
+          className="animate-panel-enter mt-1.5 flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/95 px-2 py-1.5 shadow-sm"
+        >
+          {mentionTrigger.matches.map((item, idx) => {
+            const active = idx === safeMentionIdx;
+            const colorHex = getAuthorColor(item.colorId).hex;
+            return (
+              <button
+                key={item.authorId}
+                type="button"
+                role="option"
+                aria-selected={active}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  insertMentionAtCursor(item.displayName, {
+                    start: mentionTrigger.start,
+                    end: mentionTrigger.end,
+                  });
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs transition ${
+                  active
+                    ? "bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
+                    : "text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
+                }`}
+              >
+                <span className="relative shrink-0">
+                  <AvatarBadge
+                    seed={item.authorId}
+                    avatarId={item.avatarId ?? undefined}
+                    isAgent={item.isAgent}
+                    colorHex={colorHex}
+                    size="2xs"
+                    className="rounded-full"
+                  />
+                  {item.agentStatus && (
+                    <span
+                      aria-hidden="true"
+                      className={`absolute -right-0.5 -bottom-0.5 h-1.5 w-1.5 rounded-full ring-1 ring-[var(--bg-canvas)] ${
+                        item.agentStatus === "thinking"
+                          ? "bg-amber-500"
+                          : "bg-emerald-500"
+                      }`}
+                    />
+                  )}
+                </span>
+                <span className="max-w-[120px] truncate font-medium">
+                  @{item.displayName}
+                </span>
+                {item.isAgent && (
+                  <span
+                    className={`rounded-full px-1 py-px font-mono-code text-[8.5px] font-semibold ${
+                      active
+                        ? "bg-white/20 text-current"
+                        : "bg-blue-500/10 text-blue-700 dark:text-blue-300"
+                    }`}
+                  >
+                    BOT
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
       )}
 
       {/* Lightweight :shortcode emoji suggestion strip */}
@@ -752,7 +944,10 @@ function PostComposer({
           {onCancel && (
             <button
               type="button"
-              onClick={onCancel}
+              onClick={() => {
+                onTypingActivityRef.current?.(false);
+                onCancel();
+              }}
               className="h-8 rounded-full px-3 text-xs font-medium text-[var(--ink-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
               {isZh ? "取消" : "Cancel"}
@@ -777,6 +972,9 @@ const RoomComposer = React.memo(function RoomComposer({
   pending,
   modalMode = false,
   textareaRef,
+  insertMentionRef,
+  mentionCandidates,
+  onTypingActivity,
   onSubmitPost,
   onShowToast,
 }: {
@@ -785,6 +983,9 @@ const RoomComposer = React.memo(function RoomComposer({
   pending: boolean;
   modalMode?: boolean;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
+  insertMentionRef?: React.MutableRefObject<((displayName: string) => void) | null>;
+  mentionCandidates?: readonly MentionCandidate[];
+  onTypingActivity?: (active: boolean) => void;
   onSubmitPost: (
     content: string,
     pollOptions?: string[],
@@ -800,6 +1001,28 @@ const RoomComposer = React.memo(function RoomComposer({
   const screenshotsRef = useRef<PendingScreenshot[]>([]);
   screenshotsRef.current = screenshots;
   const effectivePollOpen = pollOpen && votingEnabled;
+
+  useEffect(() => {
+    if (!insertMentionRef) return;
+    insertMentionRef.current = (displayName: string) => {
+      const token = `@${displayName} `;
+      setContent((prev) => {
+        if (!prev) return token;
+        const needsSpace = !/\s$/.test(prev);
+        return `${prev}${needsSpace ? " " : ""}${token}`;
+      });
+      requestAnimationFrame(() => {
+        const el = textareaRef?.current;
+        if (!el) return;
+        el.focus();
+        const end = el.value.length;
+        el.setSelectionRange(end, end);
+      });
+    };
+    return () => {
+      insertMentionRef.current = null;
+    };
+  }, [insertMentionRef, textareaRef]);
 
   useEffect(() => {
     return () => {
@@ -921,6 +1144,8 @@ const RoomComposer = React.memo(function RoomComposer({
       screenshots={screenshots}
       onAddFiles={(files) => { void handleAddFiles(files); }}
       onRemoveScreenshot={handleRemoveScreenshot}
+      mentionCandidates={mentionCandidates}
+      onTypingActivity={onTypingActivity}
     />
   );
 });
@@ -929,8 +1154,13 @@ function useCacheRealtime(
   slug: string,
   storageMode: PublicCacheView["storageMode"] | null,
   hasPin: boolean,
-  refresh: () => Promise<PublicCacheView | null>
+  refresh: () => Promise<PublicCacheView | null>,
+  onTyping?: (payload: TypingBroadcastPayload) => void
 ) {
+  const onTypingRef = useRef(onTyping);
+  onTypingRef.current = onTyping;
+  const sendTypingImplRef = useRef<((payload: TypingBroadcastPayload) => void) | null>(null);
+
   useEffect(() => {
     if (!storageMode) return;
     let disposed = false;
@@ -965,11 +1195,30 @@ function useCacheRealtime(
         const channel = supabase.channel(`geocache:${slug}`, {
           config: { broadcast: { self: false } },
         });
-        channel.on("broadcast", { event: "sync" }, scheduleRefresh).subscribe((status) => {
-          pushConnected = status === "SUBSCRIBED";
-          if (status === "SUBSCRIBED") scheduleRefresh();
-        });
+        channel
+          .on("broadcast", { event: "sync" }, scheduleRefresh)
+          .on("broadcast", { event: "typing" }, (msg: { payload?: unknown }) => {
+            if (isTypingBroadcastPayload(msg?.payload)) {
+              onTypingRef.current?.(msg.payload);
+            }
+          })
+          .subscribe((status) => {
+            pushConnected = status === "SUBSCRIBED";
+            if (status === "SUBSCRIBED") {
+              sendTypingImplRef.current = (payload) => {
+                void channel.send({
+                  type: "broadcast",
+                  event: "typing",
+                  payload,
+                });
+              };
+              scheduleRefresh();
+            } else {
+              sendTypingImplRef.current = null;
+            }
+          });
         cleanupSupabase = () => {
+          sendTypingImplRef.current = null;
           void supabase.removeChannel(channel);
         };
       });
@@ -999,6 +1248,7 @@ function useCacheRealtime(
     const poll = setInterval(pollIfDue, 4_000);
     return () => {
       disposed = true;
+      sendTypingImplRef.current = null;
       clearInterval(poll);
       if (refreshTimer) clearTimeout(refreshTimer);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
@@ -1007,6 +1257,10 @@ function useCacheRealtime(
       cleanupSupabase?.();
     };
   }, [slug, storageMode, hasPin, refresh]);
+
+  return useCallback((payload: TypingBroadcastPayload) => {
+    sendTypingImplRef.current?.(payload);
+  }, []);
 }
 
 export function CacheRoom({
@@ -1057,6 +1311,8 @@ function CacheRoomContent({
   const postingRef = useRef(false);
   const nextLocalPostId = useRef(0);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const desktopInsertMentionRef = useRef<((displayName: string) => void) | null>(null);
+  const modalInsertMentionRef = useRef<((displayName: string) => void) | null>(null);
   const focusedReplyRef = useRef<HTMLTextAreaElement>(null);
   const desktopSearchRef = useRef<HTMLInputElement>(null);
   const mobileSearchRef = useRef<HTMLInputElement>(null);
@@ -1113,10 +1369,58 @@ function CacheRoomContent({
   const [joinSoundEnabled, setJoinSoundEnabledState] = useState(true);
   const joinSoundEnabledRef = useRef(true);
   const [clockMs, setClockMs] = useState<number>(() => Date.now());
+  const [notifications, setNotifications] = useState<PersonalNotification[]>([]);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notificationsAnchorRect, setNotificationsAnchorRect] = useState<DOMRect | null>(null);
+  const [highlightedPostId, setHighlightedPostId] = useState<string | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [ambientUnreadCount, setAmbientUnreadCount] = useState(0);
+  const [isTabHidden, setIsTabHidden] = useState(false);
+  const [browserNotifyEnabled, setBrowserNotifyEnabledState] = useState(false);
+  const browserNotifyEnabledRef = useRef(false);
+  const [browserNotifyPermission, setBrowserNotifyPermission] = useState<
+    NotificationPermission | "unsupported"
+  >("unsupported");
+  const [visitCutoffIso, setVisitCutoffIso] = useState<string | null>(null);
+  const visitCutoffIsoRef = useRef<string | null>(null);
+  const [dividerDismissed, setDividerDismissed] = useState(false);
+  const [typingPeers, setTypingPeers] = useState<Map<string, TypingPeer>>(() => new Map());
+  const typingBroadcastRef = useRef<{
+    lastSentAt: number;
+    active: boolean;
+    parentId: string | null;
+    rootId: string | null;
+    idleTimer: ReturnType<typeof setTimeout> | null;
+  }>({
+    lastSentAt: 0,
+    active: false,
+    parentId: null,
+    rootId: null,
+    idleTimer: null,
+  });
+  const lastNotifiedViewRef = useRef<PublicCacheView | null>(null);
+  const originalFaviconHrefRef = useRef<string | null>(null);
+  const handleJumpToNotificationRef = useRef<(item: PersonalNotification) => void>(() => {});
   const lastPinnedKeyRef = useRef<string | null>(null);
   const lastSyncedJsonRef = useRef<string | null>(null);
   const joinPromiseRef = useRef<Promise<boolean> | null>(null);
   const wasFrozenRef = useRef<boolean | null>(null);
+
+  const getLatestRoomActivityIso = useCallback((roomView: PublicCacheView | null): string => {
+    if (!roomView) return new Date().toISOString();
+    let maxMs = Date.parse(roomView.createdAt) || 0;
+    let maxIso = roomView.createdAt;
+    for (const slot of roomView.slots) {
+      if (!slot.isPublished || slot.isHidden) continue;
+      const iso = slot.updatedAt || slot.createdAt;
+      const ms = Date.parse(iso);
+      if (!Number.isNaN(ms) && ms >= maxMs) {
+        maxMs = ms;
+        maxIso = iso;
+      }
+    }
+    return maxIso || new Date().toISOString();
+  }, []);
 
   const showToast = useCallback((message: Message) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -1142,8 +1446,20 @@ function CacheRoomContent({
     const storedJoinSound = getJoinSoundEnabled();
     joinSoundEnabledRef.current = storedJoinSound;
     setJoinSoundEnabledState(storedJoinSound);
+    const storedBrowserNotify = getBrowserNotifyEnabled();
+    browserNotifyEnabledRef.current = storedBrowserNotify;
+    setBrowserNotifyEnabledState(storedBrowserNotify);
+    if (typeof Notification !== "undefined") {
+      setBrowserNotifyPermission(Notification.permission);
+    } else {
+      setBrowserNotifyPermission("unsupported");
+    }
+    const storedCutoff = loadRoomLastReadAt(slug);
+    visitCutoffIsoRef.current = storedCutoff;
+    setVisitCutoffIso(storedCutoff);
     setPreferredName(loadPreferredName());
     setPreferredAvatar(loadPreferredAvatar());
+    setIsTabHidden(document.visibilityState === "hidden");
 
     let clockInterval: ReturnType<typeof setInterval> | null = null;
     const startClock = () => {
@@ -1157,25 +1473,42 @@ function CacheRoomContent({
       }
     };
     const onVis = () => {
-      if (document.visibilityState === "hidden") {
+      const hidden = document.visibilityState === "hidden";
+      setIsTabHidden(hidden);
+      if (hidden) {
         stopClock();
+        if (currentViewRef.current) {
+          saveRoomLastReadAt(slug, getLatestRoomActivityIso(currentViewRef.current));
+        }
       } else {
+        setAmbientUnreadCount(0);
         setClockMs(Date.now());
         startClock();
+        if (currentViewRef.current) {
+          saveRoomLastReadAt(slug, getLatestRoomActivityIso(currentViewRef.current));
+        }
       }
     };
     if (document.visibilityState !== "hidden") startClock();
     document.addEventListener("visibilitychange", onVis);
 
     const timers = popTimers.current;
+    const typingState = typingBroadcastRef.current;
     return () => {
       stopClock();
       document.removeEventListener("visibilitychange", onVis);
+      if (currentViewRef.current) {
+        saveRoomLastReadAt(slug, getLatestRoomActivityIso(currentViewRef.current));
+      }
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      if (typingState.idleTimer) {
+        clearTimeout(typingState.idleTimer);
+      }
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
     };
-  }, []);
+  }, [slug, getLatestRoomActivityIso]);
 
   // Precision expiry timer for agent "Thinking…" and inbox-polling "Listening" states
   // so expired presence indicators vanish right on schedule rather than waiting for the 30s clock tick.
@@ -1268,7 +1601,112 @@ function CacheRoomContent({
     return () => window.removeEventListener("scroll", onScroll);
   }, [bufferedNewPosts, flushBufferedView]);
 
+  const processIncomingRoomActivity = useCallback(
+    (next: PublicCacheView) => {
+      const prevNotified = lastNotifiedViewRef.current;
+
+      if (!prevNotified || prevNotified.slug !== next.slug) {
+        lastNotifiedViewRef.current = next;
+        const missed = collectMissedPersonalNotifications(next, visitCutoffIsoRef.current);
+        if (missed.length > 0) {
+          setNotifications((existing) => mergePersonalNotifications(existing, missed));
+        }
+        if (typeof document !== "undefined" && document.visibilityState === "visible") {
+          saveRoomLastReadAt(slug, getLatestRoomActivityIso(next));
+        }
+        return;
+      }
+
+      // Immediately clear typing badges for authors who just published a new slot
+      const prevPublishedIds = new Set(
+        prevNotified.slots.filter((s) => s.isPublished).map((s) => s.id)
+      );
+      const justPostedAuthorIds = new Set<string>();
+      for (const slot of next.slots) {
+        if (!slot.isPublished || prevPublishedIds.has(slot.id)) continue;
+        justPostedAuthorIds.add(slot.authorId ?? slot.id);
+      }
+      if (justPostedAuthorIds.size > 0) {
+        setTypingPeers((curr) => {
+          let changed = false;
+          for (const authorId of justPostedAuthorIds) {
+            if (curr.has(authorId)) {
+              changed = true;
+              break;
+            }
+          }
+          if (!changed) return curr;
+          const updated = new Map(curr);
+          for (const authorId of justPostedAuthorIds) {
+            updated.delete(authorId);
+          }
+          return updated;
+        });
+      }
+
+      const incoming = collectPersonalNotifications(prevNotified, next);
+      const newPostCount = countNewRoomPosts(prevNotified, next);
+      lastNotifiedViewRef.current = next;
+
+      const hidden =
+        typeof document !== "undefined" && document.visibilityState === "hidden";
+
+      if (incoming.length > 0) {
+        setNotifications((existing) => mergePersonalNotifications(existing, incoming));
+        const highSignal = incoming.filter(
+          (item) => item.kind === "reply" || item.kind === "mention"
+        );
+        if (highSignal.length > 0) {
+          const lead = highSignal[0];
+          if (joinSoundEnabledRef.current) {
+            void playPersonalPingSound({ isAgent: lead.actorIsAgent });
+          }
+          if (
+            hidden &&
+            browserNotifyEnabledRef.current &&
+            typeof Notification !== "undefined" &&
+            Notification.permission === "granted"
+          ) {
+            try {
+              const verb =
+                lead.kind === "reply"
+                  ? isZh
+                    ? "回复了你"
+                    : "replied to you"
+                  : isZh
+                    ? "提到了你"
+                    : "mentioned you";
+              const alert = new Notification(`${lead.actorName} ${verb} · /${slug}`, {
+                body: lead.snippet || undefined,
+                tag: `popflock:${slug}:${lead.postId}`,
+                silent: joinSoundEnabledRef.current,
+              });
+              alert.onclick = () => {
+                window.focus();
+                alert.close();
+                handleJumpToNotificationRef.current(lead);
+              };
+            } catch {
+              // Ignore browser notification errors in restricted contexts
+            }
+          }
+        }
+      }
+
+      if (hidden) {
+        if (newPostCount > 0) {
+          setAmbientUnreadCount((c) => c + newPostCount);
+        }
+      } else {
+        saveRoomLastReadAt(slug, getLatestRoomActivityIso(next));
+      }
+    },
+    [slug, isZh, getLatestRoomActivityIso]
+  );
+
   const confirmRoomView = useCallback((next: PublicCacheView, bumpMutation = true) => {
+    processIncomingRoomActivity(next);
+
     if (
       !bumpMutation &&
       currentViewRef.current &&
@@ -1322,7 +1760,7 @@ function CacheRoomContent({
       lastSyncedJsonRef.current = JSON.stringify(next);
     }
     publishRoomView();
-  }, [publishRoomView]);
+  }, [publishRoomView, processIncomingRoomActivity]);
 
   const buildAuthHeaders = useCallback(
     (overridePin?: string): HeadersInit => {
@@ -1523,12 +1961,147 @@ function CacheRoomContent({
     [slug, buildAuthHeaders, confirmRoomView, ensureJoined, showToast]
   );
 
-  useCacheRealtime(
+  const handleIncomingTyping = useCallback((payload: TypingBroadcastPayload) => {
+    const myAuthorId = currentViewRef.current?.me?.slotId ?? null;
+    setTypingPeers((current) => applyTypingBroadcast(current, payload, myAuthorId));
+  }, []);
+
+  const sendTypingBroadcast = useCacheRealtime(
     slug,
     status === "ready" ? view?.storageMode ?? null : null,
     view?.hasPin ?? false,
-    syncViewFromServer
+    syncViewFromServer,
+    handleIncomingTyping
   );
+
+  // Precision expiry timer for ephemeral typing indicators
+  useEffect(() => {
+    if (typingPeers.size === 0) return;
+    let earliestMs = Infinity;
+    for (const peer of typingPeers.values()) {
+      if (peer.expiresAt < earliestMs) earliestMs = peer.expiresAt;
+    }
+    if (!Number.isFinite(earliestMs)) return;
+    const delayMs = Math.max(40, earliestMs - Date.now() + 50);
+    const timer = setTimeout(() => {
+      setTypingPeers((curr) => pruneExpiredTypingPeers(curr, Date.now()));
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [typingPeers]);
+
+  const emitTyping = useCallback(
+    (parentId: string | null, rootId: string | null, active: boolean) => {
+      const curr = currentViewRef.current;
+      const state = typingBroadcastRef.current;
+      if (!curr || curr.isFrozen || !curr.me) return;
+
+      const clearIdleTimer = () => {
+        if (state.idleTimer) {
+          clearTimeout(state.idleTimer);
+          state.idleTimer = null;
+        }
+      };
+
+      const sendNow = (isTyping: boolean, pId: string | null, rId: string | null) => {
+        sendTypingBroadcast({
+          authorId: curr.me!.slotId,
+          displayName: curr.me!.displayName,
+          colorId: curr.me!.colorId,
+          avatarId: curr.me!.avatarId ?? null,
+          parentId: pId,
+          rootId: rId,
+          isTyping,
+          sentAt: Date.now(),
+        });
+      };
+
+      if (!active) {
+        clearIdleTimer();
+        if (state.active) {
+          state.active = false;
+          state.lastSentAt = 0;
+          sendNow(false, state.parentId, state.rootId);
+          state.parentId = null;
+          state.rootId = null;
+        }
+        return;
+      }
+
+      const now = Date.now();
+      const targetChanged = state.parentId !== parentId || state.rootId !== rootId;
+      if (!state.active || targetChanged || now - state.lastSentAt >= TYPING_BROADCAST_THROTTLE_MS) {
+        state.active = true;
+        state.parentId = parentId;
+        state.rootId = rootId;
+        state.lastSentAt = now;
+        sendNow(true, parentId, rootId);
+      }
+
+      clearIdleTimer();
+      state.idleTimer = setTimeout(() => {
+        state.idleTimer = null;
+        if (!state.active) return;
+        state.active = false;
+        state.lastSentAt = 0;
+        const latestMe = currentViewRef.current?.me;
+        if (!latestMe) return;
+        sendTypingBroadcast({
+          authorId: latestMe.slotId,
+          displayName: latestMe.displayName,
+          colorId: latestMe.colorId,
+          avatarId: latestMe.avatarId ?? null,
+          parentId: state.parentId,
+          rootId: state.rootId,
+          isTyping: false,
+          sentAt: Date.now(),
+        });
+        state.parentId = null;
+        state.rootId = null;
+      }, TYPING_IDLE_STOP_MS);
+    },
+    [sendTypingBroadcast]
+  );
+
+  const unreadPersonalCount = useMemo(
+    () => notifications.filter((item) => !item.read).length,
+    [notifications]
+  );
+
+  // Dynamic browser tab title + subtle inline SVG favicon dot when tab is backgrounded
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.title = formatRoomDocumentTitle({
+      slug,
+      personalUnreadCount: unreadPersonalCount,
+      ambientUnreadCount,
+      isHidden: isTabHidden,
+    });
+
+    const iconLink = document.querySelector<HTMLLinkElement>(
+      'link[rel="icon"], link[rel="shortcut icon"]'
+    );
+    if (iconLink) {
+      if (originalFaviconHrefRef.current === null) {
+        originalFaviconHrefRef.current = iconLink.getAttribute("href") ?? "/icon.svg";
+      }
+      if (isTabHidden && (unreadPersonalCount > 0 || ambientUnreadCount > 0)) {
+        const dotColor = unreadPersonalCount > 0 ? "#0284c7" : "#10b981";
+        iconLink.href = buildBadgedFaviconDataUrl(dotColor);
+      } else if (originalFaviconHrefRef.current) {
+        iconLink.href = originalFaviconHrefRef.current;
+      }
+    }
+
+    return () => {
+      document.title = `/${slug} | Popflock`;
+      const existingIcon = document.querySelector<HTMLLinkElement>(
+        'link[rel="icon"], link[rel="shortcut icon"]'
+      );
+      if (existingIcon && originalFaviconHrefRef.current) {
+        existingIcon.href = originalFaviconHrefRef.current;
+      }
+    };
+  }, [slug, unreadPersonalCount, ambientUnreadCount, isTabHidden]);
 
   // Initial load + restore secret #host=<token> backup link + non-blocking background auto-join
   useEffect(() => {
@@ -2782,6 +3355,22 @@ function CacheRoomContent({
     });
   }, [view, poppingIds, resolveLiveAgentStatus]);
 
+  const mentionCandidates = useMemo<MentionCandidate[]>(
+    () =>
+      participants.map((p) => ({
+        authorId: p.authorId,
+        displayName: p.displayName,
+        colorId: p.colorId,
+        avatarId: p.avatarId,
+        isAgent: p.isAgent,
+        agentStatus: p.agentStatus,
+        isHost: p.isHost,
+        isMine: p.isMine,
+        lastActiveMs: p.lastActiveMs,
+      })),
+    [participants]
+  );
+
   const qrPortalOriginRef = useRef<HTMLButtonElement | null>(null);
   const membersCardRef = useRef<HTMLDivElement | null>(null);
   const knownParticipantIdsRef = useRef<Set<string> | null>(null);
@@ -3107,6 +3696,227 @@ function CacheRoomContent({
       return b.latestActivity - a.latestActivity;
     });
   }, [activeAuthorFilter, activeSort, deferredSearchQuery, threads, slug, appHost]);
+
+  const unreadDividerIndex = useMemo(() => {
+    if (
+      !visitCutoffIso ||
+      dividerDismissed ||
+      activeSort !== "recent" ||
+      deferredSearchQuery.trim() ||
+      activeAuthorFilter ||
+      visibleThreads.length < 2
+    ) {
+      return null;
+    }
+    const cutoffMs = Date.parse(visitCutoffIso);
+    if (Number.isNaN(cutoffMs)) return null;
+
+    let splitIdx = 0;
+    let hasUnreadFromOthers = false;
+    while (splitIdx < visibleThreads.length && visibleThreads[splitIdx].latestActivity > cutoffMs) {
+      const thread = visibleThreads[splitIdx];
+      const entries = [thread.root, ...thread.replies];
+      if (
+        entries.some((entry) => {
+          if (entry.isMine || entry.isHidden) return false;
+          const ts = Date.parse(entry.updatedAt || entry.createdAt);
+          return !Number.isNaN(ts) && ts > cutoffMs;
+        })
+      ) {
+        hasUnreadFromOthers = true;
+      }
+      splitIdx += 1;
+    }
+
+    if (!hasUnreadFromOthers || splitIdx === 0 || splitIdx >= visibleThreads.length) {
+      return null;
+    }
+    return splitIdx;
+  }, [
+    visitCutoffIso,
+    dividerDismissed,
+    activeSort,
+    deferredSearchQuery,
+    activeAuthorFilter,
+    visibleThreads,
+  ]);
+
+  const { rootTypingPeers, typingPeersByRootId } = useMemo(() => {
+    const rootList: TypingPeer[] = [];
+    const byRoot = new Map<string, TypingPeer[]>();
+    for (const peer of typingPeers.values()) {
+      if (!peer.rootId) {
+        rootList.push(peer);
+      } else {
+        const list = byRoot.get(peer.rootId);
+        if (list) list.push(peer);
+        else byRoot.set(peer.rootId, [peer]);
+      }
+    }
+    return { rootTypingPeers: rootList, typingPeersByRootId: byRoot };
+  }, [typingPeers]);
+
+  const triggerHighlightPost = useCallback((postId: string) => {
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    setHighlightedPostId(postId);
+    highlightTimerRef.current = setTimeout(() => {
+      highlightTimerRef.current = null;
+      setHighlightedPostId((curr) => (curr === postId ? null : curr));
+    }, 1850);
+  }, []);
+
+  const handleToggleNotifications = useCallback((triggerEl: HTMLElement | null) => {
+    setNotificationsOpen((open) => {
+      if (open) return false;
+      if (triggerEl) {
+        setNotificationsAnchorRect(triggerEl.getBoundingClientRect());
+      }
+      return true;
+    });
+  }, []);
+
+  const handleMarkAllNotificationsRead = useCallback(() => {
+    setNotifications((prev) => prev.map((item) => (item.read ? item : { ...item, read: true })));
+  }, []);
+
+  const handleToggleBrowserNotify = useCallback(() => {
+    if (typeof Notification === "undefined") {
+      setBrowserNotifyPermission("unsupported");
+      return;
+    }
+    if (browserNotifyEnabledRef.current) {
+      setBrowserNotifyEnabled(false);
+      browserNotifyEnabledRef.current = false;
+      setBrowserNotifyEnabledState(false);
+      return;
+    }
+    if (Notification.permission === "granted") {
+      setBrowserNotifyEnabled(true);
+      browserNotifyEnabledRef.current = true;
+      setBrowserNotifyEnabledState(true);
+      setBrowserNotifyPermission("granted");
+      return;
+    }
+    if (Notification.permission === "denied") {
+      setBrowserNotifyPermission("denied");
+      showToast([
+        "Browser alerts are blocked in your browser settings.",
+        "浏览器已拦截通知权限，请在浏览器设置中重新开启。",
+      ]);
+      return;
+    }
+    void Notification.requestPermission().then((result) => {
+      setBrowserNotifyPermission(result);
+      if (result === "granted") {
+        setBrowserNotifyEnabled(true);
+        browserNotifyEnabledRef.current = true;
+        setBrowserNotifyEnabledState(true);
+      } else if (result === "denied") {
+        setBrowserNotifyEnabled(false);
+        browserNotifyEnabledRef.current = false;
+        setBrowserNotifyEnabledState(false);
+      }
+    });
+  }, [showToast]);
+
+  const handleJumpToNotification = useCallback(
+    (item: PersonalNotification) => {
+      setNotifications((prev) =>
+        prev.map((entry) => (entry.id === item.id ? { ...entry, read: true } : entry))
+      );
+      setNotificationsOpen(false);
+      flushBufferedView(false);
+      if (searchQuery) setSearchQuery("");
+      if (selectedAuthorId) setSelectedAuthorId(null);
+      if (activeSort !== "recent" && activeSort !== "votes") {
+        setSortMode("recent");
+      }
+      setCollapsedThreadIds((prev) => {
+        if (!prev.has(item.rootId) && !prev.has(item.postId)) return prev;
+        const next = new Set(prev);
+        next.delete(item.rootId);
+        next.delete(item.postId);
+        return next;
+      });
+      if (focusedPostIdRef.current && focusedPostIdRef.current !== item.postId && focusedPostIdRef.current !== item.rootId) {
+        closeThread();
+      }
+
+      const scrollAndHighlight = (attemptOpenThread: boolean) => {
+        if (typeof document === "undefined") return;
+        const selector = `[data-slot-id="${CSS.escape(item.postId)}"]`;
+        const el = document.querySelector<HTMLElement>(selector);
+        if (el) {
+          const prefersReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          el.scrollIntoView({
+            behavior: prefersReduced ? "auto" : "smooth",
+            block: "center",
+          });
+          triggerHighlightPost(item.postId);
+          return;
+        }
+        if (attemptOpenThread) {
+          openThread(item.postId);
+          window.setTimeout(() => scrollAndHighlight(false), 120);
+        }
+      };
+
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => scrollAndHighlight(true));
+      });
+    },
+    [
+      flushBufferedView,
+      searchQuery,
+      selectedAuthorId,
+      activeSort,
+      closeThread,
+      openThread,
+      triggerHighlightPost,
+    ]
+  );
+  handleJumpToNotificationRef.current = handleJumpToNotification;
+
+  const handleInsertMentionFromMember = useCallback(
+    (displayName: string) => {
+      if (currentViewRef.current?.isFrozen) return;
+      const token = `@${displayName} `;
+      if (replyingTo) {
+        setReplyingTo((curr) => {
+          if (!curr) return curr;
+          const needsSpace = curr.content.length > 0 && !/\s$/.test(curr.content);
+          return {
+            ...curr,
+            content: `${curr.content}${needsSpace ? " " : ""}${token}`,
+          };
+        });
+        return;
+      }
+      if (focusedPostIdRef.current) {
+        setFocusedReplyContent((prev) => {
+          const needsSpace = prev.length > 0 && !/\s$/.test(prev);
+          return `${prev}${needsSpace ? " " : ""}${token}`;
+        });
+        requestAnimationFrame(() => focusedReplyRef.current?.focus());
+        return;
+      }
+      if (
+        desktopInsertMentionRef.current &&
+        composerRef.current &&
+        composerRef.current.offsetParent !== null
+      ) {
+        if (sortMode === "recaps") handleSortChange("recent");
+        scrollToTopSmooth();
+        desktopInsertMentionRef.current(displayName);
+        return;
+      }
+      openOverlay("compose");
+      window.setTimeout(() => {
+        modalInsertMentionRef.current?.(displayName);
+      }, 40);
+    },
+    [replyingTo, sortMode, handleSortChange, openOverlay]
+  );
 
   useLayoutEffect(() => {
     const firstRects = pendingFlipRef.current;
@@ -3588,7 +4398,23 @@ function CacheRoomContent({
             </button>
           </div>
         </div>
-        {floatingToast}
+        {notificationsOpen && (
+        <NotificationsPopover
+          open={notificationsOpen}
+          anchorRect={notificationsAnchorRect}
+          items={notifications}
+          unreadCount={unreadPersonalCount}
+          browserNotifySupported={browserNotifyPermission !== "unsupported"}
+          browserNotifyEnabled={browserNotifyEnabled}
+          browserNotifyPermission={browserNotifyPermission}
+          onToggleBrowserNotify={handleToggleBrowserNotify}
+          onSelectItem={handleJumpToNotification}
+          onMarkAllRead={handleMarkAllNotificationsRead}
+          onClose={() => setNotificationsOpen(false)}
+        />
+      )}
+
+      {floatingToast}
       </div>
     );
   }
@@ -3770,6 +4596,7 @@ function CacheRoomContent({
         collapsibleReplyCount={opts?.collapsibleReplyCount}
         repliesCollapsed={opts?.repliesCollapsed}
         isNew={poppingIds.has(key)}
+        isHighlighted={highlightedPostId === slot.id}
         isReplying={activeReply?.postId === slot.id}
         isFocusedRoot={opts?.isFocusedRoot}
         onAvatarClick={slot.isMine && canChangeAvatar ? openAvatarPicker : undefined}
@@ -3786,7 +4613,34 @@ function CacheRoomContent({
     );
   };
 
-  const renderInlineReplyComposer = (depth: 1 | 2, focusParentAfter = false) => {
+  const renderTypingStrip = (
+    peers: readonly TypingPeer[],
+    mode: "post" | "reply",
+    className?: string
+  ) => {
+    const label = formatTypingSummary(peers, mode, isZh);
+    if (!label) return null;
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className={`flex items-center gap-1.5 text-[11.5px] text-[var(--ink-muted)] ${className ?? ""}`}
+      >
+        <span aria-hidden="true" className="inline-flex items-center gap-0.5 text-sky-500">
+          <span className="typing-dot h-1 w-1 rounded-full bg-current" />
+          <span className="typing-dot typing-dot-2 h-1 w-1 rounded-full bg-current" />
+          <span className="typing-dot typing-dot-3 h-1 w-1 rounded-full bg-current" />
+        </span>
+        <span className="truncate">{label}</span>
+      </div>
+    );
+  };
+
+  const renderInlineReplyComposer = (
+    depth: 1 | 2,
+    focusParentAfter = false,
+    threadAuthorIds?: ReadonlySet<string>
+  ) => {
     if (!activeReply) return null;
     const isDeep = depth >= 2;
     return (
@@ -3881,6 +4735,11 @@ function CacheRoomContent({
               screenshots={activeReply.screenshots}
               onAddFiles={(files) => { void handleAddReplyFiles(files); }}
               onRemoveScreenshot={handleRemoveReplyScreenshot}
+              mentionCandidates={mentionCandidates}
+              priorityMentionAuthorIds={threadAuthorIds}
+              onTypingActivity={(active) =>
+                emitTyping(activeReply.postId, activeReply.rootId, active)
+              }
             />
           </div>
         </div>
@@ -3911,6 +4770,12 @@ function CacheRoomContent({
     const rootLineColor = `color-mix(in srgb, ${rootColorHex} 26%, var(--border-hairline))`;
     const rootDrawerCollapsed = isRootCollapsed && !showRootComposer;
     const threadKey = postKeysRef.current.get(root.id) ?? root.id;
+    const threadAuthorIds = new Set<string>();
+    threadAuthorIds.add(root.authorId ?? root.id);
+    for (const r of replies) {
+      threadAuthorIds.add(r.authorId ?? r.id);
+    }
+    const threadTypers = typingPeersByRootId.get(root.id) ?? [];
 
     return (
       <section
@@ -3979,6 +4844,9 @@ function CacheRoomContent({
                   screenshots={focusedReplyScreenshots}
                   onAddFiles={(files) => { void handleAddFocusedReplyFiles(files); }}
                   onRemoveScreenshot={handleRemoveFocusedReplyScreenshot}
+                  mentionCandidates={mentionCandidates}
+                  priorityMentionAuthorIds={threadAuthorIds}
+                  onTypingActivity={(active) => emitTyping(root.id, root.id, active)}
                 />
               </div>
             </div>
@@ -4021,7 +4889,7 @@ function CacheRoomContent({
                   data-collapsed={rootDrawerCollapsed ? "true" : "false"}
                   className="thread-drawer-content"
                 >
-                  {showRootComposer && renderInlineReplyComposer(1)}
+                  {showRootComposer && renderInlineReplyComposer(1, false, threadAuthorIds)}
 
                   {branches.length > 0 && (
                     <div className="space-y-0.5">
@@ -4098,7 +4966,8 @@ function CacheRoomContent({
                                       data-collapsed={branchDrawerCollapsed ? "true" : "false"}
                                       className="thread-drawer-content"
                                     >
-                                      {showBranchComposer && renderInlineReplyComposer(2)}
+                                      {showBranchComposer &&
+                                        renderInlineReplyComposer(2, false, threadAuthorIds)}
 
                                       {visibleSubReplies.length > 0 && (
                                         <div className="space-y-0.5">
@@ -4166,7 +5035,7 @@ function CacheRoomContent({
                                                   </div>
                                                 )}
                                                 {showSubComposer &&
-                                                  renderInlineReplyComposer(2, true)}
+                                                  renderInlineReplyComposer(2, true, threadAuthorIds)}
                                               </div>
                                             );
                                           })}
@@ -4182,9 +5051,17 @@ function CacheRoomContent({
                       })}
                     </div>
                   )}
+                  {threadTypers.length > 0 &&
+                    renderTypingStrip(threadTypers, "reply", "px-2 pt-1.5 pb-0.5")}
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {!hasRepliesBranch && threadTypers.length > 0 && (
+          <div className="ml-[calc(var(--room-px)+var(--room-avatar)+var(--room-gap))] pb-2.5 pr-4">
+            {renderTypingStrip(threadTypers, "reply")}
           </div>
         )}
       </section>
@@ -4373,6 +5250,37 @@ function CacheRoomContent({
                 <span>{isZh ? "搜索" : "Search"}</span>
               </button>
 
+              <button
+                type="button"
+                data-notifications-trigger
+                onClick={(e) => handleToggleNotifications(e.currentTarget)}
+                aria-expanded={notificationsOpen}
+                aria-haspopup="dialog"
+                className={`flex w-full items-center justify-between gap-2 rounded-full px-3.5 py-2.5 text-[15px] transition active:scale-[0.98] hover:bg-[var(--bg-subtle)] ${
+                  notificationsOpen
+                    ? "font-bold text-[var(--ink-primary)]"
+                    : "font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                <span className="flex items-center gap-3.5">
+                  <span className="relative inline-flex shrink-0">
+                    <Bell className="h-5 w-5" />
+                    {unreadPersonalCount > 0 && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-sky-500 ring-2 ring-[var(--bg-canvas)]"
+                      />
+                    )}
+                  </span>
+                  <span>{isZh ? "消息" : "Activity"}</span>
+                </span>
+                {unreadPersonalCount > 0 && (
+                  <span className="rounded-full bg-sky-500/15 px-2 py-0.5 font-mono-code text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
+                    {unreadPersonalCount > 99 ? "99+" : unreadPersonalCount}
+                  </span>
+                )}
+              </button>
+
               {canShowAiNav && (
                 <button
                   type="button"
@@ -4520,20 +5428,20 @@ function CacheRoomContent({
                   aria-label={
                     joinSoundEnabled
                       ? isZh
-                        ? "关闭入群提示音"
-                        : "Mute join sound"
+                        ? "关闭群提示音（入群与回复）"
+                        : "Mute room & reply chimes"
                       : isZh
-                        ? "开启入群提示音"
-                        : "Unmute join sound"
+                        ? "开启群提示音（入群与回复）"
+                        : "Unmute room & reply chimes"
                   }
                   title={
                     joinSoundEnabled
                       ? isZh
-                        ? "入群提示音已开启"
-                        : "Join sound on"
+                        ? "入群与回复提示音已开启"
+                        : "Room & reply chimes on"
                       : isZh
-                        ? "入群提示音已静音"
-                        : "Join sound muted"
+                        ? "入群与回复提示音已静音"
+                        : "Room & reply chimes muted"
                   }
                   className={`inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] transition hover:bg-[var(--bg-subtle)] ${
                     joinSoundEnabled
@@ -4614,6 +5522,34 @@ function CacheRoomContent({
                   <Terminal aria-hidden="true" className="h-2.5 w-2.5" />
                   <span>.md</span>
                 </a>
+                <button
+                  type="button"
+                  data-notifications-trigger
+                  onClick={(e) => handleToggleNotifications(e.currentTarget)}
+                  aria-expanded={notificationsOpen}
+                  aria-haspopup="dialog"
+                  aria-label={
+                    unreadPersonalCount > 0
+                      ? isZh
+                        ? `与我相关（${unreadPersonalCount} 条未读）`
+                        : `Activity (${unreadPersonalCount} unread)`
+                      : isZh
+                        ? "与我相关"
+                        : "Activity"
+                  }
+                  title={isZh ? "与我相关" : "Activity"}
+                  className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] active:scale-95"
+                >
+                  <Bell className="h-3.5 w-3.5" />
+                  {unreadPersonalCount > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -top-0.5 -right-0.5 inline-flex min-w-[14px] items-center justify-center rounded-full bg-sky-500 px-1 text-[9px] font-bold leading-[14px] text-white ring-2 ring-[var(--bg-card)]"
+                    >
+                      {unreadPersonalCount > 9 ? "9+" : unreadPersonalCount}
+                    </span>
+                  )}
+                </button>
                 <button
                   type="button"
                   onClick={() => openOverlay("menu")}
@@ -5041,9 +5977,13 @@ function CacheRoomContent({
                   {participants.map((participant, idx) => {
                     const color = getAuthorColor(participant.colorId);
                     const isSelected = activeAuthorFilter === participant.authorId;
-                    const isRecentlyActive = isParticipantActive(participant);
-                    const beaconColor =
-                      participant.agentStatus === "thinking" ? "bg-amber-500" : "bg-emerald-500";
+                    const isTypingNow = typingPeers.has(participant.authorId);
+                    const isRecentlyActive = isTypingNow || isParticipantActive(participant);
+                    const beaconColor = isTypingNow
+                      ? "bg-sky-500"
+                      : participant.agentStatus === "thinking"
+                        ? "bg-amber-500"
+                        : "bg-emerald-500";
                     const delayMs = (idx * 340) % 2400;
                     return (
                       <button
@@ -5265,6 +6205,9 @@ function CacheRoomContent({
                     votingEnabled={view.votingEnabled}
                     pending={posting}
                     textareaRef={composerRef}
+                    insertMentionRef={desktopInsertMentionRef}
+                    mentionCandidates={mentionCandidates}
+                    onTypingActivity={(active) => emitTyping(null, null, active)}
                     onSubmitPost={submitRootPost}
                     onShowToast={showToast}
                   />
@@ -5323,12 +6266,48 @@ function CacheRoomContent({
             </div>
           )}
 
+          {/* Whisper-quiet root typing indicator */}
+          {activeSort === "recent" &&
+            !deferredSearchQuery.trim() &&
+            !activeAuthorFilter &&
+            rootTypingPeers.length > 0 && (
+              <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/55 px-[var(--room-px)] py-1.5">
+                {renderTypingStrip(rootTypingPeers, "post")}
+              </div>
+            )}
+
           {/* Single-Column Twitter Timeline */}
           {visibleThreads.length > 0 ? (
             <div className="divide-y divide-[var(--border-hairline)]">
-              {visibleThreads.map((thread) =>
-                renderThreadSection(thread, { allowFilterExpansion: true })
-              )}
+              {visibleThreads.map((thread, idx) => (
+                <React.Fragment key={postKeysRef.current.get(thread.root.id) ?? thread.root.id}>
+                  {unreadDividerIndex === idx && (
+                    <div
+                      role="separator"
+                      aria-label={
+                        isZh ? "上次离开后的新动态" : "New since your last visit"
+                      }
+                      className="flex items-center gap-2.5 bg-[var(--bg-canvas)]/50 px-[var(--room-px)] py-1.5"
+                    >
+                      <span aria-hidden="true" className="h-px flex-1 bg-sky-500/30" />
+                      <span className="shrink-0 text-[10.5px] font-medium tracking-wide text-sky-700 dark:text-sky-300">
+                        {isZh ? "上次离开后的新动态" : "New since your last visit"}
+                      </span>
+                      <span aria-hidden="true" className="h-px flex-1 bg-sky-500/30" />
+                      <button
+                        type="button"
+                        onClick={() => setDividerDismissed(true)}
+                        aria-label={isZh ? "隐藏分隔线" : "Dismiss divider"}
+                        title={isZh ? "隐藏分隔线" : "Dismiss"}
+                        className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )}
+                  {renderThreadSection(thread, { allowFilterExpansion: true })}
+                </React.Fragment>
+              ))}
             </div>
           ) : (
             <div className="px-6 py-16 text-center">
@@ -5490,29 +6469,20 @@ function CacheRoomContent({
                 {participants.map((participant, idx) => {
                   const color = getAuthorColor(participant.colorId);
                   const isSelected = activeAuthorFilter === participant.authorId;
-                  const isRecentlyActive = isParticipantActive(participant);
-                  const beaconColor =
-                    participant.agentStatus === "thinking" ? "bg-amber-500" : "bg-emerald-500";
+                  const isTypingNow = typingPeers.has(participant.authorId);
+                  const isRecentlyActive = isTypingNow || isParticipantActive(participant);
+                  const beaconColor = isTypingNow
+                    ? "bg-sky-500"
+                    : participant.agentStatus === "thinking"
+                      ? "bg-amber-500"
+                      : "bg-emerald-500";
                   const isPortalInFlight = inFlightMemberIds.has(participant.authorId);
                   const isPortalLanded = landedMemberIds.has(participant.authorId);
                   const delayMs = (idx * 340) % 2400;
                   return (
-                    <button
+                    <div
                       key={participant.authorId}
-                      type="button"
-                      onClick={() => {
-                        if (activeSort === "recaps") handleSortChange("recent");
-                        setSelectedAuthorId((current) =>
-                          current === participant.authorId ? null : participant.authorId
-                        );
-                      }}
-                      aria-pressed={isSelected}
-                      title={
-                        isZh
-                          ? `筛选 ${participant.displayName} 的帖子`
-                          : `Filter posts by ${participant.displayName}`
-                      }
-                      className={`group/member flex w-full items-center justify-between gap-2.5 rounded-xl px-2 py-2 text-left transition ${
+                      className={`group/member flex w-full items-center gap-1 rounded-xl px-2 py-2 transition ${
                         isSelected
                           ? "bg-[var(--bg-subtle)] ring-1 ring-[var(--border-strong)]"
                           : "hover:bg-[var(--bg-subtle)]/60"
@@ -5520,72 +6490,115 @@ function CacheRoomContent({
                         isPortalLanded ? "animate-member-land" : ""
                       }`}
                     >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span
-                          data-member-avatar={participant.authorId}
-                          className="relative shrink-0"
-                        >
-                          <AvatarBadge
-                            seed={participant.authorId}
-                            avatarId={participant.avatarId ?? undefined}
-                            isAgent={participant.isAgent}
-                            colorHex={color.hex}
-                            size="sm"
-                            className="rounded-full"
-                          />
-                          {isRecentlyActive && (
-                            <span
-                              aria-hidden="true"
-                              className={`animate-live-beacon pointer-events-none absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full ${beaconColor} ring-2 ring-[var(--bg-card)]`}
-                              style={{ animationDelay: `${delayMs}ms` }}
-                            />
-                          )}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-xs font-semibold text-[var(--ink-primary)]">
-                              {participant.displayName}
-                            </span>
-                            {participant.isAgent && (
-                              <span className="shrink-0 rounded-full bg-blue-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold text-blue-700 dark:text-blue-300">
-                                BOT
-                              </span>
-                            )}
-                            {participant.isHost && (
-                              <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold text-amber-800 dark:text-amber-300">
-                                {isZh ? "主持" : "HOST"}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[11px] text-[var(--ink-muted)]">
-                            {isZh
-                              ? `${participant.postCount} 条帖子`
-                              : `${participant.postCount} ${participant.postCount === 1 ? "post" : "posts"}`}
-                            {participant.isAgent && participant.agentStatus && (
-                              <span className="ml-1 text-[var(--ink-secondary)]">
-                                ·{" "}
-                                {participant.agentStatus === "thinking"
-                                  ? isZh
-                                    ? "思考中…"
-                                    : "Thinking…"
-                                  : isZh
-                                    ? "监听中"
-                                    : "Listening"}
-                              </span>
-                            )}
-                          </p>
-                        </div>
-                      </div>
-                      <span
-                        className={`shrink-0 text-[11px] font-medium transition ${
-                          isSelected
-                            ? "text-[var(--ink-primary)]"
-                            : "text-[var(--ink-muted)] opacity-0 group-hover/member:opacity-100 group-focus-visible/member:opacity-100"
-                        }`}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (activeSort === "recaps") handleSortChange("recent");
+                          setSelectedAuthorId((current) =>
+                            current === participant.authorId ? null : participant.authorId
+                          );
+                        }}
+                        aria-pressed={isSelected}
+                        title={
+                          isZh
+                            ? `筛选 ${participant.displayName} 的帖子`
+                            : `Filter posts by ${participant.displayName}`
+                        }
+                        className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left focus-visible:outline-none"
                       >
-                        {isSelected ? (isZh ? "筛选中" : "Filtered") : (isZh ? "筛选" : "Filter")}
-                      </span>
-                    </button>
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span
+                            data-member-avatar={participant.authorId}
+                            className="relative shrink-0"
+                          >
+                            <AvatarBadge
+                              seed={participant.authorId}
+                              avatarId={participant.avatarId ?? undefined}
+                              isAgent={participant.isAgent}
+                              colorHex={color.hex}
+                              size="sm"
+                              className="rounded-full"
+                            />
+                            {isRecentlyActive && (
+                              <span
+                                aria-hidden="true"
+                                className={`animate-live-beacon pointer-events-none absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full ${beaconColor} ring-2 ring-[var(--bg-card)]`}
+                                style={{ animationDelay: `${delayMs}ms` }}
+                              />
+                            )}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-xs font-semibold text-[var(--ink-primary)]">
+                                {participant.displayName}
+                              </span>
+                              {participant.isAgent && (
+                                <span className="shrink-0 rounded-full bg-blue-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold text-blue-700 dark:text-blue-300">
+                                  BOT
+                                </span>
+                              )}
+                              {participant.isHost && (
+                                <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold text-amber-800 dark:text-amber-300">
+                                  {isZh ? "主持" : "HOST"}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-[var(--ink-muted)]">
+                              {isZh
+                                ? `${participant.postCount} 条帖子`
+                                : `${participant.postCount} ${participant.postCount === 1 ? "post" : "posts"}`}
+                              {isTypingNow ? (
+                                <span className="ml-1 font-medium text-sky-600 dark:text-sky-400">
+                                  · {isZh ? "正在输入…" : "typing…"}
+                                </span>
+                              ) : (
+                                participant.isAgent &&
+                                participant.agentStatus && (
+                                  <span className="ml-1 text-[var(--ink-secondary)]">
+                                    ·{" "}
+                                    {participant.agentStatus === "thinking"
+                                      ? isZh
+                                        ? "思考中…"
+                                        : "Thinking…"
+                                      : isZh
+                                        ? "监听中"
+                                        : "Listening"}
+                                  </span>
+                                )
+                              )}
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 text-[11px] font-medium transition ${
+                            isSelected
+                              ? "text-[var(--ink-primary)]"
+                              : "text-[var(--ink-muted)] opacity-0 group-hover/member:opacity-100 group-focus-within/member:opacity-100"
+                          }`}
+                        >
+                          {isSelected ? (isZh ? "筛选中" : "Filtered") : (isZh ? "筛选" : "Filter")}
+                        </span>
+                      </button>
+                      {!view.isFrozen && !participant.isMine && (
+                        <button
+                          type="button"
+                          onClick={() => handleInsertMentionFromMember(participant.displayName)}
+                          aria-label={
+                            isZh
+                              ? `在输入框中 @${participant.displayName}`
+                              : `Mention @${participant.displayName}`
+                          }
+                          title={
+                            isZh
+                              ? `提及 @${participant.displayName}`
+                              : `Mention @${participant.displayName}`
+                          }
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--ink-muted)] opacity-0 transition hover:bg-[var(--bg-card)] hover:text-[var(--ink-primary)] focus-visible:opacity-100 group-hover/member:opacity-100"
+                        >
+                          <AtSign className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -5753,6 +6766,9 @@ function CacheRoomContent({
                   votingEnabled={view.votingEnabled}
                   pending={posting}
                   modalMode
+                  insertMentionRef={modalInsertMentionRef}
+                  mentionCandidates={mentionCandidates}
+                  onTypingActivity={(active) => emitTyping(null, null, active)}
                   onSubmitPost={submitModalPost}
                   onShowToast={showToast}
                 />
@@ -5794,6 +6810,7 @@ function CacheRoomContent({
       {overlay === "menu" && (
         <RoomMenuModal
           open
+          currentSlug={view.slug}
           theme={theme}
           onSelectTheme={(next) => setTheme(setActiveTheme(next))}
           joinSoundEnabled={joinSoundEnabled}
@@ -5860,6 +6877,22 @@ function CacheRoomContent({
             </div>
           ))}
         </div>
+      )}
+
+      {notificationsOpen && (
+        <NotificationsPopover
+          open={notificationsOpen}
+          anchorRect={notificationsAnchorRect}
+          items={notifications}
+          unreadCount={unreadPersonalCount}
+          browserNotifySupported={browserNotifyPermission !== "unsupported"}
+          browserNotifyEnabled={browserNotifyEnabled}
+          browserNotifyPermission={browserNotifyPermission}
+          onToggleBrowserNotify={handleToggleBrowserNotify}
+          onSelectItem={handleJumpToNotification}
+          onMarkAllRead={handleMarkAllNotificationsRead}
+          onClose={() => setNotificationsOpen(false)}
+        />
       )}
 
       {floatingToast}

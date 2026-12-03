@@ -1045,6 +1045,44 @@ body {
   animation: memberLandFlash 880ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes postHighlightFlash {
+  0% {
+    background-color: color-mix(in srgb, var(--room-accent, #0284c7) 14%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.animate-post-highlight {
+  animation: postHighlightFlash 1800ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes typingDotWave {
+  0%,
+  80%,
+  100% {
+    opacity: 0.3;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+.typing-dot {
+  animation: typingDotWave 1.15s ease-in-out infinite;
+}
+
+.typing-dot-2 {
+  animation-delay: 140ms;
+}
+
+.typing-dot-3 {
+  animation-delay: 280ms;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .hero-stage-hold {
     opacity: 1 !important;
@@ -1100,7 +1138,9 @@ body {
   .qr-portal-orbit-spin,
   .qr-portal-drop-flight,
   .qr-portal-stage-pop,
-  .animate-member-land {
+  .animate-member-land,
+  .animate-post-highlight,
+  .typing-dot {
     animation: none !important;
   }
 }

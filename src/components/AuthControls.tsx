@@ -20,6 +20,7 @@ import { AvatarBadge } from "./AvatarBadge";
 import { BrandMark } from "./BrandMark";
 import { useConsent } from "./ConsentProvider";
 import { useAuth } from "@/lib/auth-context";
+import { hasRoomUnreadActivity } from "@/lib/client-storage";
 import { useLocale } from "@/lib/i18n";
 import type { OAuthProviderId } from "@/lib/types";
 
@@ -564,7 +565,14 @@ export function AuthControls({
                 </p>
               ) : (
                 <div className="max-h-44 space-y-0.5 overflow-y-auto">
-                  {myCaches.map((item) => (
+                  {myCaches.map((item) => {
+                    const isCurrentRoom =
+                      typeof window !== "undefined" &&
+                      (window.location.pathname === `/${item.slug}` ||
+                        window.location.pathname.startsWith(`/${item.slug}/`));
+                    const hasUnread =
+                      !isCurrentRoom && hasRoomUnreadActivity(item.slug, item.updatedAt);
+                    return (
                     <Link
                       key={item.slug}
                       role="menuitem"
@@ -574,6 +582,13 @@ export function AuthControls({
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
+                          {hasUnread && (
+                            <span
+                              title={isZh ? "有新动态" : "New activity since last visit"}
+                              aria-label={isZh ? "有新动态" : "Unread activity"}
+                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-500"
+                            />
+                          )}
                           <span className="font-mono-code truncate text-xs font-semibold text-[var(--ink-primary)]">
                             /{item.slug}
                           </span>
@@ -598,7 +613,8 @@ export function AuthControls({
                       </div>
                       <ExternalLink className="h-3 w-3 shrink-0 text-[var(--ink-muted)] opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100" />
                     </Link>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

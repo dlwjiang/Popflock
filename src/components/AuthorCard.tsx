@@ -60,6 +60,7 @@ interface AuthorCardProps {
   collapsibleReplyCount?: number;
   repliesCollapsed?: boolean;
   isNew?: boolean;
+  isHighlighted?: boolean;
   isReplying?: boolean;
   isFocusedRoot?: boolean;
   onAvatarClick?: () => void;
@@ -200,6 +201,7 @@ export const AuthorCard = React.memo(function AuthorCard({
   collapsibleReplyCount = 0,
   repliesCollapsed = false,
   isNew = false,
+  isHighlighted = false,
   isReplying = false,
   isFocusedRoot = false,
   onAvatarClick,
@@ -465,7 +467,9 @@ export const AuthorCard = React.memo(function AuthorCard({
       onClick={handleArticleClick}
       className={`group relative transition-colors ${articleSpacingClass} ${
         canClickSurface ? "cursor-pointer" : ""
-      } ${isNew ? "animate-post-pop" : ""} ${slot.isHidden ? "opacity-55" : ""}`}
+      } ${isNew ? "animate-post-pop" : ""} ${isHighlighted ? "animate-post-highlight" : ""} ${
+        slot.isHidden ? "opacity-55" : ""
+      }`}
     >
       <div
         className={`flex ${

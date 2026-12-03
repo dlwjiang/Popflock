@@ -1,5 +1,34 @@
 import { getAuthorColor } from "./colors";
-import type { AuthorColorId, PublicAuthorIdentity, PublicSlotView } from "./types";
+import type {
+  AgentPresenceState,
+  AuthorColorId,
+  PublicAuthorIdentity,
+  PublicSlotView,
+} from "./types";
+
+export interface MentionCandidate {
+  authorId: string;
+  displayName: string;
+  colorId: AuthorColorId;
+  avatarId: string | null;
+  isAgent: boolean;
+  isHost: boolean;
+  isMine: boolean;
+  agentStatus?: AgentPresenceState;
+  lastActiveMs: number;
+}
+
+export interface MentionTrigger {
+  query: string;
+  start: number;
+  end: number;
+  matches: MentionCandidate[];
+}
+
+export interface MentionSearchOptions {
+  limit?: number;
+  priorityAuthorIds?: ReadonlySet<string>;
+}
 
 export interface MentionTarget {
   name: string;
@@ -195,4 +224,91 @@ export function splitMentions(
   }
 
   return segments;
+}
+
+/**
+ * Ranks mentionable participants for the composer `@` autocomplete strip.
+ * Prioritizes: exact/prefix name matches -> thread participants (`priorityAuthorIds`)
+ * -> actively listening/thinking bots -> most recently active members.
+ * Excludes `isMine` unless the user explicitly types a non-empty matching query.
+ */
+export function searchMentionCandidates(
+  query: string,
+  candidates: readonly MentionCandidate[],
+  options?: MentionSearchOptions
+): MentionCandidate[] {
+  const limit = options?.limit ?? 6;
+  const priorityIds = options?.priorityAuthorIds;
+  const normalized = query.trim().toLowerCase();
+
+  const seenNames = new Set<string>();
+  const scored: Array<{ candidate: MentionCandidate; matchTier: number; priorityRank: number }> = [];
+
+  for (const candidate of candidates) {
+    const trimmed = candidate.displayName.trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (seenNames.has(lower)) continue;
+
+    if (candidate.isMine && normalized.length === 0) continue;
+
+    let matchTier = 0;
+    if (normalized.length === 0) {
+      matchTier = 1;
+    } else if (lower === normalized) {
+      matchTier = 3;
+    } else if (lower.startsWith(normalized)) {
+      matchTier = 2;
+    } else if (lower.includes(normalized)) {
+      matchTier = 1;
+    } else {
+      continue;
+    }
+
+    seenNames.add(lower);
+
+    let priorityRank = 0;
+    if (!candidate.isMine) priorityRank += 100;
+    if (priorityIds?.has(candidate.authorId)) priorityRank += 30;
+    if (candidate.isAgent && candidate.agentStatus) priorityRank += 15;
+    else if (candidate.isAgent) priorityRank += 5;
+
+    scored.push({ candidate, matchTier, priorityRank });
+  }
+
+  scored.sort((a, b) => {
+    if (b.matchTier !== a.matchTier) return b.matchTier - a.matchTier;
+    if (b.priorityRank !== a.priorityRank) return b.priorityRank - a.priorityRank;
+    return b.candidate.lastActiveMs - a.candidate.lastActiveMs;
+  });
+
+  return scored.slice(0, limit).map((item) => item.candidate);
+}
+
+/**
+ * Detects an active `@query` mention token immediately before the caret (e.g. `@` or `@fo`),
+ * ignoring email addresses (`a@b.com`) or mid-word `@` signs.
+ */
+export function findMentionTrigger(
+  text: string,
+  caretIndex: number,
+  candidates: readonly MentionCandidate[],
+  options?: MentionSearchOptions
+): MentionTrigger | null {
+  if (caretIndex <= 0 || caretIndex > text.length || candidates.length === 0) return null;
+  const beforeCaret = text.slice(0, caretIndex);
+  const match = /(?:^|[\s([{"'“‘（【])(@([^\s@]{0,32}))$/.exec(beforeCaret);
+  if (!match) return null;
+
+  const fullToken = match[1];
+  const query = match[2];
+  const matches = searchMentionCandidates(query, candidates, options);
+  if (matches.length === 0) return null;
+
+  return {
+    query,
+    start: caretIndex - fullToken.length,
+    end: caretIndex,
+    matches,
+  };
 }

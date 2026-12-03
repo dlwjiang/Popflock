@@ -24,6 +24,7 @@ import {
 import { AvatarBadge } from "./AvatarBadge";
 import { useConsent } from "./ConsentProvider";
 import { useAuth } from "@/lib/auth-context";
+import { hasRoomUnreadActivity } from "@/lib/client-storage";
 import { LocaleToggle, useLocale } from "@/lib/i18n";
 
 function formatProviderLabel(provider: string | null): string {
@@ -36,6 +37,7 @@ function formatProviderLabel(provider: string | null): string {
 
 export interface RoomMenuModalProps {
   open: boolean;
+  currentSlug?: string;
   theme: "light" | "dark";
   onSelectTheme: (next: "light" | "dark") => void;
   joinSoundEnabled?: boolean;
@@ -56,6 +58,7 @@ export interface RoomMenuModalProps {
 
 export function RoomMenuModal({
   open,
+  currentSlug,
   theme,
   onSelectTheme,
   joinSoundEnabled = true,
@@ -385,7 +388,10 @@ export function RoomMenuModal({
               {isZh ? "我的快闪群" : "Your flocks"}
             </p>
             <div className="max-h-36 space-y-0.5 overflow-y-auto">
-              {myCaches.map((item) => (
+              {myCaches.map((item) => {
+                const hasUnread =
+                  item.slug !== currentSlug && hasRoomUnreadActivity(item.slug, item.updatedAt);
+                return (
                 <Link
                   key={item.slug}
                   href={`/${item.slug}`}
@@ -394,6 +400,13 @@ export function RoomMenuModal({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
+                      {hasUnread && (
+                        <span
+                          title={isZh ? "有新动态" : "New activity since last visit"}
+                          aria-label={isZh ? "有新动态" : "Unread activity"}
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-500"
+                        />
+                      )}
                       <span className="font-mono-code truncate text-xs font-semibold text-[var(--ink-primary)]">
                         /{item.slug}
                       </span>
@@ -418,7 +431,8 @@ export function RoomMenuModal({
                   </div>
                   <ExternalLink className="h-3 w-3 shrink-0 text-[var(--ink-muted)] opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100" />
                 </Link>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}

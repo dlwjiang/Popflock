@@ -10,6 +10,8 @@ const PREF_NAME_KEY = "geocache:preferred-name";
 const PREF_AVATAR_KEY = "geocache:preferred-avatar";
 const THEME_KEY = "geocache:theme";
 const JOIN_SOUND_KEY = "geocache:join-sound";
+const BROWSER_NOTIFY_KEY = "popflock:browser-notify:v1";
+const LAST_READ_PREFIX = "popflock:last-read:";
 
 function hasStorage(): boolean {
   return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
@@ -169,6 +171,57 @@ export function setJoinSoundEnabled(enabled: boolean): boolean {
 
 export function toggleJoinSoundEnabled(): boolean {
   return setJoinSoundEnabled(!getJoinSoundEnabled());
+}
+
+export function getBrowserNotifyEnabled(): boolean {
+  if (!hasStorage()) return false;
+  try {
+    return window.localStorage.getItem(BROWSER_NOTIFY_KEY) === "on";
+  } catch {
+    return false;
+  }
+}
+
+export function setBrowserNotifyEnabled(enabled: boolean): boolean {
+  if (hasStorage()) {
+    try {
+      window.localStorage.setItem(BROWSER_NOTIFY_KEY, enabled ? "on" : "off");
+    } catch {
+      // ignore quota errors
+    }
+  }
+  return enabled;
+}
+
+export function loadRoomLastReadAt(slug: string): string | null {
+  if (!hasStorage() || !slug) return null;
+  try {
+    const raw = window.localStorage.getItem(`${LAST_READ_PREFIX}${slug}`);
+    if (!raw || Number.isNaN(Date.parse(raw))) return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+export function saveRoomLastReadAt(slug: string, iso: string): void {
+  if (!hasStorage() || !slug || !iso || Number.isNaN(Date.parse(iso))) return;
+  try {
+    const existing = loadRoomLastReadAt(slug);
+    if (existing && Date.parse(existing) >= Date.parse(iso)) return;
+    window.localStorage.setItem(`${LAST_READ_PREFIX}${slug}`, iso);
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function hasRoomUnreadActivity(slug: string, updatedAtIso: string): boolean {
+  const lastRead = loadRoomLastReadAt(slug);
+  if (!lastRead) return false;
+  const lastReadMs = Date.parse(lastRead);
+  const updatedMs = Date.parse(updatedAtIso);
+  if (!Number.isFinite(lastReadMs) || !Number.isFinite(updatedMs)) return false;
+  return updatedMs > lastReadMs + 1_000;
 }
 
 export interface LocalBrowserDataExport {

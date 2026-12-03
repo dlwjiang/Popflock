@@ -24,6 +24,8 @@ export interface PlayJoinSoundOptions {
   isAgent?: boolean;
   /** Bypass rapid-fire rate limiting (e.g., when previewing on explicit unmute click). */
   preview?: boolean;
+  /** Acoustic profile: room join pop-in vs gentle personal reply/mention chime. */
+  variant?: "join" | "ping";
 }
 
 export interface JoinSoundSpec {
@@ -59,14 +61,53 @@ export interface JoinSoundSpec {
 }
 
 export function computeJoinSoundSpec(
-  opts: Pick<PlayJoinSoundOptions, "burstIndex" | "isAgent"> = {}
+  opts: Pick<PlayJoinSoundOptions, "burstIndex" | "isAgent" | "variant"> = {}
 ): JoinSoundSpec {
+  const isAgent = Boolean(opts.isAgent);
+
+  if (opts.variant === "ping") {
+    // Softer, distinct personal chime (G5 -> B5 warm bell, subtle D6 shimmer for bot replies)
+    // with minimal pop transient so replies/@mentions are unmistakably gentler than room joins.
+    const note1Hz = isAgent ? 880.0 : 783.99; // A5 (bot reply) or G5 (human reply/mention)
+    const note2Hz = isAgent ? 1174.66 : 987.77; // D6 (bot reply) or B5 (human reply/mention)
+    return {
+      burstIndex: 0,
+      semitones: 0,
+      pitchMult: 1,
+      lowpassHz: isAgent ? 4200 : 3200,
+      pop: {
+        startHz: 320,
+        endHz: 480,
+        rampSec: 0.022,
+        decaySec: 0.032,
+        peakGain: 0.035,
+      },
+      notes: [
+        {
+          offsetSec: 0.01,
+          freqHz: note1Hz,
+          decaySec: 0.24,
+          peakGain: 0.085,
+          overtoneGain: 0.016,
+          overtoneDecaySec: 0.11,
+        },
+        {
+          offsetSec: 0.105,
+          freqHz: note2Hz,
+          decaySec: 0.34,
+          peakGain: 0.095,
+          overtoneGain: isAgent ? 0.026 : 0.018,
+          overtoneDecaySec: 0.16,
+        },
+      ],
+    };
+  }
+
   const rawIndex = Number.isFinite(opts.burstIndex) ? Math.floor(opts.burstIndex ?? 0) : 0;
   const burstIndex = Math.min(Math.max(0, rawIndex), PENTATONIC_SEMITONE_STEPS.length - 1);
   const semitones = PENTATONIC_SEMITONE_STEPS[burstIndex];
   const pitchMult = Math.pow(2, semitones / 12);
   const burstGainScale = 1 / (1 + burstIndex * 0.08);
-  const isAgent = Boolean(opts.isAgent);
 
   const note1Hz = (isAgent ? 659.25 : 587.33) * pitchMult; // E5 (agent) or D5 (human)
   const note2Hz = (isAgent ? 1046.5 : 880.0) * pitchMult; // C6 (agent) or A5 (human)
@@ -273,6 +314,7 @@ export function createJoinSoundEngine(deps: {
       const spec = computeJoinSoundSpec({
         burstIndex: opts.burstIndex,
         isAgent: opts.isAgent,
+        variant: opts.variant,
       });
       scheduleJoinSoundOnContext(audioCtx, spec);
       lastPlayedAt = playTime;
@@ -304,6 +346,12 @@ export function unlockJoinSoundAudio(): Promise<boolean> {
 
 export function playJoinSound(opts?: PlayJoinSoundOptions): Promise<boolean> {
   return defaultEngine.play(opts);
+}
+
+export function playPersonalPingSound(
+  opts?: Pick<PlayJoinSoundOptions, "isAgent" | "preview">
+): Promise<boolean> {
+  return defaultEngine.play({ ...opts, variant: "ping" });
 }
 
 /**

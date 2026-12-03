@@ -199,4 +199,22 @@ describe("join sound synthesis & autoplay safety", () => {
     clock += MIN_JOIN_SOUND_INTERVAL_MS + 5;
     expect(await engine.play()).toBe(true);
   });
+
+  it("produces a softer, higher personal ping chime distinct from the room join chime", async () => {
+    const joinSpec = computeJoinSoundSpec({ variant: "join" });
+    const pingSpec = computeJoinSoundSpec({ variant: "ping" });
+    const botPingSpec = computeJoinSoundSpec({ variant: "ping", isAgent: true });
+
+    expect(pingSpec.pop.peakGain).toBeLessThan(joinSpec.pop.peakGain);
+    expect(pingSpec.notes[0].freqHz).not.toBeCloseTo(joinSpec.notes[0].freqHz, 1);
+    expect(botPingSpec.notes[0].freqHz).toBeGreaterThan(pingSpec.notes[0].freqHz);
+
+    const mock = makeMockAudioContext({ initialState: "running" });
+    const engine = createJoinSoundEngine({
+      createContext: () => mock.ctx,
+      now: () => 5000,
+    });
+    expect(await engine.play({ variant: "ping" })).toBe(true);
+    expect(mock.oscillators.length).toBeGreaterThanOrEqual(2);
+  });
 });

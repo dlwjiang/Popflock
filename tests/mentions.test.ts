@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   buildMentionRegex,
   buildRoomMentions,
+  findMentionTrigger,
   mentionTargetFromColorId,
+  searchMentionCandidates,
   splitMentions,
+  type MentionCandidate,
 } from "@/lib/mentions";
 import type { PublicSlotView } from "@/lib/types";
 
@@ -101,5 +104,102 @@ describe("regex mention matching", () => {
       "@amber-otter",
       "fox",
     ]);
+  });
+});
+
+describe("@mention autocomplete search and triggers", () => {
+  const candidates: MentionCandidate[] = [
+    {
+      authorId: "me",
+      displayName: "self-user",
+      colorId: "slate",
+      avatarId: null,
+      isAgent: false,
+      isHost: true,
+      isMine: true,
+      lastActiveMs: 5000,
+    },
+    {
+      authorId: "bot-listening",
+      displayName: "scout-bot",
+      colorId: "cobalt",
+      avatarId: null,
+      isAgent: true,
+      agentStatus: "listening",
+      isHost: false,
+      isMine: false,
+      lastActiveMs: 2000,
+    },
+    {
+      authorId: "human-thread",
+      displayName: "amber-otter",
+      colorId: "terracotta",
+      avatarId: null,
+      isAgent: false,
+      isHost: false,
+      isMine: false,
+      lastActiveMs: 1000,
+    },
+    {
+      authorId: "human-recent",
+      displayName: "fox",
+      colorId: "emerald",
+      avatarId: null,
+      isAgent: false,
+      isHost: false,
+      isMine: false,
+      lastActiveMs: 4000,
+    },
+    {
+      authorId: "cjk-member",
+      displayName: "小狐狸",
+      colorId: "amber",
+      avatarId: null,
+      isAgent: false,
+      isHost: false,
+      isMine: false,
+      lastActiveMs: 3000,
+    },
+  ];
+
+  it("excludes self on empty query and ranks thread participants > listening bots > recent members", () => {
+    const results = searchMentionCandidates("", candidates, {
+      priorityAuthorIds: new Set(["human-thread"]),
+    });
+    expect(results.map((c) => c.authorId)).toEqual([
+      "human-thread",
+      "bot-listening",
+      "human-recent",
+      "cjk-member",
+    ]);
+  });
+
+  it("ranks exact > prefix > substring matches and allows matching self when explicitly typed", () => {
+    const exact = searchMentionCandidates("fox", candidates);
+    expect(exact.map((c) => c.authorId)).toEqual(["human-recent"]);
+
+    const selfTyped = searchMentionCandidates("self", candidates);
+    expect(selfTyped.map((c) => c.authorId)).toEqual(["me"]);
+  });
+
+  it("detects @mention trigger at start, after whitespace, and after CJK punctuation", () => {
+    const startTrigger = findMentionTrigger("@", 1, candidates);
+    expect(startTrigger?.start).toBe(0);
+    expect(startTrigger?.end).toBe(1);
+    expect(startTrigger?.query).toBe("");
+    expect(startTrigger?.matches.length).toBeGreaterThan(0);
+
+    const midTrigger = findMentionTrigger("Hey @sc", 7, candidates);
+    expect(midTrigger?.start).toBe(4);
+    expect(midTrigger?.end).toBe(7);
+    expect(midTrigger?.matches.map((m) => m.displayName)).toEqual(["scout-bot"]);
+
+    const cjkTrigger = findMentionTrigger("问一下（@小", 6, candidates);
+    expect(cjkTrigger?.matches.map((m) => m.displayName)).toEqual(["小狐狸"]);
+  });
+
+  it("ignores email addresses and returns null when no candidate matches", () => {
+    expect(findMentionTrigger("send to hi@fox", 14, candidates)).toBeNull();
+    expect(findMentionTrigger("hello @zzzzz", 12, candidates)).toBeNull();
   });
 });
