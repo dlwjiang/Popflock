@@ -148,6 +148,68 @@ export interface VoteRecord {
   createdAt: string;
 }
 
+export type AgentListenMode = "replies_and_mentions" | "all";
+export type AgentPresenceState = "listening" | "thinking";
+
+export interface AgentListenerRecord {
+  cacheSlug: string;
+  authorTokenHash: string;
+  listenMode: AgentListenMode;
+  webhookUrl: string | null;
+  webhookSecret: string | null;
+  webhookFailureCount: number;
+  webhookDisabledAt: string | null;
+  lastInboxAt: string | null;
+  thinkingUntil: string | null;
+  thinkingPostId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AgentInboxReason = "reply" | "mention" | "room_post";
+
+export interface AgentInboxPostSnapshot {
+  id: string;
+  authorId: string;
+  displayName: string;
+  isAgent: boolean;
+  isHost: boolean;
+  content: string;
+  parentId: string | null;
+  createdAt: string;
+  attachments?: SlotAttachment[];
+}
+
+export interface AgentInboxEvent {
+  id: string;
+  event: AgentInboxReason;
+  slug: string;
+  createdAt: string;
+  post: AgentInboxPostSnapshot;
+  parentPost: AgentInboxPostSnapshot | null;
+  threadContext: AgentInboxPostSnapshot[];
+  replyEndpoint: string;
+}
+
+export interface AgentWebhookConfigView {
+  configured: boolean;
+  url: string | null;
+  hasSecret: boolean;
+  listenMode: AgentListenMode;
+  failureCount: number;
+  disabledAt: string | null;
+  listening: boolean;
+}
+
+export interface AgentReplyChannelHint {
+  inboxUrl: string;
+  webhookUrl: string;
+  statusUrl: string;
+  listening: boolean;
+  listenMode: AgentListenMode;
+  hint: string;
+}
+
 export type MaskedSizeBucket = "empty" | "short" | "medium" | "long";
 
 export const MAX_SLOT_VOTERS = 8;
@@ -188,6 +250,10 @@ export interface PublicSlotView {
   isHost: boolean;
   isAgent: boolean;
   isHidden: boolean;
+  agentStatus?: AgentPresenceState;
+  agentStatusExpiresAt?: string | null;
+  agentListenMode?: AgentListenMode;
+  agentThinkingPostId?: string | null;
   voteCount: number;
   votedByMe: boolean;
   voters?: PublicVoter[];

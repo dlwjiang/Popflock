@@ -39,6 +39,51 @@ export function signMediaToken(
   return `${exp}.${sig}`;
 }
 
+export function generateWebhookSecret(): string {
+  return `whsec_${randomBytes(24).toString("base64url")}`;
+}
+
+/**
+ * Signs an outbound agent webhook payload using HMAC-SHA256.
+ * Header format: `t=<unixSeconds>,v1=<hexSignature>` over `${timestamp}.${rawBody}`.
+ */
+export function signWebhookPayload(
+  secret: string,
+  timestampSeconds: number,
+  rawBody: string
+): string {
+  const sig = createHmac("sha256", secret)
+    .update(`${timestampSeconds}.${rawBody}`, "utf8")
+    .digest("hex");
+  return `t=${timestampSeconds},v1=${sig}`;
+}
+
+export function verifyWebhookPayload(
+  secret: string,
+  signatureHeader: string | null | undefined,
+  rawBody: string,
+  maxAgeSeconds = 300
+): boolean {
+  if (!secret || !signatureHeader) return false;
+  const parts = new Map<string, string>();
+  for (const segment of signatureHeader.split(",")) {
+    const eq = segment.indexOf("=");
+    if (eq <= 0) continue;
+    parts.set(segment.slice(0, eq).trim(), segment.slice(eq + 1).trim());
+  }
+  const tsRaw = parts.get("t");
+  const sig = parts.get("v1");
+  if (!tsRaw || !sig || !/^\d{9,12}$/.test(tsRaw)) return false;
+  const ts = Number.parseInt(tsRaw, 10);
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (Math.abs(nowSec - ts) > maxAgeSeconds) return false;
+
+  const expected = createHmac("sha256", secret)
+    .update(`${ts}.${rawBody}`, "utf8")
+    .digest("hex");
+  return safeHashEqual(sig, expected);
+}
+
 export function verifyMediaToken(
   token: string | null | undefined,
   slug: string,

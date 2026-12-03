@@ -78,13 +78,21 @@ export function buildRoomMentions(
   return Array.from(byKey.values());
 }
 
+export interface MentionMatchOptions {
+  /** Require an explicit leading `@` before every display name (used for agent notification delivery). */
+  requireAtPrefix?: boolean;
+}
+
 /**
  * Builds a single boundary-aware regex matching any participant's name (with optional leading `@`).
  * - Longest names match first so e.g. `amber-otter-2` beats `amber-otter`.
  * - ASCII word/hyphen boundaries prevent matching inside unrelated words (e.g. `fox` inside `firefox`).
- * - Single-char ASCII names require an explicit `@` prefix so common letters like `a` or `I` don't match.
+ * - Single-char ASCII names (or when `requireAtPrefix: true`) require an explicit `@` prefix.
  */
-export function buildMentionRegex(mentions: readonly MentionTarget[]): RegExp | null {
+export function buildMentionRegex(
+  mentions: readonly MentionTarget[],
+  options?: MentionMatchOptions
+): RegExp | null {
   const unique = new Map<string, string>();
   for (const target of mentions) {
     const trimmed = target.name.trim();
@@ -94,19 +102,21 @@ export function buildMentionRegex(mentions: readonly MentionTarget[]): RegExp | 
   }
   if (unique.size === 0) return null;
 
+  const requireAt = Boolean(options?.requireAtPrefix);
   const sortedNames = Array.from(unique.values()).sort((a, b) => b.length - a.length);
   const branches = sortedNames.map((name) => {
     const escaped = escapeRegExp(name);
     const firstChar = name[0];
     const lastChar = name[name.length - 1];
     const isSingleAscii = name.length === 1 && SINGLE_ASCII_RE.test(firstChar);
-    const leadBoundary = ASCII_WORD_CHAR_RE.test(firstChar)
-      ? "(?<![A-Za-z0-9_@-])"
-      : "(?<!@)";
+    const leadBoundary =
+      requireAt || ASCII_WORD_CHAR_RE.test(firstChar)
+        ? "(?<![A-Za-z0-9_@-])"
+        : "(?<!@)";
     const trailBoundary = ASCII_WORD_CHAR_RE.test(lastChar)
       ? "(?![A-Za-z0-9_-])"
       : "";
-    const prefix = isSingleAscii ? "@" : "@?";
+    const prefix = requireAt || isSingleAscii ? "@" : "@?";
     return `${leadBoundary}${prefix}${escaped}${trailBoundary}`;
   });
 
@@ -119,9 +129,14 @@ interface CompiledMentions {
 }
 
 const mentionCache = new WeakMap<readonly MentionTarget[], CompiledMentions>();
+const strictMentionCache = new WeakMap<readonly MentionTarget[], CompiledMentions>();
 
-function getCompiledMentions(mentions: readonly MentionTarget[]): CompiledMentions {
-  const cached = mentionCache.get(mentions);
+function getCompiledMentions(
+  mentions: readonly MentionTarget[],
+  options?: MentionMatchOptions
+): CompiledMentions {
+  const cache = options?.requireAtPrefix ? strictMentionCache : mentionCache;
+  const cached = cache.get(mentions);
   if (cached) return cached;
 
   const lookup = new Map<string, MentionTarget>();
@@ -131,10 +146,10 @@ function getCompiledMentions(mentions: readonly MentionTarget[]): CompiledMentio
   }
 
   const compiled: CompiledMentions = {
-    regex: buildMentionRegex(mentions),
+    regex: buildMentionRegex(mentions, options),
     lookup,
   };
-  mentionCache.set(mentions, compiled);
+  cache.set(mentions, compiled);
   return compiled;
 }
 
@@ -143,13 +158,14 @@ function getCompiledMentions(mentions: readonly MentionTarget[]): CompiledMentio
  */
 export function splitMentions(
   text: string,
-  mentions: readonly MentionTarget[] | undefined
+  mentions: readonly MentionTarget[] | undefined,
+  options?: MentionMatchOptions
 ): MentionSegment[] {
   if (!text || !mentions || mentions.length === 0) {
     return text ? [{ type: "text", text }] : [];
   }
 
-  const { regex, lookup } = getCompiledMentions(mentions);
+  const { regex, lookup } = getCompiledMentions(mentions, options);
   if (!regex) return [{ type: "text", text }];
 
   regex.lastIndex = 0;

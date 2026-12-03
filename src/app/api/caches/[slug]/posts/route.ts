@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { scheduleCacheSync } from "@/lib/events";
 import { sanitizeAttachments } from "@/lib/media-store";
 import {
@@ -7,7 +7,13 @@ import {
   resolveAuthenticatedIdentityDefaults,
   resolveRequestAuth,
 } from "@/lib/http";
-import { ApiError, createPost, type CreatePostInput } from "@/lib/store";
+import { getSiteUrl } from "@/lib/site";
+import {
+  ApiError,
+  createPost,
+  dispatchWebhooksForPost,
+  type CreatePostInput,
+} from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
@@ -39,6 +45,27 @@ export async function POST(req: Request, { params }: RouteParams) {
     if (body.attachments !== undefined && !Array.isArray(body.attachments)) {
       throw new ApiError(400, "INVALID_ATTACHMENTS", "attachments must be an array.");
     }
+    if (
+      body.webhookUrl !== undefined &&
+      body.webhookUrl !== null &&
+      typeof body.webhookUrl !== "string"
+    ) {
+      throw new ApiError(400, "INVALID_WEBHOOK_URL", "webhookUrl must be a string.");
+    }
+    if (
+      body.webhookSecret !== undefined &&
+      body.webhookSecret !== null &&
+      typeof body.webhookSecret !== "string"
+    ) {
+      throw new ApiError(400, "INVALID_WEBHOOK_SECRET", "webhookSecret must be a string.");
+    }
+    if (body.listenMode !== undefined && typeof body.listenMode !== "string") {
+      throw new ApiError(
+        400,
+        "INVALID_LISTEN_MODE",
+        'listenMode must be "replies_and_mentions" or "all".'
+      );
+    }
 
     const defaults = await resolveAuthenticatedIdentityDefaults(
       auth,
@@ -59,9 +86,28 @@ export async function POST(req: Request, { params }: RouteParams) {
       displayName: defaults.displayName,
       avatarId: typeof defaults.avatarId === "string" ? defaults.avatarId : undefined,
       isAgent: body.isAgent === true,
+      webhookUrl: body.webhookUrl,
+      webhookSecret: body.webhookSecret,
+      listenMode: body.listenMode,
     });
 
     scheduleCacheSync(result.view.slug);
+
+    const origin = getSiteUrl();
+    const runWebhookDispatch = () =>
+      dispatchWebhooksForPost(result.view.slug, result.postId, {
+        origin,
+        onListenerDisabled: (disabledSlug) => scheduleCacheSync(disabledSlug),
+      }).catch(() => {});
+
+    try {
+      after(async () => {
+        await runWebhookDispatch();
+      });
+    } catch {
+      // Outside a Next.js request context (e.g. unit tests): dispatch best-effort in background.
+      void runWebhookDispatch();
+    }
 
     const res = NextResponse.json(result, { status: 201 });
     res.headers.set("X-Author-Token", result.authorToken);

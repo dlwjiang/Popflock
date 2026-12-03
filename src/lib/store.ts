@@ -2,11 +2,31 @@ import { randomUUID } from "crypto";
 import { promises as fs } from "fs";
 import path from "path";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import {
+  collectInboxEvents,
+  DEFAULT_THINKING_TTL_SECONDS,
+  InvalidInboxCursorError,
+  isListenerActive,
+  MAX_THINKING_TTL_SECONDS,
+  MIN_THINKING_TTL_SECONDS,
+  resolveAgentPresence,
+  resolveAgentPresenceDetail,
+  sanitizeListenMode,
+} from "./agent-inbox";
+import {
+  dispatchAgentWebhooks,
+  MAX_WEBHOOK_FAILURES,
+  sanitizeWebhookSecret,
+  validateWebhookUrl,
+  WebhookValidationError,
+  type WebhookDispatchOutcome,
+} from "./agent-webhook";
 import { isAiConfigured } from "./ai";
 import { sanitizeAvatarId } from "./avatars";
 import { pickNextColorId } from "./colors";
 import {
   generateToken,
+  generateWebhookSecret,
   hashPin,
   hashSecret,
   safeHashEqual,
@@ -32,9 +52,16 @@ import {
   sanitizePollOptions,
 } from "./polls";
 import { MAX_PUBLIC_AI_RECAPS, packAiRecaps, unpackAiRecaps } from "./recaps";
+import { getSiteUrl } from "./site";
 import {
   MAX_POST_LENGTH,
   MAX_SLOT_VOTERS,
+  type AgentInboxEvent,
+  type AgentListenMode,
+  type AgentListenerRecord,
+  type AgentPresenceState,
+  type AgentReplyChannelHint,
+  type AgentWebhookConfigView,
   type AuthorColorId,
   type CacheRecord,
   type FlockLinkPreview,
@@ -101,12 +128,19 @@ export interface JoinCacheInput {
   displayName?: string;
   avatarId?: string | null;
   isAgent?: boolean;
+  webhookUrl?: string | null;
+  webhookSecret?: string | null;
+  listenMode?: AgentListenMode;
 }
 
 export interface JoinCacheResult {
   authorToken: string;
   slotId: string;
   view: PublicCacheView;
+  webhook?: AgentWebhookConfigView;
+  webhookSecret?: string;
+  webhookError?: string;
+  _replyChannel?: AgentReplyChannelHint;
   _agentWarning?: string;
 }
 
@@ -123,6 +157,7 @@ export interface UpdateSlotResult {
   authorToken: string;
   slotId: string;
   created: boolean;
+  newlyPublishedPostId?: string;
   view: PublicCacheView;
 }
 
@@ -135,6 +170,10 @@ export interface CreatePostInput extends JoinCacheInput {
 
 export interface CreatePostResult extends UpdateSlotResult {
   postId: string;
+  webhook?: AgentWebhookConfigView;
+  webhookSecret?: string;
+  webhookError?: string;
+  _replyChannel?: AgentReplyChannelHint;
   _agentWarning?: string;
 }
 
@@ -162,6 +201,26 @@ interface RawCacheBundle {
   cache: CacheRecord;
   slots: SlotRecord[];
   votes: VoteRecord[];
+  agentListeners: AgentListenerRecord[];
+}
+
+type AgentListenerPatch = Partial<
+  Pick<
+    AgentListenerRecord,
+    | "listenMode"
+    | "webhookUrl"
+    | "webhookSecret"
+    | "webhookFailureCount"
+    | "webhookDisabledAt"
+    | "lastInboxAt"
+    | "thinkingUntil"
+    | "thinkingPostId"
+  >
+>;
+
+interface PatchAgentListenerOptions {
+  /** Only apply the patch if the existing listener currently has a non-null `lastInboxAt`. */
+  onlyIfHasLastInboxAt?: boolean;
 }
 
 type SlotPatch = Partial<
@@ -321,6 +380,23 @@ interface CacheBackend {
     removeTargetIds: string[],
     vote: VoteRecord
   ): Promise<void>;
+  getAgentListener(slug: string, authorTokenHash: string): Promise<AgentListenerRecord | null>;
+  patchAgentListener(
+    slug: string,
+    authorTokenHash: string,
+    patch: AgentListenerPatch,
+    nowIso: string,
+    options?: PatchAgentListenerOptions
+  ): Promise<AgentListenerRecord | null>;
+  deleteAgentListener(slug: string, authorTokenHash: string): Promise<void>;
+  recordWebhookDelivery(
+    slug: string,
+    authorTokenHash: string,
+    webhookUrl: string,
+    succeeded: boolean,
+    nowIso: string
+  ): Promise<{ disabledNow: boolean }>;
+  getRoomPollMarker(slug: string): Promise<string | null>;
   listUserCaches(userId: string): Promise<UserCacheSummary[]>;
   getUserProfile(userId: string): Promise<UserProfileRecord | null>;
   getUserProfiles(userIds: string[]): Promise<Map<string, UserProfileRecord>>;
@@ -477,6 +553,7 @@ interface LocalStoreFile {
   caches: Record<string, CacheRecord>;
   slots: Record<string, SlotRecord[]>;
   votes: Record<string, VoteRecord[]>;
+  agentListeners?: Record<string, AgentListenerRecord[]>;
   profiles?: Record<string, UserProfileRecord>;
 }
 
@@ -498,12 +575,13 @@ async function readLocalStore(): Promise<LocalStoreFile> {
       caches: parsed.caches ?? {},
       slots: parsed.slots ?? {},
       votes: parsed.votes ?? {},
+      agentListeners: parsed.agentListeners ?? {},
       profiles: parsed.profiles ?? {},
     };
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === "ENOENT") {
-      return { caches: {}, slots: {}, votes: {}, profiles: {} };
+      return { caches: {}, slots: {}, votes: {}, agentListeners: {}, profiles: {} };
     }
     throw err;
   }
@@ -548,6 +626,7 @@ class LocalFileCacheBackend implements CacheBackend {
         editedAt: slot.editedAt ?? null,
       })),
       votes: data.votes[slug] ?? [],
+      agentListeners: data.agentListeners?.[slug] ?? [],
     };
   }
 
@@ -556,6 +635,9 @@ class LocalFileCacheBackend implements CacheBackend {
       delete data.caches[slug];
       delete data.slots[slug];
       delete data.votes[slug];
+      if (data.agentListeners) {
+        delete data.agentListeners[slug];
+      }
     });
   }
 
@@ -759,6 +841,128 @@ class LocalFileCacheBackend implements CacheBackend {
         (v) => !(v.voterSlotId === voterSlotId && v.targetSlotId === targetSlotId)
       );
     });
+  }
+
+  async getAgentListener(
+    slug: string,
+    authorTokenHash: string
+  ): Promise<AgentListenerRecord | null> {
+    await localWriteQueue.catch(() => {});
+    const data = await readLocalStore();
+    const list = data.agentListeners?.[slug] ?? [];
+    const found = list.find((item) => safeHashEqual(item.authorTokenHash, authorTokenHash));
+    return found ? { ...found } : null;
+  }
+
+  async patchAgentListener(
+    slug: string,
+    authorTokenHash: string,
+    patch: AgentListenerPatch,
+    nowIso: string,
+    options?: PatchAgentListenerOptions
+  ): Promise<AgentListenerRecord | null> {
+    return mutateLocalStore((data) => {
+      const map = data.agentListeners ?? (data.agentListeners = {});
+      const list = map[slug] ?? [];
+      const idx = list.findIndex((item) =>
+        safeHashEqual(item.authorTokenHash, authorTokenHash)
+      );
+      const existing = idx >= 0 ? list[idx] : null;
+      if (options?.onlyIfHasLastInboxAt && (!existing || !existing.lastInboxAt)) {
+        return null;
+      }
+      const next: AgentListenerRecord = {
+        cacheSlug: slug,
+        authorTokenHash,
+        listenMode: patch.listenMode ?? existing?.listenMode ?? "replies_and_mentions",
+        webhookUrl:
+          patch.webhookUrl !== undefined ? patch.webhookUrl : (existing?.webhookUrl ?? null),
+        webhookSecret:
+          patch.webhookSecret !== undefined
+            ? patch.webhookSecret
+            : (existing?.webhookSecret ?? null),
+        webhookFailureCount:
+          patch.webhookFailureCount !== undefined
+            ? patch.webhookFailureCount
+            : (existing?.webhookFailureCount ?? 0),
+        webhookDisabledAt:
+          patch.webhookDisabledAt !== undefined
+            ? patch.webhookDisabledAt
+            : (existing?.webhookDisabledAt ?? null),
+        lastInboxAt:
+          patch.lastInboxAt !== undefined ? patch.lastInboxAt : (existing?.lastInboxAt ?? null),
+        thinkingUntil:
+          patch.thinkingUntil !== undefined
+            ? patch.thinkingUntil
+            : (existing?.thinkingUntil ?? null),
+        thinkingPostId:
+          patch.thinkingPostId !== undefined
+            ? patch.thinkingPostId
+            : (existing?.thinkingPostId ?? null),
+        createdAt: existing?.createdAt ?? nowIso,
+        updatedAt: nowIso,
+      };
+      if (idx >= 0) {
+        list[idx] = next;
+      } else {
+        list.push(next);
+      }
+      map[slug] = list;
+      return { ...next };
+    });
+  }
+
+  async deleteAgentListener(slug: string, authorTokenHash: string): Promise<void> {
+    await mutateLocalStore((data) => {
+      if (!data.agentListeners?.[slug]) return;
+      data.agentListeners[slug] = data.agentListeners[slug].filter(
+        (item) => !safeHashEqual(item.authorTokenHash, authorTokenHash)
+      );
+    });
+  }
+
+  async recordWebhookDelivery(
+    slug: string,
+    authorTokenHash: string,
+    webhookUrl: string,
+    succeeded: boolean,
+    nowIso: string
+  ): Promise<{ disabledNow: boolean }> {
+    return mutateLocalStore((data) => {
+      const list = data.agentListeners?.[slug];
+      if (!list) return { disabledNow: false };
+      const existing = list.find((item) =>
+        safeHashEqual(item.authorTokenHash, authorTokenHash)
+      );
+      if (!existing || !existing.webhookUrl || existing.webhookUrl !== webhookUrl) {
+        return { disabledNow: false };
+      }
+
+      if (succeeded) {
+        // Never re-enable a disabled circuit breaker on a late success; require explicit reconfiguration.
+        if (existing.webhookDisabledAt) {
+          return { disabledNow: false };
+        }
+        existing.webhookFailureCount = 0;
+        existing.updatedAt = nowIso;
+        return { disabledNow: false };
+      }
+
+      const nextCount = (existing.webhookFailureCount ?? 0) + 1;
+      existing.webhookFailureCount = nextCount;
+      existing.updatedAt = nowIso;
+      if (nextCount >= MAX_WEBHOOK_FAILURES && !existing.webhookDisabledAt) {
+        existing.webhookDisabledAt = nowIso;
+        return { disabledNow: true };
+      }
+      return { disabledNow: false };
+    });
+  }
+
+  async getRoomPollMarker(slug: string): Promise<string | null> {
+    await localWriteQueue.catch(() => {});
+    const data = await readLocalStore();
+    return data.caches[slug]?.updatedAt ?? null;
   }
 
   async replaceVote(
@@ -1007,6 +1211,9 @@ class LocalFileCacheBackend implements CacheBackend {
           delete data.caches[slug];
           delete data.slots[slug];
           delete data.votes[slug];
+          if (data.agentListeners) {
+            delete data.agentListeners[slug];
+          }
           deletedFlockSlugs.push(slug);
           deletedHostedFlocks += 1;
         } else {
@@ -1016,9 +1223,17 @@ class LocalFileCacheBackend implements CacheBackend {
         }
       }
 
+      const deletedListenerHashesBySlug = new Map<string, Set<string>>();
       for (const [slug, slots] of Object.entries(data.slots)) {
         for (const slot of slots) {
           if (slot.userId !== userId) continue;
+          let hashSet = deletedListenerHashesBySlug.get(slug);
+          if (!hashSet) {
+            hashSet = new Set<string>();
+            deletedListenerHashesBySlug.set(slug, hashSet);
+          }
+          hashSet.add(slot.authorTokenHash);
+
           if (options.erasePosts) {
             const existingAttachments = sanitizeAttachments(slot.attachments);
             if (existingAttachments.length > 0) {
@@ -1039,6 +1254,16 @@ class LocalFileCacheBackend implements CacheBackend {
             slot.userId = null;
             unlinkedPosts += 1;
           }
+        }
+      }
+
+      if (data.agentListeners && deletedListenerHashesBySlug.size > 0) {
+        for (const [slug, hashes] of deletedListenerHashesBySlug.entries()) {
+          const list = data.agentListeners[slug];
+          if (!list) continue;
+          data.agentListeners[slug] = list.filter(
+            (listener) => !Array.from(hashes).some((h) => safeHashEqual(listener.authorTokenHash, h))
+          );
         }
       }
 
@@ -1178,6 +1403,39 @@ interface DbVoteRow {
   created_at: string;
 }
 
+interface DbAgentListenerRow {
+  cache_slug: string;
+  author_token_hash: string;
+  listen_mode: string;
+  webhook_url: string | null;
+  webhook_secret: string | null;
+  webhook_failure_count: number;
+  webhook_disabled_at: string | null;
+  last_inbox_at: string | null;
+  thinking_until: string | null;
+  thinking_post_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapDbAgentListener(row: DbAgentListenerRow): AgentListenerRecord {
+  return {
+    cacheSlug: row.cache_slug,
+    authorTokenHash: row.author_token_hash,
+    listenMode: row.listen_mode === "all" ? "all" : "replies_and_mentions",
+    webhookUrl: row.webhook_url ?? null,
+    webhookSecret: row.webhook_secret ?? null,
+    webhookFailureCount:
+      typeof row.webhook_failure_count === "number" ? row.webhook_failure_count : 0,
+    webhookDisabledAt: row.webhook_disabled_at ?? null,
+    lastInboxAt: row.last_inbox_at ?? null,
+    thinkingUntil: row.thinking_until ?? null,
+    thinkingPostId: row.thinking_post_id ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 function mapDbCache(row: DbCacheRow): CacheRecord {
   return {
     slug: row.slug,
@@ -1288,6 +1546,8 @@ const SLOT_COLUMNS_NO_ATTACHMENTS =
 const SLOT_COLUMNS_LEGACY =
   "id, cache_slug, author_token_hash, display_name, color_id, content, original_content, parent_id, edited_at, is_host, is_agent, is_hidden, created_at, updated_at";
 const VOTE_COLUMNS = "cache_slug, voter_slot_id, target_slot_id, created_at";
+const AGENT_LISTENER_COLUMNS =
+  "cache_slug, author_token_hash, listen_mode, webhook_url, webhook_secret, webhook_failure_count, webhook_disabled_at, last_inbox_at, thinking_until, thinking_post_id, created_at, updated_at";
 
 class SupabaseCacheBackend implements CacheBackend {
   readonly mode = "supabase" as const;
@@ -1408,12 +1668,41 @@ class SupabaseCacheBackend implements CacheBackend {
       return rows;
     };
 
-    const [slotRows, voteRows] = await Promise.all([fetchAllSlots(), fetchAllVotes()]);
+    const fetchAllAgentListeners = async (): Promise<DbAgentListenerRow[]> => {
+      const pageSize = 1000;
+      const rows: DbAgentListenerRow[] = [];
+      for (let from = 0; ; from += pageSize) {
+        const { data, error } = await this.db
+          .from("geocache_agent_listeners")
+          .select(AGENT_LISTENER_COLUMNS)
+          .eq("cache_slug", slug)
+          .order("created_at", { ascending: true })
+          .order("author_token_hash", { ascending: true })
+          .range(from, from + pageSize - 1);
+        if (error) {
+          if (isMissingSchemaError(error)) {
+            return [];
+          }
+          throw new ApiError(500, "DB_ERROR", `Supabase listener error: ${error.message}`);
+        }
+        const batch = (data ?? []) as unknown as DbAgentListenerRow[];
+        rows.push(...batch);
+        if (batch.length < pageSize) break;
+      }
+      return rows;
+    };
+
+    const [slotRows, voteRows, listenerRows] = await Promise.all([
+      fetchAllSlots(),
+      fetchAllVotes(),
+      fetchAllAgentListeners(),
+    ]);
 
     return {
       cache: mapDbCache(cacheRow as unknown as DbCacheRow),
       slots: slotRows.map(mapDbSlot),
       votes: voteRows.map(mapDbVote),
+      agentListeners: listenerRows.map(mapDbAgentListener),
     };
   }
 
@@ -1835,6 +2124,228 @@ class SupabaseCacheBackend implements CacheBackend {
       }
     }
     await this.addVote(vote);
+  }
+
+  async getAgentListener(
+    slug: string,
+    authorTokenHash: string
+  ): Promise<AgentListenerRecord | null> {
+    const { data, error } = await this.db
+      .from("geocache_agent_listeners")
+      .select(AGENT_LISTENER_COLUMNS)
+      .eq("cache_slug", slug)
+      .eq("author_token_hash", authorTokenHash)
+      .maybeSingle();
+    if (error) {
+      if (isMissingSchemaError(error)) return null;
+      throw new ApiError(500, "DB_ERROR", `Failed to read agent listener: ${error.message}`);
+    }
+    return data ? mapDbAgentListener(data as unknown as DbAgentListenerRow) : null;
+  }
+
+  async patchAgentListener(
+    slug: string,
+    authorTokenHash: string,
+    patch: AgentListenerPatch,
+    nowIso: string,
+    options?: PatchAgentListenerOptions
+  ): Promise<AgentListenerRecord | null> {
+    const dbPatch: Record<string, unknown> = { updated_at: nowIso };
+    if (patch.listenMode !== undefined) dbPatch.listen_mode = patch.listenMode;
+    if (patch.webhookUrl !== undefined) dbPatch.webhook_url = patch.webhookUrl;
+    if (patch.webhookSecret !== undefined) dbPatch.webhook_secret = patch.webhookSecret;
+    if (patch.webhookFailureCount !== undefined) {
+      dbPatch.webhook_failure_count = patch.webhookFailureCount;
+    }
+    if (patch.webhookDisabledAt !== undefined) {
+      dbPatch.webhook_disabled_at = patch.webhookDisabledAt;
+    }
+    if (patch.lastInboxAt !== undefined) dbPatch.last_inbox_at = patch.lastInboxAt;
+    if (patch.thinkingUntil !== undefined) dbPatch.thinking_until = patch.thinkingUntil;
+    if (patch.thinkingPostId !== undefined) dbPatch.thinking_post_id = patch.thinkingPostId;
+
+    const throwIfError = (error: { message: string; code?: string | null }) => {
+      if (isMissingSchemaError({ code: error.code ?? undefined, message: error.message })) {
+        throw new ApiError(
+          503,
+          "SCHEMA_MIGRATION_REQUIRED",
+          "Run the latest supabase/schema.sql migration to enable agent listeners and webhooks."
+        );
+      }
+      throw new ApiError(500, "DB_ERROR", `Failed to save agent listener: ${error.message}`);
+    };
+
+    // 1. Try column-scoped UPDATE first so unrelated columns are never clobbered.
+    let updateQuery = this.db
+      .from("geocache_agent_listeners")
+      .update(dbPatch)
+      .eq("cache_slug", slug)
+      .eq("author_token_hash", authorTokenHash);
+    if (options?.onlyIfHasLastInboxAt) {
+      updateQuery = updateQuery.not("last_inbox_at", "is", null);
+    }
+    const { data: updatedRow, error: updateErr } = await updateQuery
+      .select(AGENT_LISTENER_COLUMNS)
+      .maybeSingle();
+
+    if (updateErr) {
+      throwIfError(updateErr);
+    }
+    if (updatedRow) {
+      return mapDbAgentListener(updatedRow as unknown as DbAgentListenerRow);
+    }
+    if (options?.onlyIfHasLastInboxAt) {
+      return null;
+    }
+
+    // 2. Row did not exist yet — insert with defaults + patch, ignoring conflicts so concurrent
+    // writers never clobber each other, then re-apply our column-scoped patch on conflict.
+    const insertRow: Record<string, unknown> = {
+      cache_slug: slug,
+      author_token_hash: authorTokenHash,
+      listen_mode: patch.listenMode ?? "replies_and_mentions",
+      webhook_url: patch.webhookUrl ?? null,
+      webhook_secret: patch.webhookSecret ?? null,
+      webhook_failure_count: patch.webhookFailureCount ?? 0,
+      webhook_disabled_at: patch.webhookDisabledAt ?? null,
+      last_inbox_at: patch.lastInboxAt ?? null,
+      thinking_until: patch.thinkingUntil ?? null,
+      thinking_post_id: patch.thinkingPostId ?? null,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    const { data: insertedRow, error: insertErr } = await this.db
+      .from("geocache_agent_listeners")
+      .upsert(insertRow, {
+        onConflict: "cache_slug,author_token_hash",
+        ignoreDuplicates: true,
+      })
+      .select(AGENT_LISTENER_COLUMNS)
+      .maybeSingle();
+
+    if (insertErr) {
+      throwIfError(insertErr);
+    }
+    if (insertedRow) {
+      return mapDbAgentListener(insertedRow as unknown as DbAgentListenerRow);
+    }
+
+    // Conflict happened between step 1 and step 2 — apply our column-scoped update now.
+    const { data: retryRow, error: retryErr } = await this.db
+      .from("geocache_agent_listeners")
+      .update(dbPatch)
+      .eq("cache_slug", slug)
+      .eq("author_token_hash", authorTokenHash)
+      .select(AGENT_LISTENER_COLUMNS)
+      .maybeSingle();
+    if (retryErr) {
+      throwIfError(retryErr);
+    }
+    return retryRow ? mapDbAgentListener(retryRow as unknown as DbAgentListenerRow) : null;
+  }
+
+  async deleteAgentListener(slug: string, authorTokenHash: string): Promise<void> {
+    const { error } = await this.db
+      .from("geocache_agent_listeners")
+      .delete()
+      .eq("cache_slug", slug)
+      .eq("author_token_hash", authorTokenHash);
+    if (error && !isMissingSchemaError(error)) {
+      throw new ApiError(500, "DB_ERROR", `Failed to remove agent listener: ${error.message}`);
+    }
+  }
+
+  async recordWebhookDelivery(
+    slug: string,
+    authorTokenHash: string,
+    webhookUrl: string,
+    succeeded: boolean,
+    nowIso: string
+  ): Promise<{ disabledNow: boolean }> {
+    // Prefer atomic Postgres RPC bound to webhook_url.
+    const { data: rpcResult, error: rpcError } = await this.db.rpc(
+      "geocache_record_webhook_delivery",
+      {
+        p_cache_slug: slug,
+        p_author_token_hash: authorTokenHash,
+        p_webhook_url: webhookUrl,
+        p_succeeded: succeeded,
+        p_max_failures: MAX_WEBHOOK_FAILURES,
+        p_now: nowIso,
+      }
+    );
+
+    if (!rpcError) {
+      return { disabledNow: Boolean(rpcResult) };
+    }
+    if (!isMissingSchemaError(rpcError)) {
+      throw new ApiError(500, "DB_ERROR", `Failed to record webhook delivery: ${rpcError.message}`);
+    }
+
+    // Fallback when atomic RPC hasn't been deployed yet: URL-bound update that never re-enables disabled hooks.
+    const { data, error } = await this.db
+      .from("geocache_agent_listeners")
+      .select("webhook_url, webhook_failure_count, webhook_disabled_at")
+      .eq("cache_slug", slug)
+      .eq("author_token_hash", authorTokenHash)
+      .eq("webhook_url", webhookUrl)
+      .maybeSingle();
+
+    if (error) {
+      if (isMissingSchemaError(error)) return { disabledNow: false };
+      throw new ApiError(500, "DB_ERROR", `Failed to read listener state: ${error.message}`);
+    }
+    const row = data as {
+      webhook_url?: string | null;
+      webhook_failure_count?: number;
+      webhook_disabled_at?: string | null;
+    } | null;
+    if (!row || !row.webhook_url) return { disabledNow: false };
+
+    if (succeeded) {
+      if (row.webhook_disabled_at) return { disabledNow: false };
+      const { error: okErr } = await this.db
+        .from("geocache_agent_listeners")
+        .update({
+          webhook_failure_count: 0,
+          updated_at: nowIso,
+        })
+        .eq("cache_slug", slug)
+        .eq("author_token_hash", authorTokenHash)
+        .eq("webhook_url", webhookUrl)
+        .is("webhook_disabled_at", null);
+      if (okErr && !isMissingSchemaError(okErr)) {
+        throw new ApiError(500, "DB_ERROR", `Failed to update listener state: ${okErr.message}`);
+      }
+      return { disabledNow: false };
+    }
+
+    const nextCount = (row.webhook_failure_count ?? 0) + 1;
+    const disabledNow = nextCount >= MAX_WEBHOOK_FAILURES && !row.webhook_disabled_at;
+    const { error: failErr } = await this.db
+      .from("geocache_agent_listeners")
+      .update({
+        webhook_failure_count: nextCount,
+        ...(disabledNow ? { webhook_disabled_at: nowIso } : {}),
+        updated_at: nowIso,
+      })
+      .eq("cache_slug", slug)
+      .eq("author_token_hash", authorTokenHash)
+      .eq("webhook_url", webhookUrl);
+    if (failErr && !isMissingSchemaError(failErr)) {
+      throw new ApiError(500, "DB_ERROR", `Failed to update listener failure count: ${failErr.message}`);
+    }
+    return { disabledNow };
+  }
+
+  async getRoomPollMarker(slug: string): Promise<string | null> {
+    const { data, error } = await this.db
+      .from("geocache_caches")
+      .select("updated_at")
+      .eq("slug", slug)
+      .maybeSingle();
+    if (error || !data) return null;
+    return (data as { updated_at?: string }).updated_at ?? null;
   }
 
   async listUserCaches(userId: string): Promise<UserCacheSummary[]> {
@@ -2298,7 +2809,7 @@ class SupabaseCacheBackend implements CacheBackend {
 
     const { data: remainingSlots, error: remainingErr } = await this.db
       .from("geocache_slots")
-      .select("id, cache_slug, color_id, attachments")
+      .select("id, cache_slug, author_token_hash, color_id, attachments")
       .eq("user_id", userId);
 
     if (remainingErr && !isMissingSchemaError(remainingErr)) {
@@ -2308,11 +2819,37 @@ class SupabaseCacheBackend implements CacheBackend {
     const userSlots = (remainingSlots ?? []) as Array<{
       id: string;
       cache_slug: string;
+      author_token_hash: string;
       color_id: string;
       attachments?: SlotAttachment[] | null;
     }>;
 
     if (userSlots.length > 0) {
+      // Remove any webhook/inbox listeners tied to this user's slots before unlinking/erasing
+      const listenerPairsBySlug = new Map<string, Set<string>>();
+      for (const slot of userSlots) {
+        if (!slot.author_token_hash) continue;
+        let hashes = listenerPairsBySlug.get(slot.cache_slug);
+        if (!hashes) {
+          hashes = new Set<string>();
+          listenerPairsBySlug.set(slot.cache_slug, hashes);
+        }
+        hashes.add(slot.author_token_hash);
+      }
+      for (const [slug, hashes] of listenerPairsBySlug.entries()) {
+        const { error: listenerDelErr } = await this.db
+          .from("geocache_agent_listeners")
+          .delete()
+          .eq("cache_slug", slug)
+          .in("author_token_hash", Array.from(hashes));
+        if (listenerDelErr && !isMissingSchemaError(listenerDelErr)) {
+          throw new ApiError(
+            500,
+            "DB_ERROR",
+            `Failed to remove user agent listeners: ${listenerDelErr.message}`
+          );
+        }
+      }
       if (options.erasePosts) {
         const attachmentsBySlug = new Map<string, SlotAttachment[]>();
         for (const slot of userSlots) {
@@ -2650,6 +3187,19 @@ function buildPublicView(
 
   let hiddenCount = 0;
   const slots: PublicSlotView[] = [];
+  const nowMs = Date.now();
+  const frozen = isEffectivelyFrozen(bundle.cache);
+  const listenerByHash = new Map<string, AgentListenerRecord>();
+  if (!frozen) {
+    for (const listener of bundle.agentListeners ?? []) {
+      listenerByHash.set(listener.authorTokenHash, listener);
+    }
+  }
+  const visiblePublishedIds = new Set<string>(
+    bundle.slots
+      .filter((s) => !s.isHidden && isPublished(s) && !isPollOptionContent(s.content))
+      .map((s) => s.id)
+  );
 
   for (const slot of bundle.slots) {
     if (slot.isHidden) {
@@ -2663,6 +3213,18 @@ function buildPublicView(
 
     const isMine = ownedAuthorHashes.some((hash) => safeHashEqual(hash, slot.authorTokenHash));
     const anchor = authorAnchors.get(slot.authorTokenHash);
+    const listener =
+      !frozen && slot.isAgent ? listenerByHash.get(slot.authorTokenHash) : undefined;
+    const presenceDetail = listener
+      ? resolveAgentPresenceDetail(listener, nowMs)
+      : { status: null, expiresAt: null };
+    const agentStatus = presenceDetail.status;
+    const safeThinkingPostId =
+      agentStatus === "thinking" &&
+      listener?.thinkingPostId &&
+      visiblePublishedIds.has(listener.thinkingPostId)
+        ? listener.thinkingPostId
+        : null;
     slots.push({
       id: slot.id,
       authorId: anchor?.id ?? slot.id,
@@ -2683,6 +3245,16 @@ function buildPublicView(
       isHost: slot.isHost,
       isAgent: slot.isAgent,
       isHidden: slot.isHidden,
+      ...(agentStatus
+        ? {
+            agentStatus,
+            ...(presenceDetail.expiresAt
+              ? { agentStatusExpiresAt: presenceDetail.expiresAt }
+              : {}),
+            agentListenMode: listener?.listenMode ?? "replies_and_mentions",
+            ...(safeThinkingPostId ? { agentThinkingPostId: safeThinkingPostId } : {}),
+          }
+        : {}),
       voteCount: voteCounts.get(slot.id) ?? 0,
       votedByMe: myVotedTargets.has(slot.id),
       voters: votersByTarget.get(slot.id) ?? [],
@@ -2892,7 +3464,7 @@ export async function createCache(input: CreateCacheInput): Promise<CreateCacheR
   }
 
   const view = buildPublicView(
-    { cache, slots: initialSlots, votes: [] },
+    { cache, slots: initialSlots, votes: [], agentListeners: [] },
     backend.mode,
     true,
     initialSlot,
@@ -2967,10 +3539,31 @@ export async function joinCache(
       requestedName.toLowerCase() !== mySlot.displayName.toLowerCase()
         ? buildSharedTokenCollisionWarning(mySlot.displayName, requestedName, "join")
         : undefined;
+
+    const wantsListenerMutation =
+      (input.webhookUrl !== undefined && input.webhookUrl !== null && input.webhookUrl !== "") ||
+      input.listenMode !== undefined;
+    if (wantsListenerMutation && isEffectivelyFrozen(bundle.cache) && !isHost) {
+      throw new ApiError(423, "CACHE_FROZEN", "This flock is locked (read-only).");
+    }
+
+    // If an explicit authorToken matched, scope listener updates strictly to that token's hash.
+    const explicitToken = auth.authorToken?.trim();
+    const targetListenerHash = explicitToken ? hashSecret(explicitToken) : mySlot.authorTokenHash;
+    const inlineWebhook = wantsListenerMutation
+      ? await applyOptionalInlineWebhook(backend, bundle, targetListenerHash, input)
+      : null;
+    const activeListener = findListenerInBundle(bundle, targetListenerHash);
     return {
-      authorToken: auth.authorToken?.trim() ?? "",
+      authorToken: explicitToken ?? "",
       slotId: mySlot.id,
       view: buildPublicView(bundle, backend.mode, isHost, mySlot, mySlots, planFlags),
+      ...(inlineWebhook?.webhook ? { webhook: inlineWebhook.webhook } : {}),
+      ...(inlineWebhook?.secret ? { webhookSecret: inlineWebhook.secret } : {}),
+      ...(inlineWebhook?.webhookError ? { webhookError: inlineWebhook.webhookError } : {}),
+      ...(input.isAgent || mySlot.isAgent
+        ? { _replyChannel: buildReplyChannelHint(bundle.cache.slug, activeListener) }
+        : {}),
       ...(identityWarning ? { _agentWarning: identityWarning } : {}),
     };
   }
@@ -2978,6 +3571,8 @@ export async function joinCache(
   if (isEffectivelyFrozen(bundle.cache) && !isHost) {
     throw new ApiError(423, "CACHE_FROZEN", "This flock is locked (read-only).");
   }
+
+  const validatedInlineWebhook = await validateOptionalInlineWebhookInput(input);
 
   const nowIso = new Date().toISOString();
   const authorToken = generateToken();
@@ -2995,10 +3590,28 @@ export async function joinCache(
   bundle.slots.push(newSlot);
   bundle.cache.updatedAt = nowIso;
 
+  const inlineWebhook = validatedInlineWebhook
+    ? await persistValidatedInlineWebhook(
+        backend,
+        bundle,
+        newSlot.authorTokenHash,
+        validatedInlineWebhook,
+        nowIso,
+        { swallowPersistenceError: true }
+      )
+    : null;
+  const activeListener = findListenerInBundle(bundle, newSlot.authorTokenHash);
+
   return {
     authorToken,
     slotId: newSlot.id,
     view: buildPublicView(bundle, backend.mode, isHost, newSlot, [newSlot], planFlags),
+    ...(inlineWebhook?.webhook ? { webhook: inlineWebhook.webhook } : {}),
+    ...(inlineWebhook?.secret ? { webhookSecret: inlineWebhook.secret } : {}),
+    ...(inlineWebhook?.webhookError ? { webhookError: inlineWebhook.webhookError } : {}),
+    ...(newSlot.isAgent
+      ? { _replyChannel: buildReplyChannelHint(bundle.cache.slug, activeListener) }
+      : {}),
   };
 }
 
@@ -3103,12 +3716,23 @@ function nextSlotTimestamp(previousAt: string, editedAt?: string | null): string
   return new Date(Math.max(Date.now(), latest + 1)).toISOString();
 }
 
+// Keep new post timestamps strictly monotonic across the room so inbox cursors never invert on same-ms ties.
+function nextRoomPostTimestamp(slots: readonly SlotRecord[], extraFloorIso?: string): string {
+  let latest = extraFloorIso ? Date.parse(extraFloorIso) : 0;
+  for (const slot of slots) {
+    const ms = Date.parse(slot.createdAt);
+    if (Number.isFinite(ms) && ms > latest) latest = ms;
+  }
+  return new Date(Math.max(Date.now(), latest + 1)).toISOString();
+}
+
 export async function createPost(
   rawSlug: string,
   auth: AuthContext,
   input: CreatePostInput
 ): Promise<CreatePostResult> {
   const backend = getBackend();
+  let validatedInlineWebhook: ValidatedInlineWebhook | null | undefined = undefined;
   for (;;) {
     const { bundle, authorToken, isHost, mySlot, mySlots } =
       await loadWritableBundle(backend, rawSlug, auth);
@@ -3139,6 +3763,11 @@ export async function createPost(
     const hasPoll = pollOptions.length >= MIN_POLL_OPTIONS;
     if (hasPoll && !bundle.cache.votingEnabled) {
       throw new ApiError(403, "POLLS_DISABLED", "Polls are paused by the host.");
+    }
+
+    // Validate inline webhook AFTER room authorization and post checks (prevents pre-auth DNS probing).
+    if (validatedInlineWebhook === undefined) {
+      validatedInlineWebhook = await validateOptionalInlineWebhookInput(input);
     }
 
     const appendPollOptions = async (
@@ -3173,10 +3802,8 @@ export async function createPost(
     };
 
     const created = !mySlot || !isEmptyAnchor(mySlot);
-    // The identity and vote anchor must come first even when posts share a clock tick.
-    const nowIso = mySlot && created
-      ? nextSlotTimestamp(mySlot.createdAt)
-      : new Date().toISOString();
+    // Keep timestamps strictly monotonic across the room so inbox cursors never skip same-ms posts.
+    const nowIso = nextRoomPostTimestamp(bundle.slots, mySlot?.createdAt);
     const published = {
       content,
       originalContent: content,
@@ -3231,6 +3858,20 @@ export async function createPost(
       }
       bundle.cache.updatedAt = finalIso;
 
+      const targetListenerHash = authorToken ? hashSecret(authorToken) : mySlot.authorTokenHash;
+      const inlineWebhook = validatedInlineWebhook
+        ? await persistValidatedInlineWebhook(
+            backend,
+            bundle,
+            targetListenerHash,
+            validatedInlineWebhook,
+            finalIso,
+            { swallowPersistenceError: true }
+          )
+        : null;
+      await clearListenerThinkingState(backend, bundle, targetListenerHash, finalIso);
+      const activeListener = findListenerInBundle(bundle, targetListenerHash);
+
       const planFlags = await resolveViewPlanFlags(backend, bundle, auth.userId);
       return {
         authorToken: authorToken ?? "",
@@ -3238,6 +3879,12 @@ export async function createPost(
         postId,
         created,
         view: buildPublicView(bundle, backend.mode, isHost, mySlot, mySlots, planFlags),
+        ...(inlineWebhook?.webhook ? { webhook: inlineWebhook.webhook } : {}),
+        ...(inlineWebhook?.secret ? { webhookSecret: inlineWebhook.secret } : {}),
+        ...(inlineWebhook?.webhookError ? { webhookError: inlineWebhook.webhookError } : {}),
+        ...(input.isAgent || mySlot.isAgent
+          ? { _replyChannel: buildReplyChannelHint(bundle.cache.slug, activeListener) }
+          : {}),
         ...(identityWarning ? { _agentWarning: identityWarning } : {}),
       };
     }
@@ -3262,6 +3909,18 @@ export async function createPost(
     const finalIso = await appendPollOptions(post, post.id, nowIso);
     bundle.cache.updatedAt = finalIso;
 
+    const inlineWebhook = validatedInlineWebhook
+      ? await persistValidatedInlineWebhook(
+          backend,
+          bundle,
+          post.authorTokenHash,
+          validatedInlineWebhook,
+          finalIso,
+          { swallowPersistenceError: true }
+        )
+      : null;
+    const activeListener = findListenerInBundle(bundle, post.authorTokenHash);
+
     const planFlags = await resolveViewPlanFlags(backend, bundle, auth.userId);
     return {
       authorToken: newToken,
@@ -3269,6 +3928,12 @@ export async function createPost(
       postId: post.id,
       created: true,
       view: buildPublicView(bundle, backend.mode, isHost, post, [post], planFlags),
+      ...(inlineWebhook?.webhook ? { webhook: inlineWebhook.webhook } : {}),
+      ...(inlineWebhook?.secret ? { webhookSecret: inlineWebhook.secret } : {}),
+      ...(inlineWebhook?.webhookError ? { webhookError: inlineWebhook.webhookError } : {}),
+      ...(post.isAgent
+        ? { _replyChannel: buildReplyChannelHint(bundle.cache.slug, activeListener) }
+        : {}),
     };
   }
 }
@@ -3317,8 +3982,9 @@ export async function updateSlot(
         );
       }
 
-      const nowIso = nextSlotTimestamp(target.updatedAt, target.editedAt);
+      const nowIso = nextRoomPostTimestamp(bundle.slots, target.updatedAt);
       const patch: SlotPatch = { updatedAt: nowIso };
+      let publishedFirstTime = false;
       if (input.content !== undefined) {
         const rawContent = sanitizeContent(input.content);
         const content = sanitizeContent(
@@ -3333,6 +3999,7 @@ export async function updateSlot(
           patch.editedAt = null;
           if (patch.originalContent !== null) {
             patch.createdAt = nowIso;
+            publishedFirstTime = true;
           }
         } else {
           const originalContent = target.originalContent ?? target.content;
@@ -3361,18 +4028,23 @@ export async function updateSlot(
       }
       await backend.updateCacheRow(bundle.cache.slug, { updatedAt: nowIso });
       bundle.cache.updatedAt = nowIso;
+      if (publishedFirstTime) {
+        const targetListenerHash = authorToken ? hashSecret(authorToken) : mySlot.authorTokenHash;
+        await clearListenerThinkingState(backend, bundle, targetListenerHash, nowIso);
+      }
 
       const planFlags = await resolveViewPlanFlags(backend, bundle, auth.userId);
       return {
         authorToken: authorToken ?? "",
         slotId: mySlot.id,
         created: false,
+        ...(publishedFirstTime ? { newlyPublishedPostId: target.id } : {}),
         view: buildPublicView(bundle, backend.mode, isHost, mySlot, mySlots, planFlags),
       };
     }
 
     // The Agent API can mint a token on the first PUT.
-    const nowIso = new Date().toISOString();
+    const nowIso = nextRoomPostTimestamp(bundle.slots);
     const newToken = generateToken();
     const content = input.content !== undefined ? sanitizeContent(input.content) : "";
     if (content.trim()) {
@@ -3396,6 +4068,7 @@ export async function updateSlot(
       authorToken: newToken,
       slotId: newSlot.id,
       created: true,
+      ...(content.trim() ? { newlyPublishedPostId: newSlot.id } : {}),
       view: buildPublicView(bundle, backend.mode, isHost, newSlot, [newSlot], planFlags),
     };
   }
@@ -4005,4 +4678,645 @@ export async function deleteUserData(
   });
   invalidateProStatusCache(backend, trimmed);
   return result;
+}
+
+// ============================================================================
+// Opt-in Agent Reply Channels (Inbox Long-Poll, Presence Status & Webhooks)
+// ============================================================================
+
+function findListenerInBundle(
+  bundle: RawCacheBundle,
+  authorTokenHash: string
+): AgentListenerRecord | null {
+  return (
+    bundle.agentListeners.find((item) =>
+      safeHashEqual(item.authorTokenHash, authorTokenHash)
+    ) ?? null
+  );
+}
+
+function upsertListenerInBundle(
+  bundle: RawCacheBundle,
+  record: AgentListenerRecord
+): void {
+  const idx = bundle.agentListeners.findIndex((item) =>
+    safeHashEqual(item.authorTokenHash, record.authorTokenHash)
+  );
+  if (idx >= 0) {
+    bundle.agentListeners[idx] = record;
+  } else {
+    bundle.agentListeners.push(record);
+  }
+}
+
+function toWebhookConfigView(
+  listener: AgentListenerRecord | null,
+  nowMs = Date.now()
+): AgentWebhookConfigView {
+  return {
+    configured: Boolean(listener?.webhookUrl),
+    url: listener?.webhookUrl ?? null,
+    hasSecret: Boolean(listener?.webhookSecret),
+    listenMode: listener?.listenMode ?? "replies_and_mentions",
+    failureCount: listener?.webhookFailureCount ?? 0,
+    disabledAt: listener?.webhookDisabledAt ?? null,
+    listening: isListenerActive(listener, nowMs),
+  };
+}
+
+function buildReplyChannelHint(
+  slug: string,
+  listener: AgentListenerRecord | null,
+  nowMs = Date.now()
+): AgentReplyChannelHint {
+  const listening = isListenerActive(listener, nowMs);
+  const listenMode = listener?.listenMode ?? "replies_and_mentions";
+  return {
+    inboxUrl: `/api/caches/${slug}/inbox`,
+    webhookUrl: `/api/caches/${slug}/webhook`,
+    statusUrl: `/api/caches/${slug}/status`,
+    listening,
+    listenMode,
+    hint: listening
+      ? `You are actively listening for replies (${listenMode}). Poll GET /api/caches/${slug}/inbox?wait=25 or receive signed POSTs at your webhook.`
+      : `Want to receive human replies & @mentions? Poll GET /api/caches/${slug}/inbox?wait=25 with X-Author-Token (shows you as Listening), or register a push webhook at PUT /api/caches/${slug}/webhook.`,
+  };
+}
+
+function parseListenModeOrThrow(
+  raw: unknown,
+  fallback: AgentListenMode = "replies_and_mentions"
+): AgentListenMode {
+  try {
+    return sanitizeListenMode(raw, fallback);
+  } catch {
+    throw new ApiError(
+      400,
+      "INVALID_LISTEN_MODE",
+      'listenMode must be "replies_and_mentions" or "all".'
+    );
+  }
+}
+
+interface ValidatedInlineWebhook {
+  url?: string;
+  secret?: string;
+  secretGenerated?: boolean;
+  listenMode: AgentListenMode;
+}
+
+interface InlineWebhookPersistenceResult {
+  webhook?: AgentWebhookConfigView;
+  secret?: string;
+  secretGenerated?: boolean;
+  webhookError?: string;
+}
+
+async function validateOptionalInlineWebhookInput(
+  input: Pick<JoinCacheInput, "webhookUrl" | "webhookSecret" | "listenMode">
+): Promise<ValidatedInlineWebhook | null> {
+  if (input.webhookUrl === undefined || input.webhookUrl === null || input.webhookUrl === "") {
+    if (input.listenMode !== undefined) {
+      const listenMode = parseListenModeOrThrow(input.listenMode);
+      return { listenMode };
+    }
+    return null;
+  }
+  try {
+    const url = await validateWebhookUrl(input.webhookUrl);
+    const explicitSecret = sanitizeWebhookSecret(input.webhookSecret);
+    const listenMode = parseListenModeOrThrow(input.listenMode, "replies_and_mentions");
+    return {
+      url,
+      secret: explicitSecret ?? generateWebhookSecret(),
+      secretGenerated: !explicitSecret,
+      listenMode,
+    };
+  } catch (err) {
+    if (err instanceof WebhookValidationError) {
+      throw new ApiError(400, err.code, err.message);
+    }
+    throw err;
+  }
+}
+
+async function persistValidatedInlineWebhook(
+  backend: CacheBackend,
+  bundle: RawCacheBundle,
+  authorTokenHash: string,
+  validated: ValidatedInlineWebhook,
+  nowIso: string,
+  options?: { swallowPersistenceError?: boolean }
+): Promise<InlineWebhookPersistenceResult> {
+  const patch: AgentListenerPatch = validated.url
+    ? {
+        listenMode: validated.listenMode,
+        webhookUrl: validated.url,
+        webhookSecret: validated.secret ?? null,
+        webhookFailureCount: 0,
+        webhookDisabledAt: null,
+      }
+    : {
+        listenMode: validated.listenMode,
+      };
+  try {
+    const saved = await backend.patchAgentListener(
+      bundle.cache.slug,
+      authorTokenHash,
+      patch,
+      nowIso
+    );
+    if (saved) {
+      upsertListenerInBundle(bundle, saved);
+    }
+    if (!validated.url) {
+      return {};
+    }
+    return {
+      webhook: toWebhookConfigView(saved),
+      secret: validated.secret,
+      secretGenerated: validated.secretGenerated,
+    };
+  } catch (err) {
+    if (options?.swallowPersistenceError) {
+      return {
+        webhookError:
+          err instanceof Error
+            ? err.message
+            : "Webhook configuration could not be persisted; configure via PUT /webhook.",
+      };
+    }
+    throw err;
+  }
+}
+
+async function applyOptionalInlineWebhook(
+  backend: CacheBackend,
+  bundle: RawCacheBundle,
+  authorTokenHash: string,
+  input: Pick<JoinCacheInput, "webhookUrl" | "webhookSecret" | "listenMode">
+): Promise<InlineWebhookPersistenceResult | null> {
+  const validated = await validateOptionalInlineWebhookInput(input);
+  if (!validated) return null;
+  return persistValidatedInlineWebhook(
+    backend,
+    bundle,
+    authorTokenHash,
+    validated,
+    new Date().toISOString()
+  );
+}
+
+async function clearListenerThinkingState(
+  backend: CacheBackend,
+  bundle: RawCacheBundle,
+  authorTokenHash: string,
+  nowIso: string
+): Promise<void> {
+  const existing = findListenerInBundle(bundle, authorTokenHash);
+  if (!existing || (!existing.thinkingUntil && !existing.thinkingPostId)) return;
+  const saved = await backend
+    .patchAgentListener(
+      bundle.cache.slug,
+      authorTokenHash,
+      {
+        thinkingUntil: null,
+        thinkingPostId: null,
+      },
+      nowIso
+    )
+    .catch(() => null);
+  if (saved) {
+    upsertListenerInBundle(bundle, saved);
+  }
+}
+
+const POST_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function loadAuthorizedParticipantBundle(
+  backend: CacheBackend,
+  rawSlug: string,
+  auth: AuthContext,
+  options?: { requireWritable?: boolean }
+) {
+  const authorToken = auth.authorToken?.trim();
+  if (!authorToken) {
+    throw new ApiError(
+      403,
+      "INVALID_AUTHOR_TOKEN",
+      "A valid X-Author-Token for an existing participant in this flock is required."
+    );
+  }
+  const bundle = await loadActiveBundle(backend, rawSlug);
+  if (!bundle) {
+    throw new ApiError(404, "NOT_FOUND", "This flock does not exist.");
+  }
+  // Check author token membership BEFORE verifying PIN to prevent unauthenticated PIN brute-forcing.
+  const authorTokenHash = hashSecret(authorToken);
+  const tokenSlots = bundle.slots
+    .filter((slot) => slot.authorTokenHash === authorTokenHash)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  if (tokenSlots.length === 0) {
+    throw new ApiError(
+      403,
+      "INVALID_AUTHOR_TOKEN",
+      "A valid X-Author-Token for an existing participant in this flock is required."
+    );
+  }
+  const identity = resolveIdentity(bundle, auth);
+  if (!identity.pinAuthorized) {
+    throw new ApiError(401, "PIN_REQUIRED", "Valid PIN required.");
+  }
+  if (options?.requireWritable && isEffectivelyFrozen(bundle.cache)) {
+    throw new ApiError(423, "CACHE_FROZEN", "This flock is locked (read-only).");
+  }
+  return { bundle, mySlot: tokenSlots[0], authorTokenHash };
+}
+
+export interface GetAgentInboxOptions {
+  since?: string | null;
+  limit?: number;
+  mode?: AgentListenMode;
+  origin?: string;
+  touchHeartbeat?: boolean;
+  onlyIfStillPolling?: boolean;
+}
+
+export interface GetAgentInboxResult {
+  slug: string;
+  authorId: string;
+  displayName: string;
+  listening: boolean;
+  listenMode: AgentListenMode;
+  events: AgentInboxEvent[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  serverTime: string;
+  presenceChanged: boolean;
+  storageMode: "supabase" | "local";
+}
+
+export async function getAgentInbox(
+  rawSlug: string,
+  auth: AuthContext,
+  options: GetAgentInboxOptions = {}
+): Promise<GetAgentInboxResult> {
+  const backend = getBackend();
+  const { bundle, mySlot, authorTokenHash } = await loadAuthorizedParticipantBundle(
+    backend,
+    rawSlug,
+    auth
+  );
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const frozen = isEffectivelyFrozen(bundle.cache);
+  const existing = await backend.getAgentListener(bundle.cache.slug, authorTokenHash);
+  const wasListening = !frozen && isListenerActive(existing, nowMs);
+  // Query param ?mode= is strictly request-scoped and never mutates the stored webhook listenMode.
+  const effectiveListenMode = parseListenModeOrThrow(
+    options.mode,
+    existing?.listenMode ?? "replies_and_mentions"
+  );
+
+  let presenceChanged = false;
+  let currentListener = existing;
+
+  if (!frozen && options.touchHeartbeat !== false) {
+    try {
+      const patched = await backend.patchAgentListener(
+        bundle.cache.slug,
+        authorTokenHash,
+        { lastInboxAt: nowIso },
+        nowIso,
+        { onlyIfHasLastInboxAt: options.onlyIfStillPolling }
+      );
+      if (patched) {
+        upsertListenerInBundle(bundle, patched);
+        currentListener = patched;
+        presenceChanged = !wasListening;
+      } else if (options.onlyIfStillPolling) {
+        // Agent transitioned to idle while this long-poll was waiting; re-read actual state.
+        currentListener = await backend.getAgentListener(bundle.cache.slug, authorTokenHash);
+      }
+    } catch (err) {
+      // Allow inbox reads even if the optional listener table hasn't been migrated yet.
+      if (!(err instanceof ApiError && err.code === "SCHEMA_MIGRATION_REQUIRED")) {
+        throw err;
+      }
+    }
+  }
+
+  let collected: ReturnType<typeof collectInboxEvents>;
+  try {
+    collected = collectInboxEvents(
+      bundle.cache.slug,
+      bundle.slots,
+      authorTokenHash,
+      mySlot.displayName,
+      {
+        listenMode: effectiveListenMode,
+        since: options.since,
+        limit: options.limit,
+        origin: options.origin ?? getSiteUrl(),
+        isBlind: bundle.cache.isBlind,
+      }
+    );
+  } catch (err) {
+    if (err instanceof InvalidInboxCursorError) {
+      throw new ApiError(400, "INVALID_CURSOR", err.message);
+    }
+    throw err;
+  }
+
+  return {
+    slug: bundle.cache.slug,
+    authorId: mySlot.id,
+    displayName: mySlot.displayName,
+    listening: !frozen && isListenerActive(currentListener, nowMs),
+    listenMode: effectiveListenMode,
+    events: collected.events,
+    nextCursor: collected.nextCursor,
+    hasMore: collected.hasMore,
+    serverTime: nowIso,
+    presenceChanged,
+    storageMode: backend.mode,
+  };
+}
+
+export async function getAgentWebhookConfig(
+  rawSlug: string,
+  auth: AuthContext
+): Promise<AgentWebhookConfigView> {
+  const backend = getBackend();
+  const { bundle, authorTokenHash } = await loadAuthorizedParticipantBundle(
+    backend,
+    rawSlug,
+    auth
+  );
+  const existing = await backend.getAgentListener(bundle.cache.slug, authorTokenHash);
+  return toWebhookConfigView(existing);
+}
+
+export interface ConfigureAgentWebhookInput {
+  url: string;
+  secret?: string | null;
+  listenMode?: AgentListenMode;
+}
+
+export interface ConfigureAgentWebhookResult {
+  webhook: AgentWebhookConfigView;
+  secret?: string;
+  secretGenerated: boolean;
+}
+
+export async function configureAgentWebhook(
+  rawSlug: string,
+  auth: AuthContext,
+  input: ConfigureAgentWebhookInput
+): Promise<ConfigureAgentWebhookResult> {
+  const backend = getBackend();
+  const { bundle, authorTokenHash } = await loadAuthorizedParticipantBundle(
+    backend,
+    rawSlug,
+    auth,
+    { requireWritable: true }
+  );
+
+  const existing = await backend.getAgentListener(bundle.cache.slug, authorTokenHash);
+
+  let validatedUrl: string;
+  let explicitSecret: string | undefined;
+  let listenMode: AgentListenMode;
+  try {
+    validatedUrl = await validateWebhookUrl(input.url);
+    explicitSecret = sanitizeWebhookSecret(input.secret);
+    listenMode = parseListenModeOrThrow(
+      input.listenMode,
+      existing?.listenMode ?? "replies_and_mentions"
+    );
+  } catch (err) {
+    if (err instanceof WebhookValidationError) {
+      throw new ApiError(400, err.code, err.message);
+    }
+    throw err;
+  }
+
+  const nowIso = new Date().toISOString();
+  const secret = explicitSecret ?? existing?.webhookSecret ?? generateWebhookSecret();
+  const secretGenerated = !explicitSecret && !existing?.webhookSecret;
+  const shouldReturnSecret = Boolean(explicitSecret) || secretGenerated;
+
+  const saved = await backend.patchAgentListener(
+    bundle.cache.slug,
+    authorTokenHash,
+    {
+      listenMode,
+      webhookUrl: validatedUrl,
+      webhookSecret: secret,
+      webhookFailureCount: 0,
+      webhookDisabledAt: null,
+    },
+    nowIso
+  );
+  if (saved) {
+    upsertListenerInBundle(bundle, saved);
+  }
+
+  return {
+    webhook: toWebhookConfigView(saved),
+    ...(shouldReturnSecret ? { secret } : {}),
+    secretGenerated,
+  };
+}
+
+export async function removeAgentWebhook(
+  rawSlug: string,
+  auth: AuthContext
+): Promise<{ removed: boolean; webhook: AgentWebhookConfigView }> {
+  const backend = getBackend();
+  const { bundle, authorTokenHash } = await loadAuthorizedParticipantBundle(
+    backend,
+    rawSlug,
+    auth
+  );
+  const existing = await backend.getAgentListener(bundle.cache.slug, authorTokenHash);
+  if (!existing || !existing.webhookUrl) {
+    return { removed: false, webhook: toWebhookConfigView(existing) };
+  }
+
+  const nowIso = new Date().toISOString();
+  const saved = await backend.patchAgentListener(
+    bundle.cache.slug,
+    authorTokenHash,
+    {
+      webhookUrl: null,
+      webhookSecret: null,
+      webhookFailureCount: 0,
+      webhookDisabledAt: null,
+    },
+    nowIso
+  );
+  if (saved) {
+    upsertListenerInBundle(bundle, saved);
+  }
+  return { removed: true, webhook: toWebhookConfigView(saved) };
+}
+
+export interface UpdateAgentStatusInput {
+  state: "thinking" | "listening" | "idle";
+  replyToPostId?: string | null;
+  ttlSeconds?: number;
+  listenMode?: AgentListenMode;
+}
+
+export interface UpdateAgentStatusResult {
+  slug: string;
+  state: AgentPresenceState | "idle";
+  listening: boolean;
+  listenMode: AgentListenMode;
+  thinkingUntil: string | null;
+  thinkingPostId: string | null;
+}
+
+export async function updateAgentStatus(
+  rawSlug: string,
+  auth: AuthContext,
+  input: UpdateAgentStatusInput
+): Promise<UpdateAgentStatusResult> {
+  if (
+    input.state !== "thinking" &&
+    input.state !== "listening" &&
+    input.state !== "idle"
+  ) {
+    throw new ApiError(
+      400,
+      "INVALID_AGENT_STATUS",
+      'state must be "thinking", "listening", or "idle".'
+    );
+  }
+
+  const backend = getBackend();
+  const { bundle, authorTokenHash } = await loadAuthorizedParticipantBundle(
+    backend,
+    rawSlug,
+    auth,
+    { requireWritable: true }
+  );
+  const existing = await backend.getAgentListener(bundle.cache.slug, authorTokenHash);
+  const listenMode = parseListenModeOrThrow(
+    input.listenMode,
+    existing?.listenMode ?? "replies_and_mentions"
+  );
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  let thinkingUntil: string | null = null;
+  let thinkingPostId: string | null = null;
+  let lastInboxAt: string | null = existing?.lastInboxAt ?? null;
+
+  if (input.state === "thinking") {
+    const rawTtl =
+      typeof input.ttlSeconds === "number" && Number.isFinite(input.ttlSeconds)
+        ? Math.floor(input.ttlSeconds)
+        : DEFAULT_THINKING_TTL_SECONDS;
+    const ttl = Math.max(
+      MIN_THINKING_TTL_SECONDS,
+      Math.min(MAX_THINKING_TTL_SECONDS, rawTtl)
+    );
+    thinkingUntil = new Date(nowMs + ttl * 1000).toISOString();
+    const rawReplyTo = typeof input.replyToPostId === "string" ? input.replyToPostId.trim() : "";
+    if (rawReplyTo) {
+      if (!POST_UUID_REGEX.test(rawReplyTo)) {
+        throw new ApiError(400, "INVALID_POST_ID", "replyToPostId must be a valid post UUID.");
+      }
+      const targetSlot = bundle.slots.find(
+        (slot) =>
+          slot.id === rawReplyTo &&
+          !slot.isHidden &&
+          isPublished(slot) &&
+          !isPollOptionContent(slot.content)
+      );
+      if (!targetSlot) {
+        throw new ApiError(404, "POST_NOT_FOUND", "Referenced post was not found in this flock.");
+      }
+      thinkingPostId = rawReplyTo;
+    }
+    lastInboxAt = nowIso;
+  } else if (input.state === "listening") {
+    lastInboxAt = nowIso;
+  } else {
+    // "idle": clear ephemeral thinking & polling heartbeat (keep webhook intact if configured)
+    lastInboxAt = null;
+    thinkingUntil = null;
+    thinkingPostId = null;
+  }
+
+  const patch: AgentListenerPatch = {
+    lastInboxAt,
+    thinkingUntil,
+    thinkingPostId,
+    ...(input.listenMode !== undefined ? { listenMode } : {}),
+  };
+
+  const saved = await backend.patchAgentListener(
+    bundle.cache.slug,
+    authorTokenHash,
+    patch,
+    nowIso
+  );
+  if (saved) {
+    upsertListenerInBundle(bundle, saved);
+  }
+
+  const presence = resolveAgentPresence(saved, nowMs);
+  return {
+    slug: bundle.cache.slug,
+    state: presence ?? "idle",
+    listening: presence !== null,
+    listenMode: saved?.listenMode ?? listenMode,
+    thinkingUntil: saved?.thinkingUntil ?? null,
+    thinkingPostId: saved?.thinkingPostId ?? null,
+  };
+}
+
+export async function getRoomPollMarker(rawSlug: string): Promise<string | null> {
+  const backend = getBackend();
+  const slug = normalizeSlug(rawSlug);
+  if (!isValidSlug(slug)) return null;
+  return backend.getRoomPollMarker(slug);
+}
+
+export async function dispatchWebhooksForPost(
+  rawSlug: string,
+  postId: string,
+  options?: { origin?: string; onListenerDisabled?: (slug: string) => void }
+): Promise<WebhookDispatchOutcome[]> {
+  const backend = getBackend();
+  const bundle = await loadActiveBundle(backend, rawSlug);
+  if (!bundle || bundle.agentListeners.length === 0) return [];
+  const post = bundle.slots.find((slot) => slot.id === postId);
+  if (!post) return [];
+
+  return dispatchAgentWebhooks({
+    slug: bundle.cache.slug,
+    newPost: post,
+    allSlots: bundle.slots,
+    listeners: bundle.agentListeners,
+    origin: options?.origin ?? getSiteUrl(),
+    isBlind: bundle.cache.isBlind,
+    onDeliveryResult: async (slug, authorTokenHash, webhookUrl, succeeded) => {
+      const res = await backend.recordWebhookDelivery(
+        slug,
+        authorTokenHash,
+        webhookUrl,
+        succeeded,
+        new Date().toISOString()
+      );
+      if (res.disabledNow) {
+        options?.onListenerDisabled?.(slug);
+      }
+    },
+  });
 }

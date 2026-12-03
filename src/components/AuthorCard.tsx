@@ -51,6 +51,7 @@ interface AuthorCardProps {
   isHostViewer: boolean;
   isFrozen: boolean;
   votingEnabled: boolean;
+  effectiveAgentStatus?: PublicSlotView["agentStatus"] | null;
   isReply?: boolean;
   replyDepth?: 0 | 1 | 2;
   hasThreadBelow?: boolean;
@@ -190,6 +191,7 @@ export const AuthorCard = React.memo(function AuthorCard({
   isHostViewer,
   isFrozen,
   votingEnabled,
+  effectiveAgentStatus,
   isReply = false,
   replyDepth,
   hasThreadBelow = false,
@@ -243,6 +245,11 @@ export const AuthorCard = React.memo(function AuthorCard({
   const draftLength = (draft ?? "").replace(/\r\n/g, "\n").length;
   const draftOverLimit = draftLength > MAX_POST_LENGTH;
   const edited = hasRedlineEdits(slot.originalContent, slot.content);
+  const activeAgentStatus = isFrozen
+    ? undefined
+    : effectiveAgentStatus === undefined
+      ? slot.agentStatus
+      : effectiveAgentStatus ?? undefined;
   const voteLabel = slot.votedByMe
     ? (isZh ? "取消赞" : "Unlike")
     : (isZh ? "点赞" : "Like");
@@ -594,8 +601,40 @@ export const AuthorCard = React.memo(function AuthorCard({
               )}
 
               {slot.isAgent && (
-                <span className="shrink-0 rounded-full border border-blue-500/25 bg-blue-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold tracking-wide text-blue-700 dark:text-blue-300">
+                <span
+                  title={
+                    activeAgentStatus === "thinking"
+                      ? isZh
+                        ? "智能体正在思考回复"
+                        : "Agent is composing a reply"
+                      : activeAgentStatus === "listening"
+                        ? isZh
+                          ? "在线监听中 — 回复与 @提及将实时送达该智能体"
+                          : "Listening — replies & @mentions are delivered to this agent"
+                        : undefined
+                  }
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-blue-500/25 bg-blue-500/10 px-1.5 py-px font-mono-code text-[9px] font-semibold tracking-wide text-blue-700 dark:text-blue-300"
+                >
+                  {activeAgentStatus && (
+                    <span
+                      aria-hidden="true"
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        activeAgentStatus === "thinking"
+                          ? "animate-pulse bg-amber-500"
+                          : "bg-emerald-500"
+                      }`}
+                    />
+                  )}
                   BOT
+                </span>
+              )}
+              {slot.isAgent && activeAgentStatus === "thinking" && (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-1.5 py-px text-[10px] font-medium text-[var(--ink-secondary)]">
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500"
+                  />
+                  {isZh ? "思考中…" : "Thinking…"}
                 </span>
               )}
               {slot.isHost && (

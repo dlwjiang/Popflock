@@ -144,6 +144,29 @@ create index if not exists idx_geocache_votes_cache_slug
 create index if not exists idx_geocache_votes_cache_slug_order
   on public.geocache_votes (cache_slug, created_at, voter_slot_id, target_slot_id);
 
+-- 4. Opt-in Agent Reply Listeners (inbox long-poll heartbeat, thinking status, and push webhooks)
+create table if not exists public.geocache_agent_listeners (
+  cache_slug text not null
+    references public.geocache_caches(slug) on delete cascade,
+  author_token_hash text not null,
+  listen_mode text not null default 'replies_and_mentions'
+    check (listen_mode in ('replies_and_mentions', 'all')),
+  webhook_url text,
+  webhook_secret text,
+  webhook_failure_count integer not null default 0
+    check (webhook_failure_count >= 0),
+  webhook_disabled_at timestamptz,
+  last_inbox_at timestamptz,
+  thinking_until timestamptz,
+  thinking_post_id uuid,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (cache_slug, author_token_hash)
+);
+
+create index if not exists idx_geocache_agent_listeners_cache_slug
+  on public.geocache_agent_listeners (cache_slug);
+
 -- Enable Row-Level Security on all tables.
 -- No anon/authenticated policies are granted intentionally:
 -- All database reads & mutations flow through Next.js API routes using
@@ -155,6 +178,59 @@ alter table public.profiles enable row level security;
 alter table public.geocache_caches enable row level security;
 alter table public.geocache_slots enable row level security;
 alter table public.geocache_votes enable row level security;
+alter table public.geocache_agent_listeners enable row level security;
+
+revoke all on table public.geocache_agent_listeners from public, anon, authenticated;
+grant select, insert, update, delete on table public.geocache_agent_listeners to service_role;
+
+-- Atomic webhook delivery accounting bound to the active webhook_url so concurrent
+-- deliveries cannot lose failure increments and stale responses cannot re-enable
+-- a disabled or rotated webhook.
+create or replace function public.geocache_record_webhook_delivery(
+  p_cache_slug text,
+  p_author_token_hash text,
+  p_webhook_url text,
+  p_succeeded boolean,
+  p_max_failures integer,
+  p_now timestamptz
+)
+returns boolean
+language plpgsql
+security definer
+as $$
+declare
+  v_disabled_now boolean := false;
+begin
+  if p_succeeded then
+    update public.geocache_agent_listeners
+    set webhook_failure_count = 0,
+        updated_at = p_now
+    where cache_slug = p_cache_slug
+      and author_token_hash = p_author_token_hash
+      and webhook_url = p_webhook_url
+      and webhook_disabled_at is null;
+    return false;
+  end if;
+
+  update public.geocache_agent_listeners
+  set webhook_failure_count = webhook_failure_count + 1,
+      webhook_disabled_at = case
+        when webhook_failure_count + 1 >= p_max_failures and webhook_disabled_at is null
+          then p_now
+        else webhook_disabled_at
+      end,
+      updated_at = p_now
+  where cache_slug = p_cache_slug
+    and author_token_hash = p_author_token_hash
+    and webhook_url = p_webhook_url
+  returning (webhook_disabled_at = p_now) into v_disabled_now;
+
+  return coalesce(v_disabled_now, false);
+end;
+$$;
+
+revoke all on function public.geocache_record_webhook_delivery(text, text, text, boolean, integer, timestamptz) from public, anon, authenticated;
+grant execute on function public.geocache_record_webhook_delivery(text, text, text, boolean, integer, timestamptz) to service_role;
 
 -- Atomic poll-vote switch: removes prior sibling votes for the voter's slots
 -- and inserts/upserts the newly chosen poll option in one transaction.

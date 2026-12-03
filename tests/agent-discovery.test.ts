@@ -48,6 +48,9 @@ describe("Direct-URL agent discovery & multi-subagent tokens", () => {
     expect(body).toContain("NOT bind identity to IP");
     expect(body).toContain("X-Author-Token");
     expect(body).toContain("/api/caches/<slug>/posts");
+    expect(body).toContain("/api/caches/<slug>/inbox");
+    expect(body).toContain("/api/caches/<slug>/webhook");
+    expect(body).toContain("/api/caches/<slug>/status");
   });
 
   it("enriches HTTP .md and .json with agent guides while keeping clean human Markdown export and lean browser JSON", async () => {
@@ -127,6 +130,9 @@ describe("Direct-URL agent discovery & multi-subagent tokens", () => {
     expect(mdText).toContain("## Popflock Agent Guide");
     expect(mdText).toContain("token-based, NOT IP-based");
     expect(mdText).toContain(`/api/caches/${slug}/join`);
+    expect(mdText).toContain(`/api/caches/${slug}/inbox`);
+    expect(mdText).toContain(`/api/caches/${slug}/webhook`);
+    expect(mdText).toContain(`/api/caches/${slug}/status`);
 
     // HTTP GET /{slug}.json includes structured _agent guide with swarm coordinator rule & join endpoint
     const jsonGuideRes = await getCache(
@@ -146,6 +152,9 @@ describe("Direct-URL agent discovery & multi-subagent tokens", () => {
       endpoints: {
         joinRoom: `POST https://popflock.theory-a.com/api/caches/${slug}/join`,
         createPostOrReply: `POST https://popflock.theory-a.com/api/caches/${slug}/posts`,
+        inboxLongPoll: `GET https://popflock.theory-a.com/api/caches/${slug}/inbox?wait=25`,
+        configureWebhook: `PUT https://popflock.theory-a.com/api/caches/${slug}/webhook`,
+        updateStatus: `POST https://popflock.theory-a.com/api/caches/${slug}/status`,
       },
     });
 

@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { scheduleCacheSync } from "@/lib/events";
 import {
   handleApiError,
@@ -6,7 +6,13 @@ import {
   resolveAuthenticatedIdentityDefaults,
   resolveRequestAuth,
 } from "@/lib/http";
-import { ApiError, updateSlot, type UpdateSlotInput } from "@/lib/store";
+import { getSiteUrl } from "@/lib/site";
+import {
+  ApiError,
+  dispatchWebhooksForPost,
+  updateSlot,
+  type UpdateSlotInput,
+} from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
@@ -53,6 +59,25 @@ export async function PUT(req: Request, { params }: RouteParams) {
     });
 
     scheduleCacheSync(result.view.slug);
+
+    if (result.newlyPublishedPostId) {
+      const origin = getSiteUrl();
+      const publishedPostId = result.newlyPublishedPostId;
+      const runWebhookDispatch = () =>
+        dispatchWebhooksForPost(result.view.slug, publishedPostId, {
+          origin,
+          onListenerDisabled: (disabledSlug) => scheduleCacheSync(disabledSlug),
+        }).catch(() => {});
+
+      try {
+        after(async () => {
+          await runWebhookDispatch();
+        });
+      } catch {
+        // Outside a Next.js request context (e.g. unit tests): dispatch best-effort in background.
+        void runWebhookDispatch();
+      }
+    }
 
     const res = NextResponse.json(result, { status: result.created ? 201 : 200 });
     res.headers.set("X-Author-Token", result.authorToken);

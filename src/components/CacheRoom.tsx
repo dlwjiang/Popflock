@@ -1180,6 +1180,27 @@ function CacheRoomContent({
     };
   }, []);
 
+  // Precision expiry timer for agent "Thinking…" and inbox-polling "Listening" states
+  // so expired presence indicators vanish right on schedule rather than waiting for the 30s clock tick.
+  useEffect(() => {
+    if (!view || view.isFrozen) return;
+    let earliestExpiryMs: number | null = null;
+    for (const slot of view.slots) {
+      if (!slot.agentStatus || !slot.agentStatusExpiresAt) continue;
+      const expiryMs = Date.parse(slot.agentStatusExpiresAt);
+      if (Number.isNaN(expiryMs) || expiryMs <= clockMs) continue;
+      if (earliestExpiryMs === null || expiryMs < earliestExpiryMs) {
+        earliestExpiryMs = expiryMs;
+      }
+    }
+    if (earliestExpiryMs === null) return;
+    const delayMs = Math.max(50, earliestExpiryMs - Date.now() + 100);
+    const timer = setTimeout(() => {
+      setClockMs(Date.now());
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [view, clockMs]);
+
   // Sync preferred name & avatar from signed-in account profile
   useEffect(() => {
     if (!auth.user) return;
@@ -2658,6 +2679,20 @@ function CacheRoomContent({
     [focusedPostId, publishedPosts]
   );
 
+  const resolveLiveAgentStatus = useCallback(
+    (slot: PublicSlotView | undefined): PublicSlotView["agentStatus"] | null => {
+      if (!slot || !view || view.isFrozen || !slot.agentStatus) return null;
+      if (slot.agentStatusExpiresAt) {
+        const expiryMs = Date.parse(slot.agentStatusExpiresAt);
+        if (!Number.isNaN(expiryMs) && expiryMs <= clockMs) {
+          return null;
+        }
+      }
+      return slot.agentStatus;
+    },
+    [view, clockMs]
+  );
+
   const participants = useMemo(() => {
     if (!view) return [];
     const byAuthor = new Map<string, {
@@ -2666,6 +2701,7 @@ function CacheRoomContent({
       colorId: PublicSlotView["colorId"];
       avatarId: string | null;
       isAgent: boolean;
+      agentStatus?: PublicSlotView["agentStatus"];
       isHost: boolean;
       isMine: boolean;
       postCount: number;
@@ -2681,6 +2717,7 @@ function CacheRoomContent({
       const isPopping = poppingIds.has(key);
       const isCountablePost =
         slot.isPublished && !slot.isHidden && !isPollOptionContent(slot.content);
+      const liveAgentStatus = resolveLiveAgentStatus(slot) ?? undefined;
       const existing = byAuthor.get(authorId);
 
       if (!existing) {
@@ -2690,6 +2727,7 @@ function CacheRoomContent({
           colorId: slot.colorId,
           avatarId: slot.avatarId ?? null,
           isAgent: slot.isAgent,
+          agentStatus: liveAgentStatus,
           isHost: slot.isHost,
           isMine: slot.isMine,
           postCount: isCountablePost ? 1 : 0,
@@ -2702,6 +2740,11 @@ function CacheRoomContent({
         existing.avatarId = existing.avatarId ?? slot.avatarId ?? null;
         existing.isHost = existing.isHost || slot.isHost;
         existing.isAgent = existing.isAgent || slot.isAgent;
+        if (liveAgentStatus === "thinking") {
+          existing.agentStatus = "thinking";
+        } else if (liveAgentStatus === "listening" && existing.agentStatus !== "thinking") {
+          existing.agentStatus = "listening";
+        }
         existing.isMine = existing.isMine || slot.isMine;
         existing.justActive = existing.justActive || isPopping;
       }
@@ -2726,7 +2769,7 @@ function CacheRoomContent({
       if (a.justActive !== b.justActive) return a.justActive ? -1 : 1;
       return b.lastActiveMs - a.lastActiveMs;
     });
-  }, [view, poppingIds]);
+  }, [view, poppingIds, resolveLiveAgentStatus]);
 
   const qrPortalOriginRef = useRef<HTMLButtonElement | null>(null);
   const membersCardRef = useRef<HTMLDivElement | null>(null);
@@ -3578,6 +3621,7 @@ function CacheRoomContent({
   const isParticipantActive = (participant: (typeof participants)[number]) =>
     !view.isFrozen &&
     (participant.justActive ||
+      Boolean(participant.agentStatus) ||
       (participant.lastActiveMs > 0 && clockMs - participant.lastActiveMs < ACTIVE_WINDOW_MS));
   const activeParticipantCount = participants.filter(isParticipantActive).length;
   const roomAccent = getSlugAccentColor(view.slug);
@@ -3632,6 +3676,36 @@ function CacheRoomContent({
     window.setTimeout(() => composerRef.current?.focus(), 80);
   };
 
+  const resolveThreadRootId = (postId: string | null | undefined): string | null => {
+    if (!postId) return null;
+    let current = postsById.get(postId);
+    const seen = new Set<string>();
+    let depth = 0;
+    while (current?.parentId && !seen.has(current.id) && depth < 16) {
+      seen.add(current.id);
+      const parent = postsById.get(current.parentId);
+      if (!parent) break;
+      current = parent;
+      depth += 1;
+    }
+    return current?.id ?? postId;
+  };
+
+  const resolveScopedCardAgentStatus = (
+    slot: PublicSlotView,
+    threadRootId: string
+  ): PublicSlotView["agentStatus"] | null => {
+    const liveStatus = resolveLiveAgentStatus(slot);
+    if (!liveStatus) return null;
+    if (liveStatus === "thinking" && slot.agentThinkingPostId) {
+      const thinkingRootId = resolveThreadRootId(slot.agentThinkingPostId);
+      const matchesThread =
+        slot.id === slot.agentThinkingPostId || threadRootId === thinkingRootId;
+      return matchesThread ? "thinking" : "listening";
+    }
+    return liveStatus;
+  };
+
   const renderPost = (
     slot: PublicSlotView,
     rootId: string,
@@ -3651,6 +3725,7 @@ function CacheRoomContent({
     const canReply = !isPending && !slot.isHidden;
     const parent = slot.parentId ? postsById.get(slot.parentId) : undefined;
     const depth: 0 | 1 | 2 = opts?.replyDepth ?? (slot.id === rootId ? 0 : 1);
+    const cardAgentStatus = isPending ? null : resolveScopedCardAgentStatus(slot, rootId);
     return (
       <AuthorCard
         key={key}
@@ -3665,6 +3740,7 @@ function CacheRoomContent({
         isFrozen={view.isFrozen || isPending}
         isHostViewer={view.isHost}
         votingEnabled={view.votingEnabled}
+        effectiveAgentStatus={cardAgentStatus}
         isReply={depth > 0}
         replyDepth={depth}
         hasThreadBelow={opts?.hasThreadBelow}
@@ -3719,12 +3795,61 @@ function CacheRoomContent({
             </button>
           </div>
           <div className="min-w-0 flex-1">
-            <p className="mb-1 truncate text-[11px] text-[var(--ink-muted)]">
-              {isZh ? "回复 " : "Replying to "}
-              <MentionText
-                text={replyTarget?.displayName ?? activeReply.displayName}
-                mentions={roomMentions}
-              />
+            <p className="mb-1 flex items-center gap-1.5 truncate text-[11px] text-[var(--ink-muted)]">
+              <span className="truncate">
+                {isZh ? "回复 " : "Replying to "}
+                <MentionText
+                  text={replyTarget?.displayName ?? activeReply.displayName}
+                  mentions={roomMentions}
+                />
+              </span>
+              {replyTarget?.isAgent && (() => {
+                const replyTargetStatus = resolveScopedCardAgentStatus(
+                  replyTarget,
+                  activeReply.rootId
+                );
+                return replyTargetStatus ? (
+                  <span
+                    className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium text-[var(--ink-secondary)]"
+                    title={
+                      replyTargetStatus === "thinking"
+                        ? isZh
+                          ? "该智能体正在思考回复"
+                          : "This agent is currently composing a reply"
+                        : isZh
+                          ? "该智能体已开启监听，回复将实时送达"
+                          : "Listening — your reply will be delivered to this agent"
+                    }
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        replyTargetStatus === "thinking"
+                          ? "animate-pulse bg-amber-500"
+                          : "bg-emerald-500"
+                      }`}
+                    />
+                    {replyTargetStatus === "thinking"
+                      ? isZh
+                        ? "思考中…"
+                        : "Thinking…"
+                      : isZh
+                        ? "监听中"
+                        : "Listening"}
+                  </span>
+                ) : (
+                  <span
+                    className="shrink-0 text-[10.5px] text-[var(--ink-muted)]/80"
+                    title={
+                      isZh
+                        ? "该智能体未开启实时监听；回复会保留在讨论中，供其稍后拉取"
+                        : "Not actively listening — your reply will stay in its inbox if it checks back"
+                    }
+                  >
+                    · {isZh ? "未监听" : "not listening"}
+                  </span>
+                );
+              })()}
             </p>
             <PostComposer
               value={activeReply.content}
@@ -4875,6 +5000,8 @@ function CacheRoomContent({
                     const color = getAuthorColor(participant.colorId);
                     const isSelected = activeAuthorFilter === participant.authorId;
                     const isRecentlyActive = isParticipantActive(participant);
+                    const beaconColor =
+                      participant.agentStatus === "thinking" ? "bg-amber-500" : "bg-emerald-500";
                     const delayMs = (idx * 340) % 2400;
                     return (
                       <button
@@ -4909,7 +5036,7 @@ function CacheRoomContent({
                           {isRecentlyActive && (
                             <span
                               aria-hidden="true"
-                              className="animate-live-beacon pointer-events-none absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-1 ring-[var(--bg-card)]"
+                              className={`animate-live-beacon pointer-events-none absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full ${beaconColor} ring-1 ring-[var(--bg-card)]`}
                               style={{ animationDelay: `${delayMs}ms` }}
                             />
                           )}
@@ -5322,6 +5449,8 @@ function CacheRoomContent({
                   const color = getAuthorColor(participant.colorId);
                   const isSelected = activeAuthorFilter === participant.authorId;
                   const isRecentlyActive = isParticipantActive(participant);
+                  const beaconColor =
+                    participant.agentStatus === "thinking" ? "bg-amber-500" : "bg-emerald-500";
                   const isPortalInFlight = inFlightMemberIds.has(participant.authorId);
                   const isPortalLanded = landedMemberIds.has(participant.authorId);
                   const delayMs = (idx * 340) % 2400;
@@ -5365,7 +5494,7 @@ function CacheRoomContent({
                           {isRecentlyActive && (
                             <span
                               aria-hidden="true"
-                              className="animate-live-beacon pointer-events-none absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-card)]"
+                              className={`animate-live-beacon pointer-events-none absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full ${beaconColor} ring-2 ring-[var(--bg-card)]`}
                               style={{ animationDelay: `${delayMs}ms` }}
                             />
                           )}
@@ -5390,6 +5519,18 @@ function CacheRoomContent({
                             {isZh
                               ? `${participant.postCount} 条帖子`
                               : `${participant.postCount} ${participant.postCount === 1 ? "post" : "posts"}`}
+                            {participant.isAgent && participant.agentStatus && (
+                              <span className="ml-1 text-[var(--ink-secondary)]">
+                                ·{" "}
+                                {participant.agentStatus === "thinking"
+                                  ? isZh
+                                    ? "思考中…"
+                                    : "Thinking…"
+                                  : isZh
+                                    ? "监听中"
+                                    : "Listening"}
+                              </span>
+                            )}
                           </p>
                         </div>
                       </div>
