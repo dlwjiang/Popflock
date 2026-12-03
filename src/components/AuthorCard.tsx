@@ -568,7 +568,20 @@ export const AuthorCard = React.memo(function AuthorCard({
           }`}
         >
           {/* Author Header Line */}
-          <header className="flex items-start justify-between gap-2">
+          <header
+            onClick={
+              canCollapseReplies && onToggleCollapseReplies
+                ? (e) => {
+                    const target = e.target as HTMLElement | null;
+                    if (target?.closest("button, a, [data-no-thread-open]")) return;
+                    onToggleCollapseReplies(slot.id);
+                  }
+                : undefined
+            }
+            className={`flex items-start justify-between gap-2 ${
+              canCollapseReplies && onToggleCollapseReplies ? "cursor-pointer" : ""
+            }`}
+          >
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-snug">
               {canFilterAuthor ? (
                 <button

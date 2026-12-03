@@ -336,13 +336,34 @@ export function AuthControls({
   const [menuOpen, setMenuOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [openingPortal, setOpeningPortal] = useState(false);
+  const [popoverStyle, setPopoverStyle] = useState<React.CSSProperties | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
 
-  // Close dropdown on click-outside or Escape
+  // Close dropdown on click-outside or Escape, and keep portal position synced
   useEffect(() => {
     if (!menuOpen) return;
+    const updatePosition = () => {
+      const rect = menuRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      setPopoverStyle({
+        position: "fixed",
+        ...(dropdownDirection === "up"
+          ? { bottom: window.innerHeight - rect.top + 8 }
+          : { top: rect.bottom + 8 }),
+        ...(dropdownAlign === "left"
+          ? { left: rect.left }
+          : { right: window.innerWidth - rect.right }),
+      });
+    };
+    updatePosition();
     const handlePointerDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        menuRef.current &&
+        !menuRef.current.contains(target) &&
+        (!popoverRef.current || !popoverRef.current.contains(target))
+      ) {
         setMenuOpen(false);
       }
     };
@@ -354,11 +375,15 @@ export function AuthControls({
     };
     document.addEventListener("mousedown", handlePointerDown);
     document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
     return () => {
       document.removeEventListener("mousedown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
     };
-  }, [menuOpen]);
+  }, [menuOpen, dropdownDirection, dropdownAlign]);
 
   const handleSignOut = async () => {
     setSigningOut(true);
@@ -453,11 +478,16 @@ export function AuthControls({
           )}
         </button>
 
-        {menuOpen && (
-          <div
-            role="menu"
-            className={`absolute z-50 w-64 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-2 shadow-xl ${popoverPosClass}`}
-          >
+        {menuOpen &&
+          popoverStyle &&
+          typeof document !== "undefined" &&
+          createPortal(
+            <div
+              ref={popoverRef}
+              role="menu"
+              style={popoverStyle}
+              className="z-[90] w-64 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-2 shadow-xl"
+            >
             <div className="flex items-center gap-2.5 px-2 py-2">
               {renderUserAvatar("sm")}
               <div className="min-w-0 flex-1">
@@ -606,8 +636,9 @@ export function AuthControls({
               )}
               <span>{isZh ? "退出登录" : "Sign out"}</span>
             </button>
-          </div>
-        )}
+          </div>,
+            document.body
+          )}
       </div>
     );
   }
