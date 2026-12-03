@@ -13,7 +13,11 @@ import {
   signMediaToken,
   verifyMediaToken,
 } from "./crypto";
-import { deleteCacheMediaFolder, sanitizeAttachments } from "./media-store";
+import {
+  deleteCacheMediaAttachments,
+  deleteCacheMediaFolder,
+  sanitizeAttachments,
+} from "./media-store";
 import {
   FREE_AI_CALLS_PER_FLOCK,
   FREE_MAX_TTL_HOURS,
@@ -189,6 +193,69 @@ export interface ConsumeAiCallResult {
   aiCallCount: number;
 }
 
+export interface ExportedFlockRecord {
+  slug: string;
+  prompt: string;
+  hasPin: boolean;
+  isBlind: boolean;
+  isFrozen: boolean;
+  votingEnabled: boolean;
+  maxVotesPerAuthor: number;
+  aiCallCount: number;
+  expiresAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExportedPostRecord {
+  id: string;
+  cacheSlug: string;
+  displayName: string;
+  colorId: AuthorColorId;
+  avatarId: string | null;
+  content: string;
+  originalContent: string | null;
+  attachments: SlotAttachment[];
+  parentId: string | null;
+  isHost: boolean;
+  isAgent: boolean;
+  isHidden: boolean;
+  editedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExportedVoteRecord {
+  cacheSlug: string;
+  voterSlotId: string;
+  targetSlotId: string;
+  createdAt: string;
+}
+
+export interface UserDataExport {
+  schemaVersion: 1;
+  exportedAt: string;
+  userId: string;
+  profile: UserProfileRecord | null;
+  hostedFlocks: ExportedFlockRecord[];
+  posts: ExportedPostRecord[];
+  votes: ExportedVoteRecord[];
+}
+
+export interface DeleteUserDataOptions {
+  deleteHostedFlocks?: boolean;
+  erasePosts?: boolean;
+}
+
+export interface DeleteUserDataResult {
+  deletedHostedFlocks: number;
+  detachedHostedFlocks: number;
+  erasedPosts: number;
+  unlinkedPosts: number;
+  deletedProfile: boolean;
+  deletedAuthUser: boolean;
+}
+
 interface CacheBackend {
   mode: "supabase" | "local";
   slugExists(slug: string): Promise<boolean>;
@@ -267,6 +334,11 @@ interface CacheBackend {
     userId: string,
     patch: UserBillingPatch
   ): Promise<UserProfileRecord | null>;
+  exportUserData(userId: string): Promise<UserDataExport>;
+  deleteUserData(
+    userId: string,
+    options: Required<DeleteUserDataOptions>
+  ): Promise<DeleteUserDataResult>;
 }
 
 const MAX_NAME_LEN = 40;
@@ -835,6 +907,165 @@ class LocalFileCacheBackend implements CacheBackend {
       data.profiles[userId] = next;
       return next;
     });
+  }
+
+  async exportUserData(userId: string): Promise<UserDataExport> {
+    await localWriteQueue.catch(() => {});
+    const data = await readLocalStore();
+    const profile = data.profiles?.[userId] ?? null;
+
+    const hostedFlocks: ExportedFlockRecord[] = Object.values(data.caches)
+      .filter((cache) => cache.ownerUserId === userId)
+      .map((cache) => ({
+        slug: cache.slug,
+        prompt: cache.prompt,
+        hasPin: Boolean(cache.pinHash),
+        isBlind: cache.isBlind,
+        isFrozen: cache.isFrozen,
+        votingEnabled: cache.votingEnabled,
+        maxVotesPerAuthor: cache.maxVotesPerAuthor,
+        aiCallCount: cache.aiCallCount ?? 0,
+        expiresAt: cache.expiresAt,
+        createdAt: cache.createdAt,
+        updatedAt: cache.updatedAt,
+      }))
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+
+    const posts: ExportedPostRecord[] = [];
+    const userSlotIds = new Set<string>();
+    for (const slots of Object.values(data.slots)) {
+      for (const slot of slots) {
+        if (slot.userId === userId) {
+          userSlotIds.add(slot.id);
+          posts.push({
+            id: slot.id,
+            cacheSlug: slot.cacheSlug,
+            displayName: slot.displayName,
+            colorId: slot.colorId,
+            avatarId: sanitizeAvatarId(slot.avatarId),
+            content: slot.content,
+            originalContent: slot.originalContent ?? null,
+            attachments: sanitizeAttachments(slot.attachments),
+            parentId: slot.parentId ?? null,
+            isHost: slot.isHost,
+            isAgent: slot.isAgent,
+            isHidden: slot.isHidden,
+            editedAt: slot.editedAt ?? null,
+            createdAt: slot.createdAt,
+            updatedAt: slot.updatedAt,
+          });
+        }
+      }
+    }
+    posts.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+
+    const votes: ExportedVoteRecord[] = [];
+    if (userSlotIds.size > 0) {
+      for (const cacheVotes of Object.values(data.votes)) {
+        for (const vote of cacheVotes) {
+          if (userSlotIds.has(vote.voterSlotId)) {
+            votes.push({
+              cacheSlug: vote.cacheSlug,
+              voterSlotId: vote.voterSlotId,
+              targetSlotId: vote.targetSlotId,
+              createdAt: vote.createdAt,
+            });
+          }
+        }
+      }
+    }
+    votes.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+
+    return {
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      userId,
+      profile,
+      hostedFlocks,
+      posts,
+      votes,
+    };
+  }
+
+  async deleteUserData(
+    userId: string,
+    options: Required<DeleteUserDataOptions>
+  ): Promise<DeleteUserDataResult> {
+    const nowIso = new Date().toISOString();
+    const deletedFlockSlugs: string[] = [];
+    const attachmentsBySlug = new Map<string, SlotAttachment[]>();
+
+    const summary = await mutateLocalStore((data) => {
+      let deletedHostedFlocks = 0;
+      let detachedHostedFlocks = 0;
+      let erasedPosts = 0;
+      let unlinkedPosts = 0;
+
+      for (const [slug, cache] of Object.entries(data.caches)) {
+        if (cache.ownerUserId !== userId) continue;
+        if (options.deleteHostedFlocks) {
+          delete data.caches[slug];
+          delete data.slots[slug];
+          delete data.votes[slug];
+          deletedFlockSlugs.push(slug);
+          deletedHostedFlocks += 1;
+        } else {
+          cache.ownerUserId = null;
+          cache.updatedAt = nowIso;
+          detachedHostedFlocks += 1;
+        }
+      }
+
+      for (const [slug, slots] of Object.entries(data.slots)) {
+        for (const slot of slots) {
+          if (slot.userId !== userId) continue;
+          if (options.erasePosts) {
+            const existingAttachments = sanitizeAttachments(slot.attachments);
+            if (existingAttachments.length > 0) {
+              const list = attachmentsBySlug.get(slug) ?? [];
+              list.push(...existingAttachments);
+              attachmentsBySlug.set(slug, list);
+            }
+            slot.userId = null;
+            slot.displayName = "Deleted user";
+            slot.avatarId = null;
+            slot.content = "[Removed by user]";
+            slot.originalContent = null;
+            slot.attachments = undefined;
+            slot.editedAt = nowIso;
+            slot.updatedAt = nowIso;
+            erasedPosts += 1;
+          } else {
+            slot.userId = null;
+            unlinkedPosts += 1;
+          }
+        }
+      }
+
+      let deletedProfile = false;
+      if (data.profiles && userId in data.profiles) {
+        delete data.profiles[userId];
+        deletedProfile = true;
+      }
+
+      return {
+        deletedHostedFlocks,
+        detachedHostedFlocks,
+        erasedPosts,
+        unlinkedPosts,
+        deletedProfile,
+        deletedAuthUser: false,
+      };
+    });
+
+    await Promise.all([
+      ...deletedFlockSlugs.map((slug) => deleteCacheMediaFolder(slug)),
+      ...Array.from(attachmentsBySlug.entries()).map(([slug, atts]) =>
+        deleteCacheMediaAttachments(slug, atts)
+      ),
+    ]);
+
+    return summary;
   }
 }
 
@@ -1882,6 +2113,285 @@ class SupabaseCacheBackend implements CacheBackend {
     }
     if (!data) return null;
     return mapDbProfile(data as unknown as DbProfileRow);
+  }
+
+  async exportUserData(userId: string): Promise<UserDataExport> {
+    const profile = await this.getUserProfile(userId);
+
+    const { data: cacheRows, error: cacheErr } = await this.db
+      .from("geocache_caches")
+      .select(
+        "slug, prompt, pin_hash, is_blind, is_frozen, voting_enabled, max_votes_per_author, ai_call_count, expires_at, created_at, updated_at"
+      )
+      .eq("owner_user_id", userId)
+      .order("updated_at", { ascending: false });
+
+    if (cacheErr && !isMissingSchemaError(cacheErr)) {
+      throw new ApiError(500, "DB_ERROR", `Failed to export hosted flocks: ${cacheErr.message}`);
+    }
+
+    const hostedFlocks: ExportedFlockRecord[] = (
+      (cacheRows ?? []) as Array<{
+        slug: string;
+        prompt: string;
+        pin_hash: string | null;
+        is_blind: boolean;
+        is_frozen: boolean;
+        voting_enabled: boolean;
+        max_votes_per_author: number;
+        ai_call_count?: number;
+        expires_at: string;
+        created_at: string;
+        updated_at: string;
+      }>
+    ).map((row) => ({
+      slug: row.slug,
+      prompt: row.prompt,
+      hasPin: Boolean(row.pin_hash),
+      isBlind: row.is_blind,
+      isFrozen: row.is_frozen,
+      votingEnabled: row.voting_enabled,
+      maxVotesPerAuthor: row.max_votes_per_author,
+      aiCallCount: typeof row.ai_call_count === "number" ? row.ai_call_count : 0,
+      expiresAt: row.expires_at,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }));
+
+    const { data: slotRows, error: slotErr } = await this.db
+      .from("geocache_slots")
+      .select(
+        "id, cache_slug, display_name, color_id, content, original_content, attachments, parent_id, is_host, is_agent, is_hidden, edited_at, created_at, updated_at"
+      )
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false });
+
+    if (slotErr && !isMissingSchemaError(slotErr)) {
+      throw new ApiError(500, "DB_ERROR", `Failed to export posts: ${slotErr.message}`);
+    }
+
+    const posts: ExportedPostRecord[] = (
+      (slotRows ?? []) as Array<{
+        id: string;
+        cache_slug: string;
+        display_name: string;
+        color_id: string;
+        content: string;
+        original_content: string | null;
+        attachments?: SlotAttachment[] | null;
+        parent_id: string | null;
+        is_host: boolean;
+        is_agent: boolean;
+        is_hidden: boolean;
+        edited_at: string | null;
+        created_at: string;
+        updated_at: string;
+      }>
+    ).map((row) => {
+      const { colorId, avatarId } = decodeDbColorAvatar(row.color_id);
+      return {
+        id: row.id,
+        cacheSlug: row.cache_slug,
+        displayName: row.display_name,
+        colorId,
+        avatarId,
+        content: row.content,
+        originalContent: row.original_content ?? null,
+        attachments: sanitizeAttachments(row.attachments),
+        parentId: row.parent_id ?? null,
+        isHost: row.is_host,
+        isAgent: row.is_agent,
+        isHidden: row.is_hidden,
+        editedAt: row.edited_at ?? null,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      };
+    });
+
+    const votes: ExportedVoteRecord[] = [];
+    const slotIds = posts.map((post) => post.id);
+    const chunkSize = 200;
+    for (let i = 0; i < slotIds.length; i += chunkSize) {
+      const chunk = slotIds.slice(i, i + chunkSize);
+      const { data: voteRows, error: voteErr } = await this.db
+        .from("geocache_votes")
+        .select("cache_slug, voter_slot_id, target_slot_id, created_at")
+        .in("voter_slot_id", chunk)
+        .order("created_at", { ascending: false });
+
+      if (voteErr && !isMissingSchemaError(voteErr)) {
+        throw new ApiError(500, "DB_ERROR", `Failed to export votes: ${voteErr.message}`);
+      }
+      for (const row of (voteRows ?? []) as DbVoteRow[]) {
+        votes.push({
+          cacheSlug: row.cache_slug,
+          voterSlotId: row.voter_slot_id,
+          targetSlotId: row.target_slot_id,
+          createdAt: row.created_at,
+        });
+      }
+    }
+
+    return {
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      userId,
+      profile,
+      hostedFlocks,
+      posts,
+      votes,
+    };
+  }
+
+  async deleteUserData(
+    userId: string,
+    options: Required<DeleteUserDataOptions>
+  ): Promise<DeleteUserDataResult> {
+    const nowIso = new Date().toISOString();
+    let deletedHostedFlocks = 0;
+    let detachedHostedFlocks = 0;
+    let erasedPosts = 0;
+    let unlinkedPosts = 0;
+    let deletedProfile = false;
+    let deletedAuthUser = false;
+
+    const { data: ownedRows, error: ownedErr } = await this.db
+      .from("geocache_caches")
+      .select("slug")
+      .eq("owner_user_id", userId);
+
+    if (ownedErr && !isMissingSchemaError(ownedErr)) {
+      throw new ApiError(500, "DB_ERROR", `Failed to look up hosted flocks: ${ownedErr.message}`);
+    }
+
+    const ownedSlugs = ((ownedRows ?? []) as Array<{ slug: string }>).map((row) => row.slug);
+    if (ownedSlugs.length > 0) {
+      if (options.deleteHostedFlocks) {
+        const { error: delCacheErr } = await this.db
+          .from("geocache_caches")
+          .delete()
+          .eq("owner_user_id", userId);
+        if (delCacheErr) {
+          throw new ApiError(
+            500,
+            "DB_ERROR",
+            `Failed to delete hosted flocks: ${delCacheErr.message}`
+          );
+        }
+        deletedHostedFlocks = ownedSlugs.length;
+        await Promise.all(ownedSlugs.map((slug) => deleteCacheMediaFolder(slug)));
+      } else {
+        const { error: detachErr } = await this.db
+          .from("geocache_caches")
+          .update({ owner_user_id: null, updated_at: nowIso })
+          .eq("owner_user_id", userId);
+        if (detachErr) {
+          throw new ApiError(
+            500,
+            "DB_ERROR",
+            `Failed to detach hosted flocks: ${detachErr.message}`
+          );
+        }
+        detachedHostedFlocks = ownedSlugs.length;
+      }
+    }
+
+    const { data: remainingSlots, error: remainingErr } = await this.db
+      .from("geocache_slots")
+      .select("id, cache_slug, color_id, attachments")
+      .eq("user_id", userId);
+
+    if (remainingErr && !isMissingSchemaError(remainingErr)) {
+      throw new ApiError(500, "DB_ERROR", `Failed to look up user posts: ${remainingErr.message}`);
+    }
+
+    const userSlots = (remainingSlots ?? []) as Array<{
+      id: string;
+      cache_slug: string;
+      color_id: string;
+      attachments?: SlotAttachment[] | null;
+    }>;
+
+    if (userSlots.length > 0) {
+      if (options.erasePosts) {
+        const attachmentsBySlug = new Map<string, SlotAttachment[]>();
+        for (const slot of userSlots) {
+          const atts = sanitizeAttachments(slot.attachments);
+          if (atts.length > 0) {
+            const list = attachmentsBySlug.get(slot.cache_slug) ?? [];
+            list.push(...atts);
+            attachmentsBySlug.set(slot.cache_slug, list);
+          }
+        }
+
+        const { error: eraseErr } = await this.db
+          .from("geocache_slots")
+          .update({
+            user_id: null,
+            display_name: "Deleted user",
+            content: "[Removed by user]",
+            original_content: null,
+            attachments: null,
+            edited_at: nowIso,
+            updated_at: nowIso,
+          })
+          .eq("user_id", userId);
+
+        if (eraseErr) {
+          throw new ApiError(500, "DB_ERROR", `Failed to erase posts: ${eraseErr.message}`);
+        }
+        erasedPosts = userSlots.length;
+
+        await Promise.all(
+          Array.from(attachmentsBySlug.entries()).map(([slug, atts]) =>
+            deleteCacheMediaAttachments(slug, atts)
+          )
+        );
+      } else {
+        const { error: unlinkErr } = await this.db
+          .from("geocache_slots")
+          .update({ user_id: null })
+          .eq("user_id", userId);
+
+        if (unlinkErr) {
+          throw new ApiError(500, "DB_ERROR", `Failed to unlink posts: ${unlinkErr.message}`);
+        }
+        unlinkedPosts = userSlots.length;
+      }
+    }
+
+    const { data: deletedProfiles, error: profileDelErr } = await this.db
+      .from("profiles")
+      .delete()
+      .eq("id", userId)
+      .select("id");
+
+    if (profileDelErr && !isMissingSchemaError(profileDelErr)) {
+      throw new ApiError(500, "DB_ERROR", `Failed to delete profile: ${profileDelErr.message}`);
+    }
+    deletedProfile = Boolean(deletedProfiles && deletedProfiles.length > 0);
+
+    const { error: authDelErr } = await this.db.auth.admin.deleteUser(userId);
+    if (authDelErr) {
+      if (!/not found|user not found/i.test(authDelErr.message)) {
+        throw new ApiError(
+          500,
+          "AUTH_DELETE_FAILED",
+          `Failed to delete auth account: ${authDelErr.message}`
+        );
+      }
+    } else {
+      deletedAuthUser = true;
+    }
+
+    return {
+      deletedHostedFlocks,
+      detachedHostedFlocks,
+      erasedPosts,
+      unlinkedPosts,
+      deletedProfile,
+      deletedAuthUser,
+    };
   }
 }
 
@@ -3469,4 +3979,30 @@ export async function upsertUserProfile(
     displayName: cleanDisplayName,
     avatarId: cleanAvatarId,
   });
+}
+
+export async function exportUserData(userId: string): Promise<UserDataExport> {
+  const trimmed = userId.trim();
+  if (!trimmed) {
+    throw new ApiError(401, "AUTH_REQUIRED", "Sign in to export your account data.");
+  }
+  const backend = getBackend();
+  return backend.exportUserData(trimmed);
+}
+
+export async function deleteUserData(
+  userId: string,
+  options?: DeleteUserDataOptions
+): Promise<DeleteUserDataResult> {
+  const trimmed = userId.trim();
+  if (!trimmed) {
+    throw new ApiError(401, "AUTH_REQUIRED", "Sign in to delete your account.");
+  }
+  const backend = getBackend();
+  const result = await backend.deleteUserData(trimmed, {
+    deleteHostedFlocks: Boolean(options?.deleteHostedFlocks),
+    erasePosts: options?.erasePosts ?? true,
+  });
+  invalidateProStatusCache(backend, trimmed);
+  return result;
 }

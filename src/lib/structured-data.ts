@@ -193,3 +193,54 @@ export function buildPricingJsonLd(
     ],
   };
 }
+
+/**
+ * Builds schema.org `@graph` JSON-LD for legal pages (`/privacy`, `/terms`).
+ */
+export function buildLegalPageJsonLd(
+  origin: string,
+  page: {
+    slug: "privacy" | "terms";
+    name: string;
+    description: string;
+    dateModified: string;
+  }
+): Record<string, unknown> {
+  const cleanOrigin = normalizeOrigin(origin);
+  const pageUrl = `${cleanOrigin}/${page.slug}`;
+
+  return {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebPage",
+        "@id": `${pageUrl}#webpage`,
+        url: pageUrl,
+        name: `${page.name} — Popflock`,
+        description: page.description,
+        dateModified: page.dateModified,
+        inLanguage: ["en", "zh-Hans"],
+        isPartOf: { "@id": `${cleanOrigin}/#website` },
+        breadcrumb: { "@id": `${pageUrl}#breadcrumb` },
+      },
+      {
+        "@type": "BreadcrumbList",
+        "@id": `${pageUrl}#breadcrumb`,
+        itemListElement: [
+          {
+            "@type": "ListItem",
+            position: 1,
+            name: "Home",
+            item: `${cleanOrigin}/`,
+          },
+          {
+            "@type": "ListItem",
+            position: 2,
+            name: page.name,
+            item: pageUrl,
+          },
+        ],
+      },
+    ],
+  };
+}

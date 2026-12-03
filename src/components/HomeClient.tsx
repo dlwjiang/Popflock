@@ -27,6 +27,7 @@ import {
 import { AuthControls } from "./AuthControls";
 import { AvatarBadge } from "./AvatarBadge";
 import { BrandMark } from "./BrandMark";
+import { useConsent } from "./ConsentProvider";
 import {
   FlockIntroReveal,
   markFlockIntroPlayed,
@@ -190,6 +191,7 @@ export function HomeClient() {
   const router = useRouter();
   const { locale, isZh } = useLocale();
   const { isPro, openUpgradeModal } = useAuth();
+  const { openPreferences } = useConsent();
   const [word1, setWord1] = useState("");
   const [word2, setWord2] = useState("");
   const word1Ref = useRef<HTMLInputElement>(null);
@@ -1597,6 +1599,25 @@ export function HomeClient() {
             >
               {isZh ? "价格方案" : "Pricing"}
             </Link>
+            <Link
+              href="/privacy"
+              className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+            >
+              {isZh ? "隐私政策" : "Privacy"}
+            </Link>
+            <Link
+              href="/terms"
+              className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+            >
+              {isZh ? "服务条款" : "Terms"}
+            </Link>
+            <button
+              type="button"
+              onClick={() => openPreferences("overview")}
+              className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+            >
+              {isZh ? "隐私设置" : "Privacy settings"}
+            </button>
             <a
               href="/llms.txt"
               className="font-mono-code font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"

@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from "next";
-import { Analytics } from "@vercel/analytics/next";
 import { SignInModal } from "@/components/AuthControls";
+import { ConsentProvider } from "@/components/ConsentProvider";
 import { UpgradeModal } from "@/components/UpgradeModal";
 import { AuthProvider } from "@/lib/auth-context";
 import { LocaleProvider } from "@/lib/i18n";
@@ -120,12 +120,13 @@ export default function RootLayout({
       <body className="min-h-dvh antialiased selection:bg-zinc-900 selection:text-white dark:selection:bg-zinc-100 dark:selection:text-zinc-900">
         <LocaleProvider>
           <AuthProvider>
-            {children}
-            <SignInModal />
-            <UpgradeModal />
+            <ConsentProvider>
+              {children}
+              <SignInModal />
+              <UpgradeModal />
+            </ConsentProvider>
           </AuthProvider>
         </LocaleProvider>
-        <Analytics />
       </body>
     </html>
   );

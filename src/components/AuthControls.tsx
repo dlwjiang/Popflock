@@ -12,11 +12,13 @@ import {
   Lock,
   LogIn,
   LogOut,
+  Shield,
   Sparkles,
   X,
 } from "lucide-react";
 import { AvatarBadge } from "./AvatarBadge";
 import { BrandMark } from "./BrandMark";
+import { useConsent } from "./ConsentProvider";
 import { useAuth } from "@/lib/auth-context";
 import { useLocale } from "@/lib/i18n";
 import type { OAuthProviderId } from "@/lib/types";
@@ -250,10 +252,49 @@ export function SignInModal() {
           })}
         </div>
 
-        <p className="mt-4 text-center text-[11px] text-[var(--ink-muted)]">
-          {isZh
-            ? "我们仅保存你的显示名称、头像和创建的快闪群关联，不会发送垃圾邮件。"
-            : "We only store your display name, avatar, and flock ownership. No spam, ever."}
+        <p className="mt-4 text-center text-[11px] leading-relaxed text-[var(--ink-muted)]">
+          {isZh ? (
+            <>
+              我们仅保存你的显示名称、头像和快闪群关联，绝不发送垃圾邮件。继续即表示同意{" "}
+              <Link
+                href="/terms"
+                onClick={closeSignInModal}
+                className="underline decoration-[var(--border-strong)] underline-offset-2 hover:text-[var(--ink-primary)]"
+              >
+                服务条款
+              </Link>
+              {" 与 "}
+              <Link
+                href="/privacy"
+                onClick={closeSignInModal}
+                className="underline decoration-[var(--border-strong)] underline-offset-2 hover:text-[var(--ink-primary)]"
+              >
+                隐私政策
+              </Link>
+              。
+            </>
+          ) : (
+            <>
+              We only store your display name, avatar, and flock ownership. By continuing you agree
+              to our{" "}
+              <Link
+                href="/terms"
+                onClick={closeSignInModal}
+                className="underline decoration-[var(--border-strong)] underline-offset-2 hover:text-[var(--ink-primary)]"
+              >
+                Terms
+              </Link>
+              {" and "}
+              <Link
+                href="/privacy"
+                onClick={closeSignInModal}
+                className="underline decoration-[var(--border-strong)] underline-offset-2 hover:text-[var(--ink-primary)]"
+              >
+                Privacy Policy
+              </Link>
+              .
+            </>
+          )}
         </p>
       </div>
     </div>,
@@ -275,6 +316,7 @@ export function AuthControls({
   onAuthChange?: () => void;
 }) {
   const { isZh } = useLocale();
+  const { openPreferences } = useConsent();
   const {
     loading,
     user,
@@ -536,6 +578,19 @@ export function AuthControls({
                 <span>{isZh ? "升级 Popflock Pro" : "Upgrade to Pro"}</span>
               </button>
             ) : null}
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                openPreferences("overview");
+              }}
+              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+            >
+              <Shield className="h-3.5 w-3.5" />
+              <span>{isZh ? "隐私与数据" : "Privacy & data"}</span>
+            </button>
 
             <button
               type="button"

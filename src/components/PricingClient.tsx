@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { AuthControls } from "./AuthControls";
 import { BrandMark } from "./BrandMark";
+import { useConsent } from "./ConsentProvider";
 import { useAuth } from "@/lib/auth-context";
 import { getActiveTheme, toggleActiveTheme } from "@/lib/client-storage";
 import { LocaleToggle, useLocale } from "@/lib/i18n";
@@ -45,6 +46,7 @@ export function PricingClient({
   serverBillingConfigured,
 }: PricingClientProps) {
   const { isZh } = useLocale();
+  const { openPreferences } = useConsent();
   const {
     user,
     profile,
@@ -455,9 +457,29 @@ export function PricingClient({
                 )}
 
                 <p className="text-center text-[11px] text-[var(--ink-muted)]">
-                  {isZh
-                    ? "通过 Stripe 安全结算 · 随时可在账单门户取消"
-                    : "Secure checkout via Stripe · Cancel anytime in billing portal"}
+                  {isZh ? (
+                    <>
+                      通过 Stripe 安全结算 · 随时可在账单门户取消 ·{" "}
+                      <Link href="/terms" className="underline underline-offset-2 hover:text-[var(--ink-primary)]">
+                        服务条款
+                      </Link>
+                      {" · "}
+                      <Link href="/privacy" className="underline underline-offset-2 hover:text-[var(--ink-primary)]">
+                        隐私政策
+                      </Link>
+                    </>
+                  ) : (
+                    <>
+                      Secure checkout via Stripe · Cancel anytime ·{" "}
+                      <Link href="/terms" className="underline underline-offset-2 hover:text-[var(--ink-primary)]">
+                        Terms
+                      </Link>
+                      {" · "}
+                      <Link href="/privacy" className="underline underline-offset-2 hover:text-[var(--ink-primary)]">
+                        Privacy
+                      </Link>
+                    </>
+                  )}
                 </p>
               </div>
             </div>
@@ -607,6 +629,25 @@ export function PricingClient({
               >
                 {isZh ? "首页" : "Home"}
               </Link>
+              <Link
+                href="/privacy"
+                className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+              >
+                {isZh ? "隐私政策" : "Privacy"}
+              </Link>
+              <Link
+                href="/terms"
+                className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+              >
+                {isZh ? "服务条款" : "Terms"}
+              </Link>
+              <button
+                type="button"
+                onClick={() => openPreferences("overview")}
+                className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+              >
+                {isZh ? "隐私设置" : "Privacy settings"}
+              </button>
               <a
                 href="/llms.txt"
                 className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"

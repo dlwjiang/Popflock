@@ -311,3 +311,36 @@ export async function deleteCacheMediaFolder(slug: string): Promise<void> {
     // Best-effort cleanup so room deletion never fails if storage is unreachable.
   }
 }
+
+export async function deleteCacheMediaAttachments(
+  slug: string,
+  attachments: SlotAttachment[]
+): Promise<void> {
+  if (!slug || attachments.length === 0) return;
+
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  for (const att of attachments) {
+    if (!att || !isValidAttachmentId(att.id) || !isAllowedImageMime(att.mime)) continue;
+    const key = buildObjectKey(slug, att.id, att.mime);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    keys.push(key);
+  }
+  if (keys.length === 0) return;
+
+  try {
+    if (isSupabaseConfigured()) {
+      const client = getSupabaseStorageClient();
+      await client.storage.from(MEDIA_BUCKET).remove(keys);
+      return;
+    }
+
+    const root = getLocalMediaRoot();
+    await Promise.all(
+      keys.map((key) => fs.rm(path.join(root, key), { force: true }).catch(() => {}))
+    );
+  } catch {
+    // Best-effort cleanup so account erasure never fails if storage is unreachable.
+  }
+}

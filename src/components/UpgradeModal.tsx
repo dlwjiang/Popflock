@@ -275,9 +275,45 @@ export function UpgradeModal() {
                 </span>
               </button>
               <p className="text-center text-[11px] text-[var(--ink-muted)]">
-                {isZh
-                  ? "通过 Stripe 安全结算，随时可在账单门户取消。"
-                  : "Secure checkout via Stripe. Cancel anytime in the billing portal."}
+                {isZh ? (
+                  <>
+                    通过 Stripe 安全结算，随时可取消 ·{" "}
+                    <Link
+                      href="/terms"
+                      onClick={closeUpgradeModal}
+                      className="underline underline-offset-2 hover:text-[var(--ink-primary)]"
+                    >
+                      服务条款
+                    </Link>
+                    {" · "}
+                    <Link
+                      href="/privacy"
+                      onClick={closeUpgradeModal}
+                      className="underline underline-offset-2 hover:text-[var(--ink-primary)]"
+                    >
+                      隐私政策
+                    </Link>
+                  </>
+                ) : (
+                  <>
+                    Secure checkout via Stripe · Cancel anytime ·{" "}
+                    <Link
+                      href="/terms"
+                      onClick={closeUpgradeModal}
+                      className="underline underline-offset-2 hover:text-[var(--ink-primary)]"
+                    >
+                      Terms
+                    </Link>
+                    {" · "}
+                    <Link
+                      href="/privacy"
+                      onClick={closeUpgradeModal}
+                      className="underline underline-offset-2 hover:text-[var(--ink-primary)]"
+                    >
+                      Privacy
+                    </Link>
+                  </>
+                )}
               </p>
             </div>
           )}

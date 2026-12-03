@@ -101,7 +101,14 @@ describe("robots.ts & sitemap.ts crawl configuration", () => {
     const wildcardRule = rules.find((r) => asStringArray(r.userAgent).includes("*"));
     expect(wildcardRule).toBeDefined();
     expect(asStringArray(wildcardRule?.allow)).toEqual(
-      expect.arrayContaining(["/", "/pricing", "/llms.txt", "/llms-full.txt"])
+      expect.arrayContaining([
+        "/",
+        "/pricing",
+        "/privacy",
+        "/terms",
+        "/llms.txt",
+        "/llms-full.txt",
+      ])
     );
     expect(asStringArray(wildcardRule?.disallow)).toEqual(
       expect.arrayContaining(["/api/", "/auth/"])
@@ -132,19 +139,25 @@ describe("robots.ts & sitemap.ts crawl configuration", () => {
     expect(allDisallows).not.toContain("/amber-otter");
   });
 
-  it("emits canonical / and /pricing entries only in sitemap()", () => {
+  it("emits canonical /, /pricing, /privacy, and /terms entries in sitemap()", () => {
     vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://popflock.example.com/");
     const entries = sitemap();
 
-    expect(entries).toHaveLength(2);
+    expect(entries).toHaveLength(4);
     expect(entries.map((entry) => entry.url)).toEqual([
       "https://popflock.example.com",
       "https://popflock.example.com/pricing",
+      "https://popflock.example.com/privacy",
+      "https://popflock.example.com/terms",
     ]);
     expect(entries[0].priority).toBe(1.0);
     expect(entries[1].priority).toBe(0.8);
+    expect(entries[2].priority).toBe(0.5);
+    expect(entries[3].priority).toBe(0.5);
     expect(entries[0].lastModified).toBeInstanceOf(Date);
     expect(entries[1].lastModified).toBeInstanceOf(Date);
+    expect(entries[2].lastModified).toBeInstanceOf(Date);
+    expect(entries[3].lastModified).toBeInstanceOf(Date);
   });
 
   it("normalizes canonical site URLs cleanly with fallback", () => {

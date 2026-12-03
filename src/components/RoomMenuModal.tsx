@@ -14,6 +14,7 @@ import {
   LogIn,
   LogOut,
   Moon,
+  Shield,
   Sparkles,
   Sun,
   Volume2,
@@ -21,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { AvatarBadge } from "./AvatarBadge";
+import { useConsent } from "./ConsentProvider";
 import { useAuth } from "@/lib/auth-context";
 import { LocaleToggle, useLocale } from "@/lib/i18n";
 
@@ -72,6 +74,7 @@ export function RoomMenuModal({
   onClose,
 }: RoomMenuModalProps) {
   const { isZh } = useLocale();
+  const { openPreferences } = useConsent();
   const {
     loading,
     user,
@@ -495,6 +498,36 @@ export function RoomMenuModal({
               <span>{isZh ? "登录以同步快闪群" : "Sign in to sync flocks"}</span>
             </button>
           )}
+
+          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2.5 text-[11px] text-[var(--ink-muted)]">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                openPreferences("overview");
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+            >
+              <Shield className="h-3 w-3" />
+              <span>{isZh ? "隐私与数据" : "Privacy & data"}</span>
+            </button>
+            <div className="flex items-center gap-2.5 px-1">
+              <Link
+                href="/privacy"
+                onClick={onClose}
+                className="transition hover:text-[var(--ink-primary)]"
+              >
+                {isZh ? "隐私" : "Privacy"}
+              </Link>
+              <Link
+                href="/terms"
+                onClick={onClose}
+                className="transition hover:text-[var(--ink-primary)]"
+              >
+                {isZh ? "条款" : "Terms"}
+              </Link>
+            </div>
+          </div>
         </div>
       </div>
     </div>,

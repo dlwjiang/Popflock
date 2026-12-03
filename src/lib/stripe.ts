@@ -132,7 +132,7 @@ export function getSubscriptionPeriodEndIso(sub: StripeSubscription): string | n
 }
 
 async function stripeRequest<T>(
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "DELETE",
   path: string,
   params?: URLSearchParams
 ): Promise<T> {
@@ -230,6 +230,48 @@ export async function retrieveSubscription(subscriptionId: string): Promise<Stri
     "GET",
     `/subscriptions/${encodeURIComponent(subscriptionId)}`
   );
+}
+
+/**
+ * Cancels a Stripe subscription immediately (used during GDPR account erasure).
+ * Treats already-canceled or missing subscriptions as already resolved.
+ */
+export async function cancelSubscription(subscriptionId: string): Promise<boolean> {
+  const trimmed = subscriptionId.trim();
+  if (!trimmed) return false;
+
+  const apiKey = getStripeApiKey();
+  if (!apiKey) return false;
+
+  const res = await fetch(
+    `${STRIPE_API_BASE}/subscriptions/${encodeURIComponent(trimmed)}`,
+    {
+      method: "DELETE",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Stripe-Version": STRIPE_API_VERSION,
+      },
+      cache: "no-store",
+    }
+  );
+
+  if (res.ok) return true;
+
+  const json = (await res.json().catch(() => ({}))) as {
+    error?: { message?: string; code?: string };
+  };
+  const code = json.error?.code || "";
+  const message = json.error?.message || `Stripe API error (${res.status})`;
+
+  if (
+    res.status === 404 ||
+    code === "resource_missing" ||
+    /already canceled|no such subscription/i.test(message)
+  ) {
+    return false;
+  }
+
+  throw new ApiError(502, "STRIPE_ERROR", message);
 }
 
 export async function retrieveInvoice(invoiceId: string): Promise<StripeInvoice> {

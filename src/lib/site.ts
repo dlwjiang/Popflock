@@ -31,6 +31,28 @@ export const SITE_AUTHOR = {
   url: "https://dj.theory-a.com",
 } as const;
 
+export const SITE_OPERATOR = {
+  name: "Theory A (David Jiang)",
+  url: "https://dj.theory-a.com",
+} as const;
+
+export const LEGAL_EFFECTIVE_DATE = "2026-12-03";
+
+export const DEFAULT_PRIVACY_EMAIL = "privacy@theory-a.com";
+export const DEFAULT_LEGAL_EMAIL = "legal@theory-a.com";
+
+export function getPrivacyContactEmail(): string {
+  return process.env.NEXT_PUBLIC_PRIVACY_EMAIL?.trim() || DEFAULT_PRIVACY_EMAIL;
+}
+
+export function getLegalContactEmail(): string {
+  return (
+    process.env.NEXT_PUBLIC_LEGAL_EMAIL?.trim() ||
+    process.env.NEXT_PUBLIC_PRIVACY_EMAIL?.trim() ||
+    DEFAULT_LEGAL_EMAIL
+  );
+}
+
 function normalizeSiteUrl(raw: string | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();

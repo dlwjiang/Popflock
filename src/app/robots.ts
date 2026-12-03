@@ -1,7 +1,14 @@
 import type { MetadataRoute } from "next";
 import { buildCanonicalUrl, getSiteUrl } from "@/lib/site";
 
-const PUBLIC_ALLOW_PATHS = ["/", "/pricing", "/llms.txt", "/llms-full.txt"];
+const PUBLIC_ALLOW_PATHS = [
+  "/",
+  "/pricing",
+  "/privacy",
+  "/terms",
+  "/llms.txt",
+  "/llms-full.txt",
+];
 const PRIVATE_DISALLOW_PATHS = ["/api/", "/auth/"];
 
 const SEARCH_AND_AI_CRAWLERS = [
