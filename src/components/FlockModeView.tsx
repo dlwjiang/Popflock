@@ -19,7 +19,6 @@ import {
   MessageCircle,
   Moon,
   Plus,
-  RotateCcw,
   Send,
   Share2,
   Sun,
@@ -159,7 +158,6 @@ export function FlockModeView({
   onOpenFullThread,
   onOpenLightbox,
 }: FlockModeViewProps) {
-  const [hoveredCardId, setHoveredCardId] = useState<string | null>(null);
   const [drawerThreadId, setDrawerThreadId] = useState<string | null>(null);
   const [replyDraft, setReplyDraft] = useState("");
   const [replySubmitting, setReplySubmitting] = useState(false);
@@ -177,8 +175,6 @@ export function FlockModeView({
     Record<string, { ts: number; colorHex: string }>
   >({});
 
-  // Reading Freeze snapshot: while hovering a card, keep visual card ordering frozen
-  const [frozenOrderIds, setFrozenOrderIds] = useState<string[] | null>(null);
   const prevRankOrderRef = useRef<string[]>([]);
   const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
   const prevCardRectsRef = useRef<Map<string, DOMRect>>(new Map());
@@ -361,63 +357,15 @@ export function FlockModeView({
     [liveRanked]
   );
 
-  // Maintain Reading Freeze while hovering a card
-  const effectiveRanked = useMemo<RankedFlockThread<FlockThreadInput>[]>(() => {
-    if (!hoveredCardId || !frozenOrderIds) {
-      return liveRanked;
-    }
-    const byId = new Map(liveRanked.map((item) => [item.thread.root.id, item]));
-    const ordered: RankedFlockThread<FlockThreadInput>[] = [];
-    const seen = new Set<string>();
-    for (const id of frozenOrderIds) {
-      const found = byId.get(id);
-      if (found) {
-        ordered.push(found);
-        seen.add(id);
-      }
-    }
-    for (const item of liveRanked) {
-      if (!seen.has(item.thread.root.id)) {
-        ordered.push(item);
-      }
-    }
-    return ordered;
-  }, [hoveredCardId, frozenOrderIds, liveRanked]);
-
-  const hasPendingShift = useMemo(() => {
-    if (!hoveredCardId || !frozenOrderIds) return false;
-    const effIds = effectiveRanked.map((item) => item.thread.root.id);
-    if (effIds.length !== liveOrderIds.length) return true;
-    for (let i = 0; i < effIds.length; i++) {
-      if (effIds[i] !== liveOrderIds[i]) return true;
-    }
-    return false;
-  }, [hoveredCardId, frozenOrderIds, effectiveRanked, liveOrderIds]);
-
   useEffect(() => {
-    if (!hoveredCardId) {
-      prevRankOrderRef.current = liveOrderIds;
-    }
-  }, [hoveredCardId, liveOrderIds]);
-
-  const handleCardEnter = useCallback(
-    (rootId: string) => {
-      setHoveredCardId(rootId);
-      setFrozenOrderIds((curr) => curr ?? liveOrderIds);
-    },
-    [liveOrderIds]
-  );
-
-  const handleCardLeave = useCallback((rootId: string) => {
-    setHoveredCardId((curr) => (curr === rootId ? null : curr));
-    setFrozenOrderIds(null);
-  }, []);
+    prevRankOrderRef.current = liveOrderIds;
+  }, [liveOrderIds]);
 
   // Split stage into Active Stage threads vs Settled Embers
   const { stageThreads, emberThreads } = useMemo(() => {
     const active: RankedFlockThread<FlockThreadInput>[] = [];
     const embers: RankedFlockThread<FlockThreadInput>[] = [];
-    for (const item of effectiveRanked) {
+    for (const item of liveRanked) {
       if (item.metrics.state === "ember") {
         embers.push(item);
       } else {
@@ -425,12 +373,12 @@ export function FlockModeView({
       }
     }
     // Always keep at least top 4 posts on the Stage so quiet rooms still look full
-    while (active.length < Math.min(4, effectiveRanked.length) && embers.length > 0) {
+    while (active.length < Math.min(4, liveRanked.length) && embers.length > 0) {
       const promoted = embers.shift();
       if (promoted) active.push(promoted);
     }
     return { stageThreads: active, emberThreads: embers };
-  }, [effectiveRanked]);
+  }, [liveRanked]);
 
   const pulseItems = useMemo(
     () => buildFlockPulseItems(liveRanked, tickNowMs, 30),
@@ -683,28 +631,6 @@ export function FlockModeView({
                 </strong>
               </span>
             </div>
-
-            <div className="flex items-center gap-2">
-              {hoveredCardId && (
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                  {isZh ? "暂停排序" : "Sorting paused"}
-                </span>
-              )}
-              {hasPendingShift && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHoveredCardId(null);
-                    setFrozenOrderIds(null);
-                  }}
-                  className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-500/25 dark:text-emerald-300"
-                >
-                  <RotateCcw aria-hidden="true" className="size-3" />
-                  {isZh ? "有新动态 · 更新排序" : "New activity · Apply"}
-                </button>
-              )}
-            </div>
           </div>
         </div>
       </header>
@@ -742,9 +668,6 @@ export function FlockModeView({
                 <h2 className="text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--ink-muted)]">
                   {isZh ? "当前活跃" : "Active"}
                 </h2>
-                <span className="font-mono-code text-[11px] text-[var(--ink-muted)]">
-                  {isZh ? "悬停卡片暂停排序" : "Hover a card to pause sorting"}
-                </span>
               </div>
 
               <div className="grid grid-cols-12 grid-flow-dense gap-3.5">
@@ -782,8 +705,6 @@ export function FlockModeView({
                         if (el) cardRefs.current.set(root.id, el);
                         else cardRefs.current.delete(root.id);
                       }}
-                      onMouseEnter={() => handleCardEnter(root.id)}
-                      onMouseLeave={() => handleCardLeave(root.id)}
                       onClick={() => setDrawerThreadId(root.id)}
                       style={
                         commentPulseInfo
@@ -808,10 +729,10 @@ export function FlockModeView({
                         >
                           {commentRipples.map((ripple) => (
                             <React.Fragment key={ripple.id}>
-                              {[0, 0.18, 0.36].map((delay) => (
+                              {[0, 0.18].map((delay) => (
                                 <span
                                   key={delay}
-                                  className="flock-sound-wave-ring absolute right-7 top-7 h-16 w-16 rounded-full border-2"
+                                  className="flock-sound-wave-ring absolute left-1/2 top-1/2 h-[120px] w-[120px] rounded-full border"
                                   style={
                                     {
                                       borderColor: ripple.colorHex,

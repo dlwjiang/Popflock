@@ -1,0 +1,701 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Flock Card Ripple &amp; Motion Ideas</title>
+  <style>
+    :root {
+      --bg-canvas: #f6f6f4;
+      --bg-card: #ffffff;
+      --bg-subtle: #efefe9;
+      --ink-primary: #18181b;
+      --ink-secondary: #52525b;
+      --ink-muted: #71717a;
+      --border-hairline: rgba(24, 24, 27, 0.09);
+      --accent: #10b981;
+      --accent-soft: rgba(16, 185, 129, 0.14);
+      --accent-ring: rgba(16, 185, 129, 0.28);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --blue: #3b82f6;
+      --blue-soft: rgba(59, 130, 246, 0.14);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg-canvas: #0f1012;
+        --bg-card: #18191d;
+        --bg-subtle: #22242a;
+        --ink-primary: #f4f4f5;
+        --ink-secondary: #a1a1aa;
+        --ink-muted: #71717a;
+        --border-hairline: rgba(255, 255, 255, 0.09);
+        --accent-soft: rgba(16, 185, 129, 0.16);
+        --accent-ring: rgba(16, 185, 129, 0.34);
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      background: var(--bg-canvas);
+      color: var(--ink-primary);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .page {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 40px 20px 80px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 32px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border-hairline);
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+
+    .subtitle {
+      margin: 6px 0 0;
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+      max-width: 600px;
+    }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border-hairline);
+      background: var(--bg-card);
+      color: var(--ink-primary);
+      font-size: 12.5px;
+      font-weight: 550;
+      padding: 7px 13px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 150ms ease, transform 120ms ease, border-color 150ms ease;
+    }
+
+    .btn:hover {
+      background: var(--bg-subtle);
+    }
+
+    .btn:active {
+      transform: scale(0.97);
+    }
+
+    .btn-primary {
+      background: var(--ink-primary);
+      color: var(--bg-card);
+      border-color: transparent;
+    }
+
+    .btn-primary:hover {
+      opacity: 0.9;
+      background: var(--ink-primary);
+    }
+
+    .btn.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent-ring);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 20px;
+    }
+
+    .showcase-item {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .item-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 2px;
+    }
+
+    .item-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .item-tag {
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--ink-muted);
+    }
+
+    .item-desc {
+      margin: 0;
+      padding: 0 2px;
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+    }
+
+    /* Base Flock-style Card */
+    .flock-card {
+      position: relative;
+      overflow: hidden;
+      border-radius: 16px;
+      border: 1px solid var(--border-hairline);
+      background: var(--bg-card);
+      padding: 16px;
+      cursor: pointer;
+      user-select: none;
+      transition: border-color 200ms ease, box-shadow 200ms ease;
+    }
+
+    .flock-card:hover {
+      border-color: rgba(128, 128, 128, 0.25);
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .author {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .avatar {
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      background: var(--bg-subtle);
+      display: grid;
+      place-items: center;
+      font-size: 11px;
+      font-weight: 650;
+      color: var(--ink-secondary);
+    }
+
+    .author-name {
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+
+    .time {
+      font-size: 11.5px;
+      color: var(--ink-muted);
+    }
+
+    .card-body {
+      font-size: 13.5px;
+      color: var(--ink-primary);
+      margin-bottom: 14px;
+    }
+
+    .card-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+
+    .stats {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+    }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--accent);
+      opacity: 0.4;
+      transition: opacity 200ms ease, transform 200ms ease;
+    }
+
+    /* =========================================================
+       1. CONCENTRIC SURFACE RIPPLE
+       ========================================================= */
+    .ripple-surface::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(circle at var(--rx, 50%) var(--ry, 50%), var(--accent-soft) 0%, transparent 65%);
+      opacity: 0;
+      transform: scale(0.25);
+      pointer-events: none;
+    }
+
+    .ripple-surface.is-rippling::after {
+      animation: surface-ripple 950ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    @keyframes surface-ripple {
+      0% {
+        opacity: 0.9;
+        transform: scale(0.2);
+      }
+      100% {
+        opacity: 0;
+        transform: scale(1.6);
+      }
+    }
+
+    /* =========================================================
+       2. TACTILE CARD BREATH (SCALE + AMBIENT BLOOM)
+       ========================================================= */
+    .card-breath.is-rippling {
+      animation: card-breath 1100ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    @keyframes card-breath {
+      0% {
+        transform: scale(1);
+        box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
+      }
+      30% {
+        transform: scale(1.012);
+        box-shadow: 0 8px 24px -8px rgba(16, 185, 129, 0.22);
+      }
+      100% {
+        transform: scale(1);
+        box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
+      }
+    }
+
+    /* =========================================================
+       3. EDGE SHIMMER WAVE
+       ========================================================= */
+    .edge-shimmer::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(
+        115deg,
+        transparent 20%,
+        rgba(255, 255, 255, 0.38) 48%,
+        rgba(16, 185, 129, 0.12) 52%,
+        transparent 80%
+      );
+      transform: translateX(-120%);
+      pointer-events: none;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .edge-shimmer::after {
+        background: linear-gradient(
+          115deg,
+          transparent 20%,
+          rgba(255, 255, 255, 0.08) 48%,
+          rgba(16, 185, 129, 0.12) 52%,
+          transparent 80%
+        );
+      }
+    }
+
+    .edge-shimmer.is-rippling::after {
+      animation: shimmer-sweep 1000ms cubic-bezier(0.25, 1, 0.5, 1) forwards;
+    }
+
+    @keyframes shimmer-sweep {
+      0% {
+        transform: translateX(-120%);
+      }
+      100% {
+        transform: translateX(120%);
+      }
+    }
+
+    /* =========================================================
+       4. LIQUID BORDER PULSE (OUTER RING)
+       ========================================================= */
+    .liquid-ring {
+      overflow: visible;
+    }
+
+    .liquid-ring::before {
+      content: "";
+      position: absolute;
+      inset: -1px;
+      border-radius: 16px;
+      border: 1.5px solid var(--accent-ring);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .liquid-ring.is-rippling::before {
+      animation: outer-ring-pulse 1100ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    @keyframes outer-ring-pulse {
+      0% {
+        opacity: 0.85;
+        transform: scale(1);
+      }
+      100% {
+        opacity: 0;
+        transform: scale(1.035, 1.07);
+      }
+    }
+
+    /* =========================================================
+       5. DUAL-LAYER WATER RIPPLE (STAGGERED RINGS)
+       ========================================================= */
+    .water-ripple .ring-1,
+    .water-ripple .ring-2 {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 120px;
+      height: 120px;
+      margin-left: -60px;
+      margin-top: -60px;
+      border-radius: 999px;
+      border: 1px solid var(--accent-ring);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .water-ripple.is-rippling .ring-1 {
+      animation: water-ring 1150ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    .water-ripple.is-rippling .ring-2 {
+      animation: water-ring 1150ms cubic-bezier(0.16, 1, 0.3, 1) 180ms forwards;
+    }
+
+    @keyframes water-ring {
+      0% {
+        opacity: 0.7;
+        transform: scale(0.2);
+      }
+      100% {
+        opacity: 0;
+        transform: scale(3.2);
+      }
+    }
+
+    /* =========================================================
+       6. KINETIC MICRO-LIFT + DOT BEACON
+       ========================================================= */
+    .micro-lift {
+      transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1), border-color 300ms ease;
+    }
+
+    .micro-lift.is-rippling {
+      animation: micro-lift 950ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    .micro-lift.is-rippling .status-dot {
+      animation: dot-beacon 950ms ease forwards;
+    }
+
+    @keyframes micro-lift {
+      0% {
+        transform: translateY(0);
+      }
+      32% {
+        transform: translateY(-2.5px);
+        border-color: var(--accent-ring);
+      }
+      100% {
+        transform: translateY(0);
+      }
+    }
+
+    @keyframes dot-beacon {
+      0% {
+        opacity: 0.4;
+        transform: scale(1);
+      }
+      35% {
+        opacity: 1;
+        transform: scale(1.7);
+      }
+      100% {
+        opacity: 0.4;
+        transform: scale(1);
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header>
+      <div>
+        <h1>Flock Card Ripple &amp; Motion Ideas</h1>
+        <p class="subtitle">
+          Subtle, non-intrusive ways to signal new activity or rank movement on read-only Flock cards. Click any card to trigger its effect, or use the controls.
+        </p>
+      </div>
+      <div class="controls">
+        <button class="btn btn-primary" id="triggerAllBtn" type="button">Trigger All</button>
+        <button class="btn" id="autoPulseBtn" type="button">Auto-Pulse: Off</button>
+      </div>
+    </header>
+
+    <div class="grid">
+      <!-- 1. Concentric Surface Ripple -->
+      <div class="showcase-item">
+        <div class="item-meta">
+          <span class="item-title">1. Concentric Surface Ripple</span>
+          <span class="item-tag">radial-gradient</span>
+        </div>
+        <div class="flock-card ripple-surface" data-demo>
+          <div class="card-header">
+            <div class="author">
+              <div class="avatar">AL</div>
+              <span class="author-name">Alex Lin</span>
+            </div>
+            <span class="time">just now</span>
+          </div>
+          <div class="card-body">
+            Soft radial tint expands from the click/activity point and fades out across the card surface.
+          </div>
+          <div class="card-footer">
+            <div class="stats">
+              <span>12 likes</span>
+              <span>4 replies</span>
+            </div>
+            <span class="status-dot"></span>
+          </div>
+        </div>
+        <p class="item-desc">Feels like a gentle ink drop on paper. Zero layout shift.</p>
+      </div>
+
+      <!-- 2. Tactile Card Breath -->
+      <div class="showcase-item">
+        <div class="item-meta">
+          <span class="item-title">2. Tactile Card Breath</span>
+          <span class="item-tag">scale + shadow</span>
+        </div>
+        <div class="flock-card card-breath" data-demo>
+          <div class="card-header">
+            <div class="author">
+              <div class="avatar">MK</div>
+              <span class="author-name">Maya Kim</span>
+            </div>
+            <span class="time">1m ago</span>
+          </div>
+          <div class="card-body">
+            A 1.2% micro-swell paired with a soft ambient shadow bloom, then settles back to rest.
+          </div>
+          <div class="card-footer">
+            <div class="stats">
+              <span>9 likes</span>
+              <span>2 replies</span>
+            </div>
+            <span class="status-dot"></span>
+          </div>
+        </div>
+        <p class="item-desc">Physical and calm; works well when a card gains energy.</p>
+      </div>
+
+      <!-- 3. Edge Shimmer Wave -->
+      <div class="showcase-item">
+        <div class="item-meta">
+          <span class="item-title">3. Edge Shimmer Wave</span>
+          <span class="item-tag">diagonal sheen</span>
+        </div>
+        <div class="flock-card edge-shimmer" data-demo>
+          <div class="card-header">
+            <div class="author">
+              <div class="avatar">JR</div>
+              <span class="author-name">Jordan Reed</span>
+            </div>
+            <span class="time">2m ago</span>
+          </div>
+          <div class="card-body">
+            A low-opacity specular highlight sweeps diagonally across the card surface.
+          </div>
+          <div class="card-footer">
+            <div class="stats">
+              <span>18 likes</span>
+              <span>7 replies</span>
+            </div>
+            <span class="status-dot"></span>
+          </div>
+        </div>
+        <p class="item-desc">Very quiet; great for background updates without drawing too much eye.</p>
+      </div>
+
+      <!-- 4. Liquid Border Pulse -->
+      <div class="showcase-item">
+        <div class="item-meta">
+          <span class="item-title">4. Liquid Border Pulse</span>
+          <span class="item-tag">outer ring</span>
+        </div>
+        <div class="flock-card liquid-ring" data-demo>
+          <div class="card-header">
+            <div class="author">
+              <div class="avatar">SC</div>
+              <span class="author-name">Sam Chen</span>
+            </div>
+            <span class="time">3m ago</span>
+          </div>
+          <div class="card-body">
+            An outer hairline ring detaches from the card perimeter and dissipates into the canvas.
+          </div>
+          <div class="card-footer">
+            <div class="stats">
+              <span>6 likes</span>
+              <span>1 reply</span>
+            </div>
+            <span class="status-dot"></span>
+          </div>
+        </div>
+        <p class="item-desc">Keeps text 100% untouched while clearly marking which card updated.</p>
+      </div>
+
+      <!-- 5. Dual-Layer Water Ripple -->
+      <div class="showcase-item">
+        <div class="item-meta">
+          <span class="item-title">5. Dual-Layer Water Ripple</span>
+          <span class="item-tag">staggered rings</span>
+        </div>
+        <div class="flock-card water-ripple" data-demo>
+          <span class="ring-1" aria-hidden="true"></span>
+          <span class="ring-2" aria-hidden="true"></span>
+          <div class="card-header">
+            <div class="author">
+              <div class="avatar">NP</div>
+              <span class="author-name">Nina Patel</span>
+            </div>
+            <span class="time">4m ago</span>
+          </div>
+          <div class="card-body">
+            Two staggered concentric rings expand from the center, mimicking a drop hitting still water.
+          </div>
+          <div class="card-footer">
+            <div class="stats">
+              <span>15 likes</span>
+              <span>5 replies</span>
+            </div>
+            <span class="status-dot"></span>
+          </div>
+        </div>
+        <p class="item-desc">True "water ripple" feel; can be tuned to ultra-low opacity.</p>
+      </div>
+
+      <!-- 6. Kinetic Micro-Lift + Dot Beacon -->
+      <div class="showcase-item">
+        <div class="item-meta">
+          <span class="item-title">6. Kinetic Micro-Lift + Beacon</span>
+          <span class="item-tag">2.5px float</span>
+        </div>
+        <div class="flock-card micro-lift" data-demo>
+          <div class="card-header">
+            <div class="author">
+              <div class="avatar">TW</div>
+              <span class="author-name">Theo Wu</span>
+            </div>
+            <span class="time">5m ago</span>
+          </div>
+          <div class="card-body">
+            A tiny 2.5px upward float paired with a brief pulse on the corner status dot.
+          </div>
+          <div class="card-footer">
+            <div class="stats">
+              <span>21 likes</span>
+              <span>9 replies</span>
+            </div>
+            <span class="status-dot"></span>
+          </div>
+        </div>
+        <p class="item-desc">Minimalist and crisp; pairs naturally with rank-up movements.</p>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const cards = Array.from(document.querySelectorAll("[data-demo]"));
+      const triggerAllBtn = document.getElementById("triggerAllBtn");
+      const autoPulseBtn = document.getElementById("autoPulseBtn");
+      let autoTimer = null;
+
+      function triggerCard(card, event) {
+        if (event && card.classList.contains("ripple-surface")) {
+          const rect = card.getBoundingClientRect();
+          const x = ((event.clientX - rect.left) / rect.width) * 100;
+          const y = ((event.clientY - rect.top) / rect.height) * 100;
+          card.style.setProperty("--rx", x.toFixed(1) + "%");
+          card.style.setProperty("--ry", y.toFixed(1) + "%");
+        } else {
+          card.style.setProperty("--rx", "50%");
+          card.style.setProperty("--ry", "50%");
+        }
+
+        card.classList.remove("is-rippling");
+        void card.offsetWidth; // force reflow to restart animation
+        card.classList.add("is-rippling");
+      }
+
+      cards.forEach((card) => {
+        card.addEventListener("click", (e) => triggerCard(card, e));
+        card.addEventListener("animationend", () => {
+          card.classList.remove("is-rippling");
+        });
+      });
+
+      triggerAllBtn.addEventListener("click", () => {
+        cards.forEach((card, idx) => {
+          setTimeout(() => triggerCard(card), idx * 90);
+        });
+      });
+
+      autoPulseBtn.addEventListener("click", () => {
+        if (autoTimer) {
+          clearInterval(autoTimer);
+          autoTimer = null;
+          autoPulseBtn.textContent = "Auto-Pulse: Off";
+          autoPulseBtn.classList.remove("active");
+        } else {
+          let i = 0;
+          triggerCard(cards[i % cards.length]);
+          autoTimer = setInterval(() => {
+            i = (i + 1) % cards.length;
+            triggerCard(cards[i]);
+          }, 1400);
+          autoPulseBtn.textContent = "Auto-Pulse: On";
+          autoPulseBtn.classList.add("active");
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
