@@ -220,6 +220,7 @@ export interface PublicVoter {
   colorId: AuthorColorId;
   avatarId?: string | null;
   isAgent: boolean;
+  votedAt?: string;
 }
 
 export interface PublicAuthorIdentity {
@@ -257,6 +258,8 @@ export interface PublicSlotView {
   voteCount: number;
   votedByMe: boolean;
   voters?: PublicVoter[];
+  /** Newest vote ISO timestamps on this slot (newest-first, capped) for live Flock decay/revival. */
+  recentVoteAts?: string[];
   createdAt: string;
   updatedAt: string;
 }

@@ -16,6 +16,7 @@ import {
   ArrowLeft,
   ArrowUp,
   AtSign,
+  AudioLines,
   BarChart3,
   Bell,
   Check,
@@ -52,6 +53,7 @@ import { BrandMark } from "./BrandMark";
 import { CharLimitIndicator } from "./CharLimitIndicator";
 import { EmojiPickerButton } from "./EmojiPickerButton";
 import { FlockLoader } from "./FlockLoader";
+import { FlockModeView } from "./FlockModeView";
 import { FreezeCountdownBar } from "./FreezeCountdownBar";
 import { MentionText } from "./MentionText";
 import { PinGate } from "./PinGate";
@@ -1335,6 +1337,7 @@ function CacheRoomContent({
   const [poppingIds, setPoppingIds] = useState<Set<string>>(() => new Set());
   const popTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
   const [sortMode, setSortMode] = useState<SortMode>("recent");
+  const [flockMode, setFlockMode] = useState(false);
   const threadSectionRefs = useRef(new Map<string, HTMLElement>());
   const threadFlipAnimsRef = useRef(new Map<string, Animation>());
   const pendingFlipRef = useRef<Map<string, { top: number; bottom: number }> | null>(null);
@@ -2888,6 +2891,7 @@ function CacheRoomContent({
                 )?.id ?? null
               : null;
           const netVotesDelta = siblingToClear ? 0 : delta;
+          const nowVoteIso = new Date().toISOString();
           const myVoter: PublicVoter | null = base.me
             ? {
                 authorId: base.me.slotId,
@@ -2895,6 +2899,7 @@ function CacheRoomContent({
                 colorId: base.me.colorId,
                 avatarId: base.me.avatarId ?? null,
                 isAgent: base.me.isAgent,
+                votedAt: nowVoteIso,
               }
             : null;
           const patchVoters = (existing: PublicVoter[] | undefined, add: boolean): PublicVoter[] => {
@@ -2906,6 +2911,13 @@ function CacheRoomContent({
             }
             return filtered;
           };
+          const patchVoteAts = (existing: string[] | undefined, add: boolean): string[] | undefined => {
+            if (add) {
+              return [nowVoteIso, ...(existing ?? [])].slice(0, 32);
+            }
+            if (!existing || existing.length === 0) return existing;
+            return existing.slice(1);
+          };
           return {
             ...base,
             myVotesUsed: Math.max(0, base.myVotesUsed + netVotesDelta),
@@ -2916,6 +2928,7 @@ function CacheRoomContent({
                   votedByMe,
                   voteCount: Math.max(0, item.voteCount + delta),
                   voters: patchVoters(item.voters, votedByMe),
+                  recentVoteAts: patchVoteAts(item.recentVoteAts, votedByMe),
                 };
               }
               if (siblingToClear && item.id === siblingToClear) {
@@ -2924,6 +2937,7 @@ function CacheRoomContent({
                   votedByMe: false,
                   voteCount: Math.max(0, item.voteCount - 1),
                   voters: patchVoters(item.voters, false),
+                  recentVoteAts: patchVoteAts(item.recentVoteAts, false),
                 };
               }
               return item;
@@ -3540,6 +3554,34 @@ function CacheRoomContent({
     () => (selectedAuthorId && participants.some((p) => p.authorId === selectedAuthorId) ? selectedAuthorId : null),
     [participants, selectedAuthorId]
   );
+
+  const handleSetFlockMode = useCallback((next: boolean) => {
+    setFlockMode(next);
+    if (typeof window === "undefined") return;
+    try {
+      const url = new URL(window.location.href);
+      if (next) {
+        url.searchParams.set("view", "flock");
+      } else {
+        url.searchParams.delete("view");
+      }
+      window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+    } catch {
+      // Ignore history API restrictions
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("view") === "flock" && !initialThreadId) {
+        setFlockMode(true);
+      }
+    } catch {
+      // Ignore malformed query string
+    }
+  }, [initialThreadId]);
 
   const activeSort = sortMode;
   const handleSortChange = useCallback(
@@ -5154,6 +5196,36 @@ function CacheRoomContent({
         style={{ backgroundColor: "var(--room-accent)" }}
       />
 
+      {/* Full-Viewport Flock Mode (Stage + Live Pulse) OR Standard 3-Column Shell */}
+      {flockMode ? (
+        <div inert={overlayOpen}>
+          <FlockModeView
+            view={view}
+            threads={threads}
+            publishedPosts={publishedPosts}
+            typingPeersByRootId={typingPeersByRootId}
+            mentionTargets={roomMentions}
+            clockMs={clockMs}
+            isZh={isZh}
+            theme={theme}
+            joinSoundEnabled={joinSoundEnabled}
+            onToggleTheme={() => setTheme(toggleActiveTheme())}
+            onToggleJoinSound={() => handleSelectJoinSound(!joinSoundEnabled)}
+            onExitFlockMode={() => handleSetFlockMode(false)}
+            onOpenCompose={openComposeModal}
+            onOpenShare={() => openOverlay("share")}
+            onVote={handleToggleVote}
+            onReplyToSlot={(parentId, content) =>
+              handleCreatePost(content, parentId, undefined, undefined)
+            }
+            onOpenFullThread={(postId) => openThread(postId)}
+            onOpenLightbox={(items, startIndex) =>
+              setLightbox({ items, index: startIndex })
+            }
+          />
+        </div>
+      ) : (
+      <>
       {/* Twitter-style 3-Column Desktop Shell / Full-Bleed Mobile Timeline */}
       <div inert={overlayOpen} className="relative z-10 mx-auto flex w-full max-w-[1260px] justify-center">
         {/* ================================================================ */}
@@ -5231,6 +5303,20 @@ function CacheRoomContent({
               >
                 <Home className="h-5 w-5 shrink-0" />
                 <span>{isZh ? "动态" : "Feed"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSetFlockMode(true)}
+                className="flex w-full items-center justify-between gap-2 rounded-full px-3.5 py-2.5 text-[15px] font-medium text-[var(--ink-secondary)] transition active:scale-[0.98] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+              >
+                <span className="flex items-center gap-3.5">
+                  <AudioLines className="h-5 w-5 shrink-0" />
+                  <span>{isZh ? "群潮" : "Flock"}</span>
+                </span>
+                <span className="font-mono-code rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+                  {isZh ? "实时" : "Live"}
+                </span>
               </button>
 
               <button
@@ -5510,6 +5596,15 @@ function CacheRoomContent({
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleSetFlockMode(true)}
+                  title={isZh ? "切换到全屏群潮模式" : "Open full-page Flock Mode"}
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[11px] font-semibold text-[var(--ink-primary)] transition hover:border-[var(--border-strong)] active:scale-95"
+                >
+                  <AudioLines aria-hidden="true" className="h-3 w-3 text-[var(--room-accent)]" />
+                  <span>{isZh ? "群潮" : "Flock"}</span>
+                </button>
                 <a
                   href={`/${view.slug}.md`}
                   title={
@@ -6702,6 +6797,8 @@ function CacheRoomContent({
           </button>
         </div>
       </nav>
+      </>
+      )}
 
       {/* Modals & Drawers — conditionally mounted to keep DOM light and scroll locks isolated */}
       {!view.isFrozen && overlay === "compose" && (

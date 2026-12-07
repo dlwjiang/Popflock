@@ -1083,6 +1083,135 @@ body {
   animation-delay: 280ms;
 }
 
+/* ========================================================================= */
+/* FLOCK MODE — BUBBLING HEARTS & COMMENT ACOUSTIC RIPPLES                   */
+/* ========================================================================= */
+
+@keyframes flock-heart-bubble {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.35) rotate(0deg);
+  }
+  16% {
+    opacity: 0.96;
+    transform: translate3d(calc(var(--heart-sway, 8px) * 0.45), -14px, 0) scale(1.12)
+      rotate(calc(var(--heart-rot, 8deg) * 0.6));
+  }
+  48% {
+    opacity: 0.92;
+    transform: translate3d(calc(var(--heart-sway, 8px) * -0.55), -44px, 0) scale(1)
+      rotate(calc(var(--heart-rot, 8deg) * -0.5));
+  }
+  78% {
+    opacity: 0.62;
+    transform: translate3d(calc(var(--heart-sway, 8px) * 0.7), -74px, 0) scale(0.88)
+      rotate(var(--heart-rot, 8deg));
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(calc(var(--heart-sway, 8px) * 0.3), -98px, 0) scale(0.62)
+      rotate(calc(var(--heart-rot, 8deg) * -0.4));
+  }
+}
+
+.flock-heart-bubble {
+  animation: flock-heart-bubble var(--heart-dur, 1.35s) cubic-bezier(0.22, 0.85, 0.36, 1)
+    var(--heart-delay, 0s) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes flock-sound-wave-ring {
+  0% {
+    opacity: 0.72;
+    transform: translate(-50%, -50%) scale(0.35);
+  }
+  65% {
+    opacity: 0.28;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(2.8);
+  }
+}
+
+.flock-sound-wave-ring {
+  animation: flock-sound-wave-ring 1.15s cubic-bezier(0.16, 1, 0.3, 1) var(--ring-delay, 0s)
+    forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes flock-sound-eq-bar {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+    opacity: 0.55;
+  }
+  35% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+  65% {
+    transform: scaleY(0.55);
+    opacity: 0.8;
+  }
+}
+
+.flock-sound-eq-bar {
+  transform-origin: bottom center;
+  animation: flock-sound-eq-bar 0.78s ease-in-out var(--bar-delay, 0s) 2;
+  will-change: transform, opacity;
+}
+
+@keyframes flock-card-like-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.28);
+  }
+  45% {
+    box-shadow: 0 0 0 6px rgba(225, 29, 72, 0.12);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(225, 29, 72, 0);
+  }
+}
+
+.flock-card-like-pulse {
+  animation: flock-card-like-pulse 0.9s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes flock-card-comment-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--pulse-color, var(--room-accent, #c85a32)) 32%, transparent);
+    transform: scale(1);
+  }
+  28% {
+    box-shadow: 0 0 0 7px color-mix(in srgb, var(--pulse-color, var(--room-accent, #c85a32)) 14%, transparent);
+    transform: scale(1.008);
+  }
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--pulse-color, var(--room-accent, #c85a32)) 0%, transparent);
+    transform: scale(1);
+  }
+}
+
+.flock-card-comment-pulse {
+  animation: flock-card-comment-pulse 1.05s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes flock-pulse-entry {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.flock-pulse-entry {
+  animation: flock-pulse-entry 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .hero-stage-hold {
     opacity: 1 !important;
@@ -1140,7 +1269,13 @@ body {
   .qr-portal-stage-pop,
   .animate-member-land,
   .animate-post-highlight,
-  .typing-dot {
+  .typing-dot,
+  .flock-heart-bubble,
+  .flock-sound-wave-ring,
+  .flock-sound-eq-bar,
+  .flock-card-like-pulse,
+  .flock-card-comment-pulse,
+  .flock-pulse-entry {
     animation: none !important;
   }
 }

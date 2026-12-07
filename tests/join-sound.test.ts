@@ -217,4 +217,25 @@ describe("join sound synthesis & autoplay safety", () => {
     expect(await engine.play({ variant: "ping" })).toBe(true);
     expect(mock.oscillators.length).toBeGreaterThanOrEqual(2);
   });
+
+  it("synthesizes distinct airy bubble-pop like and acoustic marimba comment specs for Flock Mode", async () => {
+    const likeSpec = computeJoinSoundSpec({ variant: "like", burstIndex: 1 });
+    const commentSpec = computeJoinSoundSpec({ variant: "comment" });
+    const botCommentSpec = computeJoinSoundSpec({ variant: "comment", isAgent: true });
+
+    expect(likeSpec.pop.endHz).toBeGreaterThan(likeSpec.pop.startHz * 2);
+    expect(likeSpec.notes[1].freqHz).toBeGreaterThan(likeSpec.notes[0].freqHz);
+    expect(botCommentSpec.notes[0].freqHz).toBeGreaterThan(commentSpec.notes[0].freqHz);
+
+    const mock = makeMockAudioContext({ initialState: "running" });
+    let clock = 8000;
+    const engine = createJoinSoundEngine({
+      createContext: () => mock.ctx,
+      now: () => clock,
+    });
+    expect(await engine.play({ variant: "like" })).toBe(true);
+    clock += MIN_JOIN_SOUND_INTERVAL_MS + 10;
+    expect(await engine.play({ variant: "comment", isAgent: true })).toBe(true);
+    expect(mock.oscillators.length).toBeGreaterThanOrEqual(4);
+  });
 });

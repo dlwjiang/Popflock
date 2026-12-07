@@ -3146,7 +3146,9 @@ function buildPublicView(
   const voteCounts = new Map<string, number>();
   const myVotedTargets = new Set<string>();
   const votersByTarget = new Map<string, PublicVoter[]>();
+  const recentVoteAtsByTarget = new Map<string, string[]>();
   const seenVoterAuthorsByTarget = new Map<string, Set<string>>();
+  const MAX_RECENT_VOTE_TIMESTAMPS = 32;
 
   // Sort most-recent-first (reversing first so same-millisecond votes stay newest-first).
   const sortedVotes = [...bundle.votes]
@@ -3156,6 +3158,11 @@ function buildPublicView(
   for (const vote of sortedVotes) {
     if (!activeVotableSlotIds.has(vote.targetSlotId)) continue;
     voteCounts.set(vote.targetSlotId, (voteCounts.get(vote.targetSlotId) ?? 0) + 1);
+    const voteAts = recentVoteAtsByTarget.get(vote.targetSlotId) ?? [];
+    if (voteAts.length < MAX_RECENT_VOTE_TIMESTAMPS) {
+      voteAts.push(vote.createdAt);
+      recentVoteAtsByTarget.set(vote.targetSlotId, voteAts);
+    }
     if (ownedSlotIds.has(vote.voterSlotId)) {
       myVotedTargets.add(vote.targetSlotId);
     }
@@ -3178,6 +3185,7 @@ function buildPublicView(
             colorId: voterAnchor.colorId,
             avatarId: voterAnchor.avatarId ?? null,
             isAgent: voterAnchor.isAgent,
+            votedAt: vote.createdAt,
           });
           votersByTarget.set(vote.targetSlotId, voters);
         }
@@ -3258,6 +3266,9 @@ function buildPublicView(
       voteCount: voteCounts.get(slot.id) ?? 0,
       votedByMe: myVotedTargets.has(slot.id),
       voters: votersByTarget.get(slot.id) ?? [],
+      ...(recentVoteAtsByTarget.has(slot.id)
+        ? { recentVoteAts: recentVoteAtsByTarget.get(slot.id) }
+        : {}),
       createdAt: slot.createdAt,
       updatedAt: slot.updatedAt,
     });

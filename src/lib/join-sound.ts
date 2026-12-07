@@ -24,8 +24,8 @@ export interface PlayJoinSoundOptions {
   isAgent?: boolean;
   /** Bypass rapid-fire rate limiting (e.g., when previewing on explicit unmute click). */
   preview?: boolean;
-  /** Acoustic profile: room join pop-in vs gentle personal reply/mention chime. */
-  variant?: "join" | "ping";
+  /** Acoustic profile: room join pop-in, personal ping, or Flock like/comment pulse. */
+  variant?: "join" | "ping" | "like" | "comment";
 }
 
 export interface JoinSoundSpec {
@@ -64,6 +64,88 @@ export function computeJoinSoundSpec(
   opts: Pick<PlayJoinSoundOptions, "burstIndex" | "isAgent" | "variant"> = {}
 ): JoinSoundSpec {
   const isAgent = Boolean(opts.isAgent);
+
+  if (opts.variant === "like") {
+    // Airy upward waterdrop/bubble pop for bubbling hearts — gentle, short, pentatonic-stepped
+    const rawIdx = Number.isFinite(opts.burstIndex) ? Math.floor(opts.burstIndex ?? 0) : 0;
+    const burstIndex = Math.min(Math.max(0, rawIdx), PENTATONIC_SEMITONE_STEPS.length - 1);
+    const semitones = PENTATONIC_SEMITONE_STEPS[burstIndex];
+    const pitchMult = Math.pow(2, semitones / 12);
+    const gainScale = 1 / (1 + burstIndex * 0.12);
+    return {
+      burstIndex,
+      semitones,
+      pitchMult,
+      lowpassHz: 3800,
+      pop: {
+        startHz: 340 * pitchMult,
+        endHz: 860 * pitchMult,
+        rampSec: 0.036,
+        decaySec: 0.055,
+        peakGain: 0.075 * gainScale,
+      },
+      notes: [
+        {
+          offsetSec: 0.014,
+          freqHz: 698.46 * pitchMult, // F5 soft bubble shimmer
+          decaySec: 0.12,
+          peakGain: 0.048 * gainScale,
+          overtoneGain: 0.012 * gainScale,
+          overtoneDecaySec: 0.06,
+        },
+        {
+          offsetSec: 0.052,
+          freqHz: 1046.5 * pitchMult, // C6 light sparkle
+          decaySec: 0.16,
+          peakGain: 0.042 * gainScale,
+          overtoneGain: 0.01 * gainScale,
+          overtoneDecaySec: 0.07,
+        },
+      ],
+    };
+  }
+
+  if (opts.variant === "comment") {
+    // Warm acoustic wood-marimba double tap for incoming comments/replies
+    const rawIdx = Number.isFinite(opts.burstIndex) ? Math.floor(opts.burstIndex ?? 0) : 0;
+    const burstIndex = Math.min(Math.max(0, rawIdx), PENTATONIC_SEMITONE_STEPS.length - 1);
+    const semitones = PENTATONIC_SEMITONE_STEPS[burstIndex];
+    const pitchMult = Math.pow(2, semitones / 12);
+    const gainScale = 1 / (1 + burstIndex * 0.1);
+    const note1Hz = (isAgent ? 523.25 : 440.0) * pitchMult; // C5 (bot) or A4 (human)
+    const note2Hz = (isAgent ? 783.99 : 659.25) * pitchMult; // G5 (bot) or E5 (human)
+    return {
+      burstIndex,
+      semitones,
+      pitchMult,
+      lowpassHz: isAgent ? 3600 : 2600,
+      pop: {
+        startHz: 210 * pitchMult,
+        endHz: 420 * pitchMult,
+        rampSec: 0.018,
+        decaySec: 0.032,
+        peakGain: 0.065 * gainScale,
+      },
+      notes: [
+        {
+          offsetSec: 0.008,
+          freqHz: note1Hz,
+          decaySec: 0.17,
+          peakGain: 0.072 * gainScale,
+          overtoneGain: 0.014 * gainScale,
+          overtoneDecaySec: 0.08,
+        },
+        {
+          offsetSec: 0.072,
+          freqHz: note2Hz,
+          decaySec: 0.24,
+          peakGain: 0.082 * gainScale,
+          overtoneGain: (isAgent ? 0.022 : 0.014) * gainScale,
+          overtoneDecaySec: 0.11,
+        },
+      ],
+    };
+  }
 
   if (opts.variant === "ping") {
     // Softer, distinct personal chime (G5 -> B5 warm bell, subtle D6 shimmer for bot replies)
@@ -352,6 +434,18 @@ export function playPersonalPingSound(
   opts?: Pick<PlayJoinSoundOptions, "isAgent" | "preview">
 ): Promise<boolean> {
   return defaultEngine.play({ ...opts, variant: "ping" });
+}
+
+export function playFlockLikeSound(
+  opts?: Pick<PlayJoinSoundOptions, "burstIndex" | "preview">
+): Promise<boolean> {
+  return defaultEngine.play({ ...opts, variant: "like" });
+}
+
+export function playFlockCommentSound(
+  opts?: Pick<PlayJoinSoundOptions, "burstIndex" | "isAgent" | "preview">
+): Promise<boolean> {
+  return defaultEngine.play({ ...opts, variant: "comment" });
 }
 
 /**
