@@ -108,6 +108,27 @@ body {
   background-size: 24px 24px;
 }
 
+/* Defer off-screen layout/paint for below-the-fold landing sections without breaking anchors or Ctrl+F */
+.cv-section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 720px;
+}
+
+.cv-section-tall {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 1080px;
+}
+
+.cv-section-compact {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 420px;
+}
+
+.cv-footer {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
 /* Tactile field-notebook surface for the two-word room outer margins */
 .room-field-canvas {
   position: relative;

@@ -15,47 +15,21 @@ import {
   type ScatterBirdColorRole,
 } from "@/lib/flock-flight";
 import { LEAD_WING_PATH, LOWER_WING_PATH, UPPER_WING_PATH } from "./BrandMark";
+import {
+  INTRO_PLAYED_SESSION_KEY,
+  isAutomatedClientOrReducedMotion,
+  markFlockIntroPlayed,
+  shouldSkipFlockIntro,
+} from "@/lib/flock-intro-gate";
+
+export {
+  INTRO_PLAYED_SESSION_KEY,
+  isAutomatedClientOrReducedMotion,
+  markFlockIntroPlayed,
+  shouldSkipFlockIntro,
+};
 
 type IntroPhase = "flying" | "forming" | "gliding" | "done";
-
-export const INTRO_PLAYED_SESSION_KEY = "popflock:intro-played";
-
-const AUTOMATED_CRAWLER_UA_RE =
-  /bot|crawler|spider|slurp|lighthouse|pagespeed|chrome-lighthouse|headless|oai-searchbot|perplexitybot|claudebot|claude-searchbot|gptbot|chatgpt-user/i;
-
-export function isAutomatedClientOrReducedMotion(): boolean {
-  if (typeof window === "undefined") return true;
-  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-    return true;
-  }
-  const nav = window.navigator;
-  if (nav?.webdriver) return true;
-  if (AUTOMATED_CRAWLER_UA_RE.test(nav?.userAgent || "")) {
-    return true;
-  }
-  return false;
-}
-
-export function shouldSkipFlockIntro(): boolean {
-  if (isAutomatedClientOrReducedMotion()) return true;
-  try {
-    if (window.sessionStorage.getItem(INTRO_PLAYED_SESSION_KEY) === "1") {
-      return true;
-    }
-  } catch {
-    // ignore storage errors in restricted browsing contexts
-  }
-  return false;
-}
-
-export function markFlockIntroPlayed(): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.setItem(INTRO_PLAYED_SESSION_KEY, "1");
-  } catch {
-    // ignore storage errors in restricted browsing contexts
-  }
-}
 
 interface FlightTransform {
   dx: number;
@@ -193,10 +167,12 @@ function resolveFlockPalette(): Record<ScatterBirdColorRole, string> {
  */
 export function FlockIntroReveal({
   targetRef,
+  onReady,
   onRevealStart,
   onComplete,
 }: {
   targetRef: React.RefObject<HTMLElement | null>;
+  onReady?: () => void;
   onRevealStart?: () => void;
   onComplete: () => void;
 }) {
@@ -233,6 +209,7 @@ export function FlockIntroReveal({
   });
 
   useEffect(() => {
+    onReady?.();
     if (isAutomatedClientOrReducedMotion()) {
       if (!revealStartedRef.current) {
         revealStartedRef.current = true;
@@ -560,7 +537,7 @@ export function FlockIntroReveal({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("resize", syncCanvasSizes);
     };
-  }, [onComplete, onRevealStart, targetRef]);
+  }, [onComplete, onReady, onRevealStart, targetRef]);
 
   if (phase === "done") return null;
 

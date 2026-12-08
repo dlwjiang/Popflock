@@ -51,14 +51,33 @@ export function latLonToVec3(latDeg: number, lonDeg: number, radius = 1): Vec3 {
 export function rotatePoint(p: Vec3, rotY: number, rotX: number): Vec3 {
   const cosY = Math.cos(rotY);
   const sinY = Math.sin(rotY);
-  const x1 = p.x * cosY + p.z * sinY;
-  const z1 = -p.x * sinY + p.z * cosY;
-
   const cosX = Math.cos(rotX);
   const sinX = Math.sin(rotX);
+  return rotatePointTrig(p, cosY, sinY, cosX, sinX);
+}
+
+/**
+ * Zero-trig variant of `rotatePoint` using precomputed frame sin/cos values.
+ * Optionally writes into a caller-provided `out` vector to avoid GC churn in tight loops.
+ */
+export function rotatePointTrig(
+  p: Vec3,
+  cosY: number,
+  sinY: number,
+  cosX: number,
+  sinX: number,
+  out?: Vec3
+): Vec3 {
+  const x1 = p.x * cosY + p.z * sinY;
+  const z1 = -p.x * sinY + p.z * cosY;
   const y2 = p.y * cosX - z1 * sinX;
   const z2 = p.y * sinX + z1 * cosX;
-
+  if (out) {
+    out.x = x1;
+    out.y = y2;
+    out.z = z2;
+    return out;
+  }
   return { x: x1, y: y2, z: z2 };
 }
 
@@ -118,18 +137,35 @@ export function evalQuadraticBezier3D(p0: Vec3, p1: Vec3, p2: Vec3, t: number): 
   };
 }
 
+export interface PreparedSphericalArc {
+  r0: number;
+  rDiff: number;
+  u0x: number;
+  u0y: number;
+  u0z: number;
+  u2x: number;
+  u2y: number;
+  u2z: number;
+  px: number;
+  py: number;
+  pz: number;
+  omega: number;
+  invSinOmega: number;
+  peakR: number;
+  /** 0 = coincident, 1 = normal slerp, 2 = antipodal */
+  mode: 0 | 1 | 2;
+}
+
 /**
- * Evaluate a true spherical geodesic arc in 3D space between `p0` and `p2`.
- * Uses spherical linear interpolation (slerp) for direction plus a smooth
- * sinusoidal altitude lift so arcs always curve around the globe and never
- * cut through the planet interior even for near-antipodal endpoints.
+ * Precompute the invariant slerp setup for a 3D spherical geodesic arc between `p0` and `p2`.
+ * Amortizes `Math.hypot`, `Math.acos`, and `Math.sin(omega)` across all samples along the arc.
  */
-export function evalSphericalArc3D(
+export function prepareSphericalArc(
   p0: Vec3,
   p2: Vec3,
-  t: number,
-  minPeakRadius = 1.38
-): Vec3 {
+  minPeakRadius = 1.38,
+  out?: PreparedSphericalArc
+): PreparedSphericalArc {
   const r0 = Math.hypot(p0.x, p0.y, p0.z) || 1;
   const r2 = Math.hypot(p2.x, p2.y, p2.z) || 1;
   const u0x = p0.x / r0;
@@ -142,52 +178,175 @@ export function evalSphericalArc3D(
   const dot = Math.max(-1, Math.min(1, u0x * u2x + u0y * u2y + u0z * u2z));
   const omega = Math.acos(dot);
 
-  let dx: number;
-  let dy: number;
-  let dz: number;
+  let mode: 0 | 1 | 2 = 1;
+  let invSinOmega = 1;
+  let px = 0;
+  let py = 0;
+  let pz = 0;
 
   if (omega < 1e-4) {
-    dx = u0x;
-    dy = u0y;
-    dz = u0z;
+    mode = 0;
   } else if (Math.PI - omega < 1e-3) {
-    // Near-antipodal fallback: pick a deterministic orthogonal great-circle axis
+    mode = 2;
     const ax = Math.abs(u0y) < 0.9 ? 0 : 1;
     const ay = Math.abs(u0y) < 0.9 ? 1 : 0;
-    const az = 0;
-    // Cross(u0, axis)
-    let px = u0y * az - u0z * ay;
-    let py = u0z * ax - u0x * az;
-    let pz = u0x * ay - u0y * ax;
+    px = -u0z * ay;
+    py = u0z * ax;
+    pz = u0x * ay - u0y * ax;
     const plen = Math.hypot(px, py, pz) || 1;
     px /= plen;
     py /= plen;
     pz /= plen;
+  } else {
+    invSinOmega = 1 / Math.sin(omega);
+  }
+
+  const spanLift = 0.08 + (omega / Math.PI) * 0.24;
+  const peakR = Math.max(minPeakRadius, Math.max(r0, r2) + spanLift);
+
+  if (out) {
+    out.r0 = r0;
+    out.rDiff = r2 - r0;
+    out.u0x = u0x;
+    out.u0y = u0y;
+    out.u0z = u0z;
+    out.u2x = u2x;
+    out.u2y = u2y;
+    out.u2z = u2z;
+    out.px = px;
+    out.py = py;
+    out.pz = pz;
+    out.omega = omega;
+    out.invSinOmega = invSinOmega;
+    out.peakR = peakR;
+    out.mode = mode;
+    return out;
+  }
+
+  return {
+    r0,
+    rDiff: r2 - r0,
+    u0x,
+    u0y,
+    u0z,
+    u2x,
+    u2y,
+    u2z,
+    px,
+    py,
+    pz,
+    omega,
+    invSinOmega,
+    peakR,
+    mode,
+  };
+}
+
+/**
+ * Evaluate a precomputed spherical geodesic arc at parameter `t` in `[0, 1]`.
+ */
+export function evalPreparedArc3D(
+  arc: PreparedSphericalArc,
+  t: number,
+  out?: Vec3
+): Vec3 {
+  let dx: number;
+  let dy: number;
+  let dz: number;
+
+  if (arc.mode === 0) {
+    dx = arc.u0x;
+    dy = arc.u0y;
+    dz = arc.u0z;
+  } else if (arc.mode === 2) {
     const angle = t * Math.PI;
     const c = Math.cos(angle);
     const s = Math.sin(angle);
-    dx = u0x * c + px * s;
-    dy = u0y * c + py * s;
-    dz = u0z * c + pz * s;
+    dx = arc.u0x * c + arc.px * s;
+    dy = arc.u0y * c + arc.py * s;
+    dz = arc.u0z * c + arc.pz * s;
   } else {
-    const sinOmega = Math.sin(omega);
-    const w0 = Math.sin((1 - t) * omega) / sinOmega;
-    const w2 = Math.sin(t * omega) / sinOmega;
-    dx = u0x * w0 + u2x * w2;
-    dy = u0y * w0 + u2y * w2;
-    dz = u0z * w0 + u2z * w2;
+    const w0 = Math.sin((1 - t) * arc.omega) * arc.invSinOmega;
+    const w2 = Math.sin(t * arc.omega) * arc.invSinOmega;
+    dx = arc.u0x * w0 + arc.u2x * w2;
+    dy = arc.u0y * w0 + arc.u2y * w2;
+    dz = arc.u0z * w0 + arc.u2z * w2;
   }
 
-  const baseR = r0 + (r2 - r0) * t;
-  const spanLift = 0.08 + (omega / Math.PI) * 0.24;
-  const peakR = Math.max(minPeakRadius, Math.max(r0, r2) + spanLift);
-  const archR = baseR + Math.sin(Math.PI * t) * Math.max(0, peakR - baseR);
+  const baseR = arc.r0 + arc.rDiff * t;
+  const archR = baseR + Math.sin(Math.PI * t) * Math.max(0, arc.peakR - baseR);
 
+  if (out) {
+    out.x = dx * archR;
+    out.y = dy * archR;
+    out.z = dz * archR;
+    return out;
+  }
   return {
     x: dx * archR,
     y: dy * archR,
     z: dz * archR,
   };
+}
+
+/**
+ * Evaluate a precomputed great-circle surface ground track at radius `radius` (default `1.002`).
+ */
+export function evalPreparedGeodesic3D(
+  arc: PreparedSphericalArc,
+  t: number,
+  radius = 1.002,
+  out?: Vec3
+): Vec3 {
+  let dx: number;
+  let dy: number;
+  let dz: number;
+
+  if (arc.mode === 0) {
+    dx = arc.u0x;
+    dy = arc.u0y;
+    dz = arc.u0z;
+  } else if (arc.mode === 2) {
+    const angle = t * Math.PI;
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    dx = arc.u0x * c + arc.px * s;
+    dy = arc.u0y * c + arc.py * s;
+    dz = arc.u0z * c + arc.pz * s;
+  } else {
+    const w0 = Math.sin((1 - t) * arc.omega) * arc.invSinOmega;
+    const w2 = Math.sin(t * arc.omega) * arc.invSinOmega;
+    dx = arc.u0x * w0 + arc.u2x * w2;
+    dy = arc.u0y * w0 + arc.u2y * w2;
+    dz = arc.u0z * w0 + arc.u2z * w2;
+  }
+
+  if (out) {
+    out.x = dx * radius;
+    out.y = dy * radius;
+    out.z = dz * radius;
+    return out;
+  }
+  return {
+    x: dx * radius,
+    y: dy * radius,
+    z: dz * radius,
+  };
+}
+
+/**
+ * Evaluate a true spherical geodesic arc in 3D space between `p0` and `p2`.
+ * Uses spherical linear interpolation (slerp) for direction plus a smooth
+ * sinusoidal altitude lift so arcs always curve around the globe and never
+ * cut through the planet interior even for near-antipodal endpoints.
+ */
+export function evalSphericalArc3D(
+  p0: Vec3,
+  p2: Vec3,
+  t: number,
+  minPeakRadius = 1.38
+): Vec3 {
+  return evalPreparedArc3D(prepareSphericalArc(p0, p2, minPeakRadius), t);
 }
 
 /**
@@ -201,10 +360,18 @@ export function isPointOccludedByGlobe(
   focalRatio = 4.5,
   sphereRadius = 1
 ): boolean {
-  const dx = p.x;
-  const dy = p.y;
-  const dz = p.z - focalRatio;
-  const a = dx * dx + dy * dy + dz * dz;
+  return isPointOccludedByGlobeXYZ(p.x, p.y, p.z, focalRatio, sphereRadius);
+}
+
+export function isPointOccludedByGlobeXYZ(
+  x: number,
+  y: number,
+  z: number,
+  focalRatio = 4.5,
+  sphereRadius = 1
+): boolean {
+  const dz = z - focalRatio;
+  const a = x * x + y * y + dz * dz;
   if (a < 1e-8) return false;
 
   const halfB = focalRatio * dz;

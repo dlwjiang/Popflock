@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { SignInModal } from "@/components/AuthControls";
+import { SignInModal } from "@/components/SignInModal";
 import { ConsentProvider } from "@/components/ConsentProvider";
 import { UpgradeModal } from "@/components/UpgradeModal";
 import { AuthProvider } from "@/lib/auth-context";

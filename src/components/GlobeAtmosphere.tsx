@@ -9,8 +9,8 @@ import {
   computeAgentOrbitVec3,
   computeSubsolarLatLon,
   createPerspectiveGlobeProjection,
-  evalSphericalArc3D,
-  evalSurfaceGeodesic3D,
+  evalPreparedArc3D,
+  evalPreparedGeodesic3D,
   formatCameraCoords,
   getWorldCoastlineMesh,
   getWorldCountryBordersMesh,
@@ -18,15 +18,24 @@ import {
   GLOBE_AGENTS,
   GLOBE_CACHE_SPOTS,
   isPointOccludedByGlobe,
+  isPointOccludedByGlobeXYZ,
   latLonToVec3,
   normalizeLon,
-  rotatePoint,
+  prepareSphericalArc,
+  rotatePointTrig,
   sampleAgentOrbitRing3D,
   WORLD_CITY_LIGHTS,
   type GlobeAgentSpec,
   type GlobeCacheSpot,
+  type PreparedSphericalArc,
   type Vec3,
 } from "@/lib/globe-data";
+import {
+  createWebGLGlobeSphereRenderer,
+  MAX_WEBGL_PINS,
+  type WebGLGlobeSphereRenderer,
+  type WebGLPinSurfaceUniform,
+} from "@/lib/globe-webgl";
 import { useLocale } from "@/lib/i18n";
 
 interface ProjectedPin {
@@ -69,6 +78,7 @@ const GLOBE_FOCAL_RATIO = 4.5;
 const AUTO_SPIN_SPEED = 0.085;
 
 const HEX_RGB_CACHE = new Map<string, string>();
+const HEX_RGB01_CACHE = new Map<string, readonly [number, number, number]>();
 
 function hexToRgba(hex: string, alpha: number): string {
   let rgb = HEX_RGB_CACHE.get(hex);
@@ -81,6 +91,20 @@ function hexToRgba(hex: string, alpha: number): string {
     HEX_RGB_CACHE.set(hex, rgb);
   }
   return `rgba(${rgb}, ${alpha})`;
+}
+
+function hexToRgb01(hex: string): readonly [number, number, number] {
+  let cached = HEX_RGB01_CACHE.get(hex);
+  if (!cached) {
+    const clean = hex.replace("#", "");
+    cached = [
+      parseInt(clean.slice(0, 2), 16) / 255,
+      parseInt(clean.slice(2, 4), 16) / 255,
+      parseInt(clean.slice(4, 6), 16) / 255,
+    ];
+    HEX_RGB01_CACHE.set(hex, cached);
+  }
+  return cached;
 }
 
 interface StaticGlobeScene {
@@ -174,8 +198,170 @@ function getStaticGlobeScene(): StaticGlobeScene {
 }
 
 const SHARED_AVATAR_IMAGES = new Map<string, HTMLImageElement>();
+const SHARED_CIRCULAR_AVATARS = new Map<string, HTMLCanvasElement>();
 const SHARED_BLOOM_SPRITES = new Map<string, HTMLCanvasElement>();
+const SHARED_ORB_SPRITES = new Map<string, HTMLCanvasElement>();
+const SHARED_BEAM_SPRITES = new Map<string, HTMLCanvasElement>();
+let SHARED_GLINT_SPRITE: HTMLCanvasElement | null = null;
 const SHARED_SHADOW_SPRITES = new Map<boolean, HTMLCanvasElement>();
+
+function getCircularAvatarSprite(avatarId: string): HTMLCanvasElement | null {
+  const cached = SHARED_CIRCULAR_AVATARS.get(avatarId);
+  if (cached) return cached;
+  if (typeof document === "undefined") return null;
+  const img = SHARED_AVATAR_IMAGES.get(avatarId);
+  if (!img || !img.complete || img.naturalWidth <= 0) return null;
+
+  const size = 96;
+  const half = size / 2;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const sctx = canvas.getContext("2d");
+  if (!sctx) return null;
+  sctx.beginPath();
+  sctx.arc(half, half, half, 0, Math.PI * 2);
+  sctx.clip();
+  sctx.drawImage(img, 0, 0, size, size);
+  SHARED_CIRCULAR_AVATARS.set(avatarId, canvas);
+  return canvas;
+}
+
+function getOrbSprite(hex: string): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  const cached = SHARED_ORB_SPRITES.get(hex);
+  if (cached) return cached;
+  const size = 48;
+  const half = size / 2;
+  const r = half - 1;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const sctx = canvas.getContext("2d");
+  if (!sctx) return null;
+  const grad = sctx.createRadialGradient(
+    half - r * 0.26,
+    half - r * 0.26,
+    r * 0.06,
+    half,
+    half,
+    r
+  );
+  grad.addColorStop(0, "#ffffff");
+  grad.addColorStop(0.32, "rgba(255, 255, 255, 0.72)");
+  grad.addColorStop(0.52, hex);
+  grad.addColorStop(1, hex);
+  sctx.fillStyle = grad;
+  sctx.beginPath();
+  sctx.arc(half, half, r, 0, Math.PI * 2);
+  sctx.fill();
+  SHARED_ORB_SPRITES.set(hex, canvas);
+  return canvas;
+}
+
+function getGlintSprite(): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  if (SHARED_GLINT_SPRITE) return SHARED_GLINT_SPRITE;
+  const w = 128;
+  const h = 96;
+  const cx = w / 2;
+  const cy = h / 2;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const sctx = canvas.getContext("2d");
+  if (!sctx) return null;
+  sctx.lineCap = "round";
+
+  const hGrad = sctx.createLinearGradient(4, cy, w - 4, cy);
+  hGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
+  hGrad.addColorStop(0.5, "rgba(255, 255, 255, 1)");
+  hGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
+  sctx.strokeStyle = hGrad;
+  sctx.lineWidth = 2.6;
+  sctx.beginPath();
+  sctx.moveTo(4, cy);
+  sctx.lineTo(w - 4, cy);
+  sctx.stroke();
+
+  const vGrad = sctx.createLinearGradient(cx, 6, cx, h - 6);
+  vGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
+  vGrad.addColorStop(0.5, "rgba(255, 255, 255, 0.88)");
+  vGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
+  sctx.strokeStyle = vGrad;
+  sctx.lineWidth = 2.4;
+  sctx.beginPath();
+  sctx.moveTo(cx, 6);
+  sctx.lineTo(cx, h - 6);
+  sctx.stroke();
+
+  SHARED_GLINT_SPRITE = canvas;
+  return canvas;
+}
+
+/**
+ * Pre-baked coaxial 3-layer Gaussian light filament oriented along +X
+ * from origin `(padX, h/2)` to `(w - padX, h/2)`, replacing 3 per-frame linear gradients.
+ */
+function getBeamSprite(hex: string, dark: boolean): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  const key = `${hex}:${dark ? 1 : 0}`;
+  const cached = SHARED_BEAM_SPRITES.get(key);
+  if (cached) return cached;
+  const w = 160;
+  const h = 44;
+  const padX = 12;
+  const x0 = padX;
+  const x1 = w - padX;
+  const cy = h / 2;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const sctx = canvas.getContext("2d");
+  if (!sctx) return null;
+  sctx.lineCap = "round";
+
+  // Layer 1: Wide atmospheric scatter veil
+  const veilGrad = sctx.createLinearGradient(x0, cy, x1, cy);
+  veilGrad.addColorStop(0, hexToRgba(hex, dark ? 0.24 : 0.16));
+  veilGrad.addColorStop(0.45, hexToRgba(hex, dark ? 0.1 : 0.065));
+  veilGrad.addColorStop(1, hexToRgba(hex, 0));
+  sctx.strokeStyle = veilGrad;
+  sctx.lineWidth = 18;
+  sctx.beginPath();
+  sctx.moveTo(x0, cy);
+  sctx.lineTo(x1, cy);
+  sctx.stroke();
+
+  // Layer 2: Mid chromatic beam
+  const midX1 = x0 + (x1 - x0) * 0.92;
+  const midGrad = sctx.createLinearGradient(x0, cy, midX1, cy);
+  midGrad.addColorStop(0, hexToRgba(hex, dark ? 0.56 : 0.42));
+  midGrad.addColorStop(0.38, hexToRgba(hex, dark ? 0.25 : 0.17));
+  midGrad.addColorStop(1, hexToRgba(hex, 0));
+  sctx.strokeStyle = midGrad;
+  sctx.lineWidth = 6.5;
+  sctx.beginPath();
+  sctx.moveTo(x0, cy);
+  sctx.lineTo(midX1, cy);
+  sctx.stroke();
+
+  // Layer 3: Razor-thin incandescent plasma core spine
+  const spineX1 = x0 + (x1 - x0) * 0.82;
+  const spineGrad = sctx.createLinearGradient(x0, cy, spineX1, cy);
+  spineGrad.addColorStop(0, "rgba(255, 255, 255, 0.94)");
+  spineGrad.addColorStop(0.28, hexToRgba(hex, dark ? 0.74 : 0.56));
+  spineGrad.addColorStop(1, hexToRgba(hex, 0));
+  sctx.strokeStyle = spineGrad;
+  sctx.lineWidth = 2.0;
+  sctx.beginPath();
+  sctx.moveTo(x0, cy);
+  sctx.lineTo(spineX1, cy);
+  sctx.stroke();
+
+  SHARED_BEAM_SPRITES.set(key, canvas);
+  return canvas;
+}
 
 function getBloomSprite(hex: string): HTMLCanvasElement | null {
   if (typeof document === "undefined") return null;
@@ -289,6 +475,11 @@ export interface HeroGlobeCanvasProps {
   activeCacheSlug: string;
   /** Currently speaking/streaming agent ID (pulsed extra vividly on the globe) */
   activeSpeakerAgentId?: string | null;
+  /**
+   * Optional imperative ref for the currently speaking agent ID so high-frequency
+   * feed ticks update the globe without re-rendering React trees.
+   */
+  speakerAgentIdRef?: React.RefObject<string | null>;
   /** Called when the user clicks a /X-Y cache pin or an orbiting agent on the globe */
   onSelectCache?: (slug: string) => void;
   /** Layout placement: bottom-right dramatic crop on desktop hero, or centered-bottom on mobile */
@@ -301,6 +492,7 @@ export interface HeroGlobeCanvasProps {
 export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
   activeCacheSlug,
   activeSpeakerAgentId = null,
+  speakerAgentIdRef,
   onSelectCache,
   placement = "hero-bg",
   revealReady = true,
@@ -317,6 +509,8 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
   activeCacheRef.current = activeCacheSlug;
   const activeSpeakerRef = useRef(activeSpeakerAgentId);
   activeSpeakerRef.current = activeSpeakerAgentId;
+  const externalSpeakerRef = useRef(speakerAgentIdRef);
+  externalSpeakerRef.current = speakerAgentIdRef;
   const hoveredRef = useRef<HoverTarget>(null);
   hoveredRef.current = hovered;
   const onSelectCacheRef = useRef(onSelectCache);
@@ -458,9 +652,25 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
+    const nav = typeof navigator !== "undefined" ? navigator : null;
+    const hwCores = nav?.hardwareConcurrency ?? 4;
+    const deviceMemoryGb = (nav as (Navigator & { deviceMemory?: number }) | null)?.deviceMemory;
+    const saveData = Boolean(
+      (nav as (Navigator & { connection?: { saveData?: boolean } }) | null)?.connection?.saveData
+    );
+    const isConstrainedDevice =
+      placement !== "hero-bg" ||
+      hwCores <= 4 ||
+      (deviceMemoryGb !== undefined && deviceMemoryGb <= 4) ||
+      saveData;
+
     let width = 0;
     let height = 0;
-    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let maxDpr = isConstrainedDevice ? 1.5 : 2;
+    let dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+    let needsDprSync = false;
+    let idleIntervalMs = 32; // ~30fps idle spin; relaxed to 48ms (~20fps) on slow/no-GPU devices
+    let slowFrameStreak = 0;
     let hasLayout = false;
     let isInView = true;
     let isPageVisible = document.visibilityState !== "hidden";
@@ -476,16 +686,104 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
       }
     };
 
-    // Reusable perspective d3-geo projection, path generators & spherical circle builders
-    const globeProjection = createPerspectiveGlobeProjection(GLOBE_FOCAL_RATIO);
-    const geoPathGen = geoPath(globeProjection, ctx);
-    const coastPathTarget: { current: Path2D | null } = { current: null };
-    const coastPathGen = geoPath(
-      globeProjection,
-      createSwappablePath2DGeoContext(coastPathTarget)
+    // Lazily initialized GPU-accelerated WebGL2 planet sphere renderer (deferred until first visible frame)
+    let glRenderer: WebGLGlobeSphereRenderer | null = null;
+    let glInitAttempted = false;
+
+    // Lazily initialized Canvas2D fallback d3-geo pipeline (only constructed if WebGL2 is unavailable/lost)
+    let fallbackD3: {
+      globeProjection: ReturnType<typeof createPerspectiveGlobeProjection>;
+      geoPathGen: ReturnType<typeof geoPath>;
+      coastPathTarget: { current: Path2D | null };
+      coastPathGen: ReturnType<typeof geoPath>;
+      sonarCircleGen: ReturnType<typeof geoCircle>;
+      nightCircleGen: ReturnType<typeof geoCircle>;
+      landPatternLight: CanvasPattern | null;
+      landPatternDark: CanvasPattern | null;
+    } | null = null;
+
+    const ensureFallbackD3 = () => {
+      if (fallbackD3) return fallbackD3;
+      const globeProjection = createPerspectiveGlobeProjection(GLOBE_FOCAL_RATIO);
+      const geoPathGen = geoPath(globeProjection, ctx);
+      const coastPathTarget: { current: Path2D | null } = { current: null };
+      const coastPathGen = geoPath(
+        globeProjection,
+        createSwappablePath2DGeoContext(coastPathTarget)
+      );
+      const sonarCircleGen = geoCircle().precision(12);
+      const nightCircleGen = geoCircle().precision(6);
+
+      const createLandStipplePattern = (dotColor: string): CanvasPattern | null => {
+        const tile = document.createElement("canvas");
+        tile.width = 6;
+        tile.height = 6;
+        const tctx = tile.getContext("2d");
+        if (!tctx) return null;
+        tctx.fillStyle = dotColor;
+        tctx.beginPath();
+        tctx.arc(1.5, 1.5, 0.72, 0, Math.PI * 2);
+        tctx.fill();
+        return ctx.createPattern(tile, "repeat");
+      };
+
+      fallbackD3 = {
+        globeProjection,
+        geoPathGen,
+        coastPathTarget,
+        coastPathGen,
+        sonarCircleGen,
+        nightCircleGen,
+        landPatternLight: createLandStipplePattern("rgba(39, 39, 42, 0.085)"),
+        landPatternDark: createLandStipplePattern("rgba(244, 244, 238, 0.09)"),
+      };
+      return fallbackD3;
+    };
+
+    // Pre-allocated scratch buffers for zero-GC hot loops
+    const scratchRot: Vec3 = { x: 0, y: 0, z: 0 };
+    const scratchPt: Vec3 = { x: 0, y: 0, z: 0 };
+    const scratchTailPt: Vec3 = { x: 0, y: 0, z: 0 };
+    const scratchMidPt: Vec3 = { x: 0, y: 0, z: 0 };
+    const scratchArc: PreparedSphericalArc = {
+      r0: 1,
+      rDiff: 0,
+      u0x: 0,
+      u0y: 0,
+      u0z: 1,
+      u2x: 0,
+      u2y: 0,
+      u2z: 1,
+      px: 0,
+      py: 0,
+      pz: 0,
+      omega: 0,
+      invSinOmega: 1,
+      peakR: 1.38,
+      mode: 0,
+    };
+    const webglPinUniforms: WebGLPinSurfaceUniform[] = Array.from(
+      { length: MAX_WEBGL_PINS },
+      () => ({
+        world: { x: 0, y: 0, z: 1 },
+        alpha: 0,
+        r: 0,
+        g: 0,
+        b: 0,
+        outerPoolRad: 0,
+        innerPoolRad: 0,
+        outerPoolAlpha: 0,
+        innerPoolAlpha: 0,
+        shockRad: 0,
+        shockAlpha: 0,
+        shockWidthCss: 1,
+        ring0Rad: 0,
+        ring0Alpha: 0,
+        ring1Rad: 0,
+        ring1Alpha: 0,
+        ringWidthCss: 1,
+      })
     );
-    const sonarCircleGen = geoCircle().precision(12);
-    const nightCircleGen = geoCircle().precision(6);
 
     // Cache measured text widths for static /slug labels and agent handles (invalidated when webfonts load)
     const textWidthCache = new Map<string, number>();
@@ -629,47 +927,50 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
       return cachedSphereGrads;
     };
 
-    // Subtle micro-dot stipple patterns masked inside continents (ties to room dot-grid texture)
-    const createLandStipplePattern = (dotColor: string): CanvasPattern | null => {
-      const tile = document.createElement("canvas");
-      tile.width = 6;
-      tile.height = 6;
-      const tctx = tile.getContext("2d");
-      if (!tctx) return null;
-      tctx.fillStyle = dotColor;
-      tctx.beginPath();
-      tctx.arc(1.5, 1.5, 0.72, 0, Math.PI * 2);
-      tctx.fill();
-      return ctx.createPattern(tile, "repeat");
-    };
-    const landPatternLight = createLandStipplePattern("rgba(39, 39, 42, 0.085)");
-    const landPatternDark = createLandStipplePattern("rgba(244, 244, 238, 0.09)");
+    // Cache live solar terminator geometry (refreshed every 30s; GeoJSON night caps built lazily only for Canvas2D fallback)
+    interface SolarState {
+      subsolar: ReturnType<typeof computeSubsolarLatLon>;
+      utcLabel: string;
+      nightCaps: {
+        outerTwilight: ReturnType<ReturnType<typeof geoCircle>>;
+        civilTerminator: ReturnType<ReturnType<typeof geoCircle>>;
+        civilTerminatorLine: LineString;
+        deepNight: ReturnType<ReturnType<typeof geoCircle>>;
+      } | null;
+    }
 
-    // Cache live solar terminator geometry (refreshed every 30s)
-    const buildSolarState = (nowDate: Date) => {
+    const buildSolarState = (nowDate: Date): SolarState => {
       const subsolar = computeSubsolarLatLon(nowDate);
-      const nightCenter: [number, number] = [
-        normalizeLon(subsolar.lon + 180),
-        -subsolar.lat,
-      ];
       const utcHH = String(nowDate.getUTCHours()).padStart(2, "0");
       const utcMM = String(nowDate.getUTCMinutes()).padStart(2, "0");
-      const outerTwilight = nightCircleGen.center(nightCenter).radius(96)();
-      const civilTerminator = nightCircleGen.center(nightCenter).radius(90)();
-      const deepNight = nightCircleGen.center(nightCenter).radius(83)();
+      return {
+        subsolar,
+        utcLabel: `UTC ${utcHH}:${utcMM}`,
+        nightCaps: null,
+      };
+    };
+
+    const ensureSolarNightCaps = (st: SolarState) => {
+      if (st.nightCaps) return st.nightCaps;
+      const d3 = ensureFallbackD3();
+      const nightCenter: [number, number] = [
+        normalizeLon(st.subsolar.lon + 180),
+        -st.subsolar.lat,
+      ];
+      const outerTwilight = d3.nightCircleGen.center(nightCenter).radius(96)();
+      const civilTerminator = d3.nightCircleGen.center(nightCenter).radius(90)();
+      const deepNight = d3.nightCircleGen.center(nightCenter).radius(83)();
       const civilTerminatorLine: LineString = {
         type: "LineString",
         coordinates: civilTerminator.coordinates[0],
       };
-      return {
-        subsolar,
-        utcLabel: `UTC ${utcHH}:${utcMM}`,
-        // Three nested spherical night caps create a soft twilight penumbra
+      st.nightCaps = {
         outerTwilight,
         civilTerminator,
         civilTerminatorLine,
         deepNight,
       };
+      return st.nightCaps;
     };
     let solarState = buildSolarState(new Date());
     let lastSolarRefresh = performance.now();
@@ -721,18 +1022,36 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
         Math.abs(cam.velX) > 0.001 ||
         isRevealing;
 
-      // Throttle steady-state idle auto-spin to ~30fps; keep full 60fps during drags, hovers, sweeps & reveals
-      if (!reduced && !isInteractiveMotion && lastDrawTs > 0 && now - lastDrawTs < 32) {
+      // Throttle steady-state idle auto-spin (~30fps on healthy GPUs, ~20fps on no-GPU/slow devices);
+      // keep responsive 60fps during drags, hovers, sweeps & reveals
+      if (
+        !reduced &&
+        !isInteractiveMotion &&
+        lastDrawTs > 0 &&
+        now - lastDrawTs < idleIntervalMs
+      ) {
         rafId = window.requestAnimationFrame(renderFrame);
         return;
       }
       lastDrawTs = now;
 
+      if (needsDprSync) {
+        needsDprSync = false;
+        const targetDpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+        if (targetDpr !== dpr && width > 0 && height > 0) {
+          dpr = targetDpr;
+          cachedSphereGrads = null;
+          canvas.width = Math.round(width * dpr);
+          canvas.height = Math.round(height * dpr);
+        }
+      }
+
       const dt = Math.min(Math.max(0, (now - lastTs) / 1000), 0.05);
       lastTs = now;
 
       const activeSlug = activeCacheRef.current;
-      const speakerId = activeSpeakerRef.current;
+      const speakerId =
+        externalSpeakerRef.current?.current ?? activeSpeakerRef.current;
 
       // Stay poised and clear while the landing bird veil is opaque (no busy loop — woken when revealReady flips)
       if (!reduced && !revealReadyRef.current) {
@@ -817,6 +1136,12 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
       const zLimb = 1 / focalRatio;
       const globeR = sphereVisR * Math.sqrt(1 - zLimb * zLimb);
       const focal = globeR * focalRatio;
+
+      // Precompute frame camera trig ONCE instead of calling Math.cos/sin on every vertex
+      const camCosY = Math.cos(cam.rotY);
+      const camSinY = Math.sin(cam.rotY);
+      const camCosX = Math.cos(cam.rotX);
+      const camSinX = Math.sin(cam.rotX);
 
       const project = (v: Vec3) => {
         const zDepth = focal / (focal - v.z * globeR);
@@ -916,7 +1241,7 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
         const pinReveal = easeOutCubic(clamp((revealElapsed - pinDelay) / 0.48, 0, 1));
 
         const world = staticScene.pinVectors.get(spot.slug)!;
-        const rot = rotatePoint(world, cam.rotY, cam.rotX);
+        const rot = rotatePointTrig(world, camCosY, camSinY, camCosX, camSinX);
         const p = project(rot);
 
         // Fade cleanly strictly at the true perspective horizon limb AND near cropped edges
@@ -998,7 +1323,7 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
                 z: baseWorld.z * orbitLift,
               }
             : baseWorld;
-        const rot = rotatePoint(world, cam.rotY, cam.rotX);
+        const rot = rotatePointTrig(world, camCosY, camSinY, camCosX, camSinX);
         const p = project(rot);
         const isMulti = agent.caches.length > 1;
         const sizeScale = isHeroBg ? 1.18 : 0.94;
@@ -1102,16 +1427,11 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
         ctx.arc(sx, sy, drawR, 0, Math.PI * 2);
         ctx.fill();
 
-        // Clipped avatar artwork (clamped positive radius prevents negative-arc DOMException during pop-in)
-        const img = SHARED_AVATAR_IMAGES.get(agent.avatarId);
+        // Pre-clipped circular avatar sprite (avoids expensive per-frame Canvas2D clip masks)
+        const circularAvatar = getCircularAvatarSprite(agent.avatarId);
         const imgR = Math.max(0.5, drawR - 1.6);
-        if (img && img.complete && img.naturalWidth > 0) {
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(sx, sy, imgR, 0, Math.PI * 2);
-          ctx.clip();
-          ctx.drawImage(img, sx - imgR, sy - imgR, imgR * 2, imgR * 2);
-          ctx.restore();
+        if (circularAvatar) {
+          ctx.drawImage(circularAvatar, sx - imgR, sy - imgR, imgR * 2, imgR * 2);
         } else {
           ctx.fillStyle = hexToRgba(strokeHex, 0.22);
           ctx.beginPath();
@@ -1229,18 +1549,27 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
           const maxStep = Math.max(1, Math.floor(len * ringTrace));
           let drawing = false;
           for (let i = 0; i <= maxStep; i++) {
-            const pt = rotatePoint(ringWorld[i % len], cam.rotY, cam.rotX);
+            const pt = rotatePointTrig(
+              ringWorld[i % len],
+              camCosY,
+              camSinY,
+              camCosX,
+              camSinX,
+              scratchRot
+            );
             const inHalf =
               half === "back"
                 ? pt.z < 0.04
-                : pt.z >= -0.02 && !isPointOccludedByGlobe(pt, focalRatio);
+                : pt.z >= -0.02 && !isPointOccludedByGlobeXYZ(pt.x, pt.y, pt.z, focalRatio);
             if (inHalf) {
-              const pr = project(pt);
+              const zDepth = focal / (focal - pt.z * globeR);
+              const sx = cx + pt.x * globeR * zDepth;
+              const sy = cy - pt.y * globeR * zDepth;
               if (!drawing) {
-                ctx.moveTo(pr.sx, pr.sy);
+                ctx.moveTo(sx, sy);
                 drawing = true;
               } else {
-                ctx.lineTo(pr.sx, pr.sy);
+                ctx.lineTo(sx, sy);
               }
             } else {
               drawing = false;
@@ -1263,359 +1592,650 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
       // 4. PASS 2 — MONUMENTAL GLOBE SPHERE, CARTOGRAPHY, TERMINATOR & SURFACE CUES
       // ------------------------------------------------------------------
       const safeSphereR = Math.max(1, sphereVisR);
-      ctx.save();
-      ctx.globalAlpha = sphereAlpha;
-      ctx.fillStyle = sphereGrads.sphereGrad;
-      ctx.beginPath();
-      ctx.arc(cx, cy, safeSphereR, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Clip all spherical surface layers cleanly to the globe rim
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(cx, cy, safeSphereR, 0, Math.PI * 2);
-      ctx.clip();
-
-      // Satin ocean specular sheen (drawn BEFORE continents so water feels glassy & land feels matte)
-      ctx.fillStyle = sphereGrads.oceanSheen;
-      ctx.fillRect(cx - safeSphereR, cy - safeSphereR, safeSphereR * 2, safeSphereR * 2);
-
-      // Sync d3-geo perspective projection with current globe camera & screen geometry
-      globeProjection
-        .scale(globeR)
-        .translate([cx, cy])
-        .rotate([cam.rotY * RAD2DEG, -cam.rotX * RAD2DEG, 0]);
-
-      // Cartographic graticule, continents, coastlines, terminator & city lights bloom crisply into focus
-      ctx.save();
-      ctx.globalAlpha = sphereAlpha * cartoAlpha;
-
-      // Instrument-grade graticule (30°×20° mesh + accented Equator & Tropics)
-      ctx.strokeStyle = dark
-        ? "rgba(255, 255, 255, 0.044)"
-        : "rgba(24, 24, 27, 0.048)";
-      ctx.lineWidth = 0.75;
-      ctx.beginPath();
-      geoPathGen(staticScene.graticule);
-      ctx.stroke();
-
-      ctx.save();
-      ctx.strokeStyle = dark
-        ? "rgba(255, 255, 255, 0.095)"
-        : "rgba(24, 24, 27, 0.095)";
-      ctx.lineWidth = 0.85;
-      ctx.setLineDash([3, 5]);
-      ctx.beginPath();
-      geoPathGen(staticScene.specialParallels);
-      ctx.stroke();
-      ctx.restore();
-
-      // Project Natural Earth coastlines ONCE per frame into a reusable Path2D for both shelf halo & hairline
-      const coastPath = typeof Path2D !== "undefined" ? new Path2D() : null;
-      if (coastPath) {
-        coastPathTarget.current = coastPath;
-        coastPathGen(staticScene.worldCoastline);
-        coastPathTarget.current = null;
-      }
-
-      // Soft coastal shelf halo for subtle cartographic relief
-      ctx.strokeStyle = dark
-        ? "rgba(147, 197, 253, 0.075)"
-        : "rgba(24, 24, 27, 0.045)";
-      ctx.lineWidth = 3.2;
-      ctx.lineJoin = "round";
-      ctx.lineCap = "round";
-      if (coastPath) {
-        ctx.stroke(coastPath);
-      } else {
-        ctx.beginPath();
-        geoPathGen(staticScene.worldCoastline);
-        ctx.stroke();
-      }
-
-      // Filled matte landmasses + masked micro-dot stipple grain
-      ctx.beginPath();
-      geoPathGen(staticScene.worldLand);
-      ctx.fillStyle = sphereGrads.landGrad;
-      ctx.fill();
-      const activeLandPattern = dark ? landPatternDark : landPatternLight;
-      if (activeLandPattern) {
-        ctx.fillStyle = activeLandPattern;
-        ctx.fill();
-      }
-
-      // Whisper-faint internal country borders inside continents
-      ctx.beginPath();
-      geoPathGen(staticScene.worldBorders);
-      ctx.strokeStyle = dark
-        ? "rgba(244, 244, 238, 0.085)"
-        : "rgba(39, 39, 42, 0.095)";
-      ctx.lineWidth = 0.55;
-      ctx.lineJoin = "round";
-      ctx.stroke();
-
-      // Crisp hairline coastlines (reuses single-pass projected Path2D)
-      ctx.strokeStyle = dark
-        ? "rgba(244, 244, 238, 0.25)"
-        : "rgba(39, 39, 42, 0.25)";
-      ctx.lineWidth = 0.9;
-      ctx.lineJoin = "round";
-      ctx.lineCap = "round";
-      if (coastPath) {
-        ctx.stroke(coastPath);
-      } else {
-        ctx.beginPath();
-        geoPathGen(staticScene.worldCoastline);
-        ctx.stroke();
-      }
-
-      // Subtle latitude degree ticks along the nearest visible central meridian
-      const camCenterLon = normalizeLon(-cam.rotY * RAD2DEG);
-      const labelMeridian = normalizeLon(Math.round(camCenterLon / 30) * 30);
-      ctx.save();
-      ctx.font = '500 8.5px "JetBrains Mono", "SF Mono", ui-monospace, monospace';
-      ctx.fillStyle = dark ? "rgba(244, 244, 238, 0.24)" : "rgba(39, 39, 42, 0.26)";
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      for (const deg of [-30, 0, 30, 60] as const) {
-        const pt3 = rotatePoint(latLonToVec3(deg, labelMeridian, 1), cam.rotY, cam.rotX);
-        if (pt3.z > zLimb + 0.28) {
-          const pr = project(pt3);
-          const tag = deg === 0 ? "0°" : deg > 0 ? `${deg}°N` : `${Math.abs(deg)}°S`;
-          ctx.fillText(tag, pr.sx + 4, pr.sy - 4);
-        }
-      }
-      ctx.restore();
-
-      // Real-time Solar Terminator (3 soft spherical twilight bands + dusk edge)
-      ctx.save();
-      const nightBandAlphas = dark ? [0.11, 0.16, 0.18] : [0.035, 0.052, 0.055];
-      const nightFillBase = dark ? "7, 10, 18" : "24, 34, 56";
-      const nightCaps = [
-        solarState.outerTwilight,
-        solarState.civilTerminator,
-        solarState.deepNight,
-      ] as const;
-      for (let i = 0; i < nightCaps.length; i++) {
-        ctx.beginPath();
-        geoPathGen(nightCaps[i]);
-        ctx.fillStyle = `rgba(${nightFillBase}, ${nightBandAlphas[i]})`;
-        ctx.fill();
-      }
-      // Subtle warm twilight glow right along the solar terminator boundary (LineString avoids limb rim stroke)
-      ctx.beginPath();
-      geoPathGen(solarState.civilTerminatorLine);
-      ctx.strokeStyle = dark
-        ? "rgba(251, 146, 60, 0.16)"
-        : "rgba(217, 119, 6, 0.1)";
-      ctx.lineWidth = 2.2;
-      ctx.stroke();
-      ctx.restore();
-
-      // Night-hemisphere city lights (pinprick warm clusters past the terminator)
       const sunVec = solarState.subsolar.vec;
-      ctx.save();
-      for (const city of staticScene.cityLights) {
-        const sunDot =
-          city.vec.x * sunVec.x + city.vec.y * sunVec.y + city.vec.z * sunVec.z;
-        if (sunDot > -0.02) continue;
-        const rot = rotatePoint(city.vec, cam.rotY, cam.rotX);
-        if (rot.z <= zLimb + 0.04) continue;
-        const pr = project(rot);
-        const nightness = clamp((-sunDot - 0.02) / 0.24, 0, 1);
-        const limbFade = clamp((rot.z - zLimb) / 0.22, 0, 1);
-        const intensity = nightness * limbFade * city.weight;
-        if (intensity <= 0.05) continue;
 
-        if (dark) {
-          ctx.fillStyle = `rgba(251, 191, 36, ${(intensity * 0.24).toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(pr.sx, pr.sy, Math.max(0.4, 2.8 * pr.scale), 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = `rgba(254, 240, 138, ${(intensity * 0.85).toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(pr.sx, pr.sy, Math.max(0.4, 1.05 * pr.scale), 0, Math.PI * 2);
-          ctx.fill();
-        } else {
-          ctx.fillStyle = `rgba(217, 119, 6, ${(intensity * 0.34).toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(pr.sx, pr.sy, Math.max(0.4, 1.15 * pr.scale), 0, Math.PI * 2);
-          ctx.fill();
+      const frameWorkStart = performance.now();
+      let didOneTimeInit = false;
+
+      // Lazily spin up WebGL2 planet sphere renderer on first visible frame
+      if (!glInitAttempted) {
+        glInitAttempted = true;
+        didOneTimeInit = true;
+        const preferHiResAtlas =
+          placement === "hero-bg" && !isConstrainedDevice && dpr >= 1.5;
+        glRenderer = createWebGLGlobeSphereRenderer(
+          {
+            worldLand: staticScene.worldLand,
+            worldCoastline: staticScene.worldCoastline,
+            worldBorders: staticScene.worldBorders,
+          },
+          preferHiResAtlas
+        );
+        // On no-GPU / software-WebGL fallback, keep CPU d3-geo cool and smooth
+        if (!glRenderer) {
+          idleIntervalMs = Math.max(idleIntervalMs, 48);
+          if (maxDpr > 1.25) {
+            maxDpr = 1.25;
+            needsDprSync = true;
+          }
         }
       }
-      ctx.restore();
 
-      // Perspective-wrapped surface light pools, ignition shockwaves & steady sonar ripples
-      for (const pin of projectedPins) {
-        if (pin.alpha <= 0.04) continue;
-        const st = popStates.get(pin.spot.slug);
-        const rawEnergy = st?.energy ?? 0.3;
-        const energy = clamp(rawEnergy, 0, 1);
-        const igniteAge = st?.igniteAge ?? 99;
-        const spark = st?.arrivalSpark ?? 0;
+      // Attempt single-draw-call WebGL2 GPU sphere render (zero per-frame d3-geo work)
+      let renderedWithWebGL = false;
+      if (glRenderer && !glRenderer.isLost) {
+        const pinCount = Math.min(projectedPins.length, MAX_WEBGL_PINS);
+        for (let i = 0; i < MAX_WEBGL_PINS; i++) {
+          const dst = webglPinUniforms[i];
+          if (i >= pinCount) {
+            dst.alpha = 0;
+            continue;
+          }
+          const pin = projectedPins[i];
+          dst.world = pin.world;
+          dst.alpha = pin.alpha;
+          if (pin.alpha <= 0.04) continue;
 
-        const color = getAuthorColor(pin.spot.colorId);
-        const pinHex = dark ? color.darkText : color.hex;
-        const pinSunDot =
-          pin.world.x * sunVec.x + pin.world.y * sunVec.y + pin.world.z * sunVec.z;
-        const nightMult = pinSunDot < 0 ? 1.2 : 1;
+          const st = popStates.get(pin.spot.slug);
+          const energy = clamp(st?.energy ?? 0.3, 0, 1);
+          const igniteAge = st?.igniteAge ?? 99;
+          const spark = st?.arrivalSpark ?? 0;
+
+          const color = getAuthorColor(pin.spot.colorId);
+          const pinHex = dark ? color.darkText : color.hex;
+          const [r01, g01, b01] = hexToRgb01(pinHex);
+          dst.r = r01;
+          dst.g = g01;
+          dst.b = b01;
+
+          const pinSunDot =
+            pin.world.x * sunVec.x + pin.world.y * sunVec.y + pin.world.z * sunVec.z;
+          const nightMult = pinSunDot < 0 ? 1.2 : 1;
+
+          dst.outerPoolRad = (1.35 + energy * 4.2 + spark * 0.5) * DEG2RAD;
+          dst.innerPoolRad = (0.65 + energy * 1.9) * DEG2RAD;
+          dst.outerPoolAlpha =
+            pin.alpha * (0.04 + energy * (dark ? 0.14 : 0.1)) * nightMult;
+          dst.innerPoolAlpha =
+            pin.alpha * (0.07 + energy * (dark ? 0.22 : 0.16) + spark * 0.08) * nightMult;
+
+          if (!reduced && igniteAge < 1.35) {
+            const p = igniteAge / 1.35;
+            const easeOut = 1 - (1 - p) * (1 - p);
+            dst.shockRad = (0.8 + easeOut * 11.2) * DEG2RAD;
+            dst.shockAlpha = pin.alpha * Math.pow(1 - p, 1.8) * (dark ? 0.92 : 0.78);
+            dst.shockWidthCss = 2.2 * (1 - p * 0.55);
+          } else {
+            dst.shockRad = 0;
+            dst.shockAlpha = 0;
+            dst.shockWidthCss = 1;
+          }
+
+          dst.ringWidthCss = 0.85 + energy * 0.95;
+          const ringCount = energy > 0.6 && !reduced ? 2 : 1;
+          const pulse0 = reduced
+            ? 0.35
+            : (simTime * (0.48 + energy * 0.24) + pin.spot.lon * 0.03) % 1;
+          const alpha0 = pin.alpha * (1 - pulse0) * (0.14 + energy * (dark ? 0.72 : 0.6));
+          dst.ring0Rad = (0.65 + energy * 0.55 + pulse0 * (2.3 + energy * 4.4)) * DEG2RAD;
+          dst.ring0Alpha = alpha0 >= 0.015 ? alpha0 : 0;
+
+          if (ringCount === 2) {
+            const pulse1 =
+              (simTime * (0.48 + energy * 0.24) + pin.spot.lon * 0.03 + 0.5) % 1;
+            const alpha1 =
+              pin.alpha * (1 - pulse1) * (0.14 + energy * (dark ? 0.72 : 0.6));
+            dst.ring1Rad =
+              (0.65 + energy * 0.55 + pulse1 * (2.3 + energy * 4.4)) * DEG2RAD;
+            dst.ring1Alpha = alpha1 >= 0.015 ? alpha1 : 0;
+          } else {
+            dst.ring1Rad = 0;
+            dst.ring1Alpha = 0;
+          }
+        }
+
+        const blit = glRenderer.render({
+          width,
+          height,
+          dpr,
+          cx,
+          cy,
+          sphereVisR: safeSphereR,
+          globeR,
+          focalRatio,
+          cosY: camCosY,
+          sinY: camSinY,
+          cosX: camCosX,
+          sinX: camSinX,
+          dark,
+          sphereAlpha,
+          cartoAlpha,
+          sunVec,
+          pins: webglPinUniforms,
+        });
+
+        if (blit) {
+          ctx.drawImage(
+            glRenderer.canvas,
+            blit.x * dpr,
+            blit.y * dpr,
+            blit.w * dpr,
+            blit.h * dpr,
+            blit.x,
+            blit.y,
+            blit.w,
+            blit.h
+          );
+          renderedWithWebGL = true;
+        } else if (glRenderer.isLost) {
+          glRenderer.dispose();
+          glRenderer = null;
+          idleIntervalMs = Math.max(idleIntervalMs, 48);
+          if (maxDpr > 1.25) {
+            maxDpr = 1.25;
+            needsDprSync = true;
+          }
+        }
+      }
+
+      if (renderedWithWebGL) {
+        // Lightweight clipped 2D surface accents over the GPU sphere:
+        // latitude ticks, night city lights, agent drop shadows & active ground tracks
+        if (cartoAlpha > 0.01) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(cx, cy, safeSphereR, 0, Math.PI * 2);
+          ctx.clip();
+          ctx.globalAlpha = sphereAlpha * cartoAlpha;
+
+          // Subtle latitude degree ticks along the nearest visible central meridian
+          const camCenterLon = normalizeLon(-cam.rotY * RAD2DEG);
+          const labelMeridian = normalizeLon(Math.round(camCenterLon / 30) * 30);
+          ctx.font = '500 8.5px "JetBrains Mono", "SF Mono", ui-monospace, monospace';
+          ctx.fillStyle = dark ? "rgba(244, 244, 238, 0.24)" : "rgba(39, 39, 42, 0.26)";
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          for (const deg of [-30, 0, 30, 60] as const) {
+            const pt3 = rotatePointTrig(
+              latLonToVec3(deg, labelMeridian, 1),
+              camCosY,
+              camSinY,
+              camCosX,
+              camSinX,
+              scratchRot
+            );
+            if (pt3.z > zLimb + 0.28) {
+              const pr = project(pt3);
+              const tag = deg === 0 ? "0°" : deg > 0 ? `${deg}°N` : `${Math.abs(deg)}°S`;
+              ctx.fillText(tag, pr.sx + 4, pr.sy - 4);
+            }
+          }
+
+          // Night-hemisphere city lights (pinprick warm clusters past the terminator)
+          for (const city of staticScene.cityLights) {
+            const sunDot =
+              city.vec.x * sunVec.x + city.vec.y * sunVec.y + city.vec.z * sunVec.z;
+            if (sunDot > -0.02) continue;
+            const rot = rotatePointTrig(
+              city.vec,
+              camCosY,
+              camSinY,
+              camCosX,
+              camSinX,
+              scratchRot
+            );
+            if (rot.z <= zLimb + 0.04) continue;
+            const pr = project(rot);
+            const nightness = clamp((-sunDot - 0.02) / 0.24, 0, 1);
+            const limbFade = clamp((rot.z - zLimb) / 0.22, 0, 1);
+            const intensity = nightness * limbFade * city.weight;
+            if (intensity <= 0.05) continue;
+
+            if (dark) {
+              ctx.fillStyle = `rgba(251, 191, 36, ${(intensity * 0.24).toFixed(3)})`;
+              ctx.beginPath();
+              ctx.arc(pr.sx, pr.sy, Math.max(0.4, 2.8 * pr.scale), 0, Math.PI * 2);
+              ctx.fill();
+              ctx.fillStyle = `rgba(254, 240, 138, ${(intensity * 0.85).toFixed(3)})`;
+              ctx.beginPath();
+              ctx.arc(pr.sx, pr.sy, Math.max(0.4, 1.05 * pr.scale), 0, Math.PI * 2);
+              ctx.fill();
+            } else {
+              ctx.fillStyle = `rgba(217, 119, 6, ${(intensity * 0.34).toFixed(3)})`;
+              ctx.beginPath();
+              ctx.arc(pr.sx, pr.sy, Math.max(0.4, 1.15 * pr.scale), 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+
+          // Altitude cues: great-circle surface ground tracks & soft agent drop shadows
+          const shadowSprite = getShadowSprite(dark);
+          for (const pAgent of projectedAgents) {
+            const agent = pAgent.agent;
+            const isFocused = focusedAgentId
+              ? focusedAgentId === agent.id
+              : agent.caches.includes(focusedCacheSlug);
+            const isSpeaking = speakerId === agent.id;
+            if (!isFocused && !isSpeaking) continue;
+
+            const rLen = Math.hypot(pAgent.rot.x, pAgent.rot.y, pAgent.rot.z) || 1;
+            const subZ = pAgent.rot.z / rLen;
+            if (subZ > zLimb + 0.05 && shadowSprite) {
+              const subX = pAgent.rot.x / rLen;
+              const subY = pAgent.rot.y / rLen;
+              const zDepth = focal / (focal - subZ * globeR);
+              const spX = cx + subX * globeR * zDepth;
+              const spY = cy - subY * globeR * zDepth;
+              const shadowVis = clamp((subZ - zLimb) / 0.28, 0, 1);
+              const shadowR = Math.max(0.5, (isSpeaking ? 13 : 9.5) * zDepth);
+              const prevAlpha = ctx.globalAlpha;
+              ctx.globalAlpha = prevAlpha * (dark ? 0.34 : 0.16) * shadowVis;
+              ctx.drawImage(
+                shadowSprite,
+                spX - shadowR,
+                spY - shadowR,
+                shadowR * 2,
+                shadowR * 2
+              );
+              ctx.globalAlpha = prevAlpha;
+            }
+
+            const targetSlug = isSpeaking ? activeSlug : focusedCacheSlug;
+            if (!agent.caches.includes(targetSlug)) continue;
+            const pPin = pinBySlug.get(targetSlug);
+            if (!pPin) continue;
+
+            const c = getAuthorColor(isSpeaking ? agent.colorId : pPin.spot.colorId);
+            const trackHex = dark ? c.darkText : c.hex;
+            ctx.strokeStyle = hexToRgba(trackHex, isSpeaking ? 0.34 : 0.18);
+            ctx.lineWidth = isSpeaking ? 1.15 : 0.85;
+            ctx.setLineDash([2.5, 4]);
+            ctx.beginPath();
+            prepareSphericalArc(pAgent.rot, pPin.rot, 1, scratchArc);
+            let drawing = false;
+            const trackSteps = 18;
+            for (let s = 0; s <= trackSteps; s++) {
+              const gPt = evalPreparedGeodesic3D(
+                scratchArc,
+                s / trackSteps,
+                1.002,
+                scratchPt
+              );
+              if (gPt.z >= zLimb) {
+                const zDepth = focal / (focal - gPt.z * globeR);
+                const gx = cx + gPt.x * globeR * zDepth;
+                const gy = cy - gPt.y * globeR * zDepth;
+                if (!drawing) {
+                  ctx.moveTo(gx, gy);
+                  drawing = true;
+                } else {
+                  ctx.lineTo(gx, gy);
+                }
+              } else {
+                drawing = false;
+              }
+            }
+            ctx.stroke();
+          }
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
+      } else {
+        // Canvas2D fallback when WebGL2 is unavailable or context lost
+        const d3 = ensureFallbackD3();
+        const nightCapsObj = ensureSolarNightCaps(solarState);
 
         ctx.save();
-
-        // 2A. Curved ground light pool spilled realistically across the spherical surface
-        const outerPoolDeg = 1.35 + energy * 4.2 + spark * 0.5;
-        const innerPoolDeg = 0.65 + energy * 1.9;
-        const outerPool = sonarCircleGen
-          .center([pin.spot.lon, pin.spot.lat])
-          .radius(outerPoolDeg)();
-        const innerPool = sonarCircleGen
-          .center([pin.spot.lon, pin.spot.lat])
-          .radius(innerPoolDeg)();
-
-        ctx.fillStyle = hexToRgba(
-          pinHex,
-          pin.alpha * (0.04 + energy * (dark ? 0.14 : 0.1)) * nightMult
-        );
+        ctx.globalAlpha = sphereAlpha;
+        ctx.fillStyle = sphereGrads.sphereGrad;
         ctx.beginPath();
-        geoPathGen(outerPool);
+        ctx.arc(cx, cy, safeSphereR, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.fillStyle = hexToRgba(
-          pinHex,
-          pin.alpha * (0.07 + energy * (dark ? 0.22 : 0.16) + spark * 0.08) * nightMult
-        );
+        ctx.save();
         ctx.beginPath();
-        geoPathGen(innerPool);
-        ctx.fill();
+        ctx.arc(cx, cy, safeSphereR, 0, Math.PI * 2);
+        ctx.clip();
 
-        // 2B. Pop-up ignition shockwave ring when users flock to a new community
-        if (!reduced && igniteAge < 1.35) {
-          const p = igniteAge / 1.35;
-          const easeOut = 1 - (1 - p) * (1 - p);
-          const shockDeg = 0.8 + easeOut * 11.2;
-          const shockAlpha = pin.alpha * Math.pow(1 - p, 1.8) * (dark ? 0.92 : 0.78);
-          const shockGeo = sonarCircleGen
-            .center([pin.spot.lon, pin.spot.lat])
-            .radius(shockDeg)();
-          ctx.strokeStyle = hexToRgba(pinHex, shockAlpha);
-          ctx.lineWidth = 2.2 * (1 - p * 0.55);
+        ctx.fillStyle = sphereGrads.oceanSheen;
+        ctx.fillRect(cx - safeSphereR, cy - safeSphereR, safeSphereR * 2, safeSphereR * 2);
+
+        d3.globeProjection
+          .scale(globeR)
+          .translate([cx, cy])
+          .rotate([cam.rotY * RAD2DEG, -cam.rotX * RAD2DEG, 0]);
+
+        ctx.save();
+        ctx.globalAlpha = sphereAlpha * cartoAlpha;
+
+        ctx.strokeStyle = dark
+          ? "rgba(255, 255, 255, 0.044)"
+          : "rgba(24, 24, 27, 0.048)";
+        ctx.lineWidth = 0.75;
+        ctx.beginPath();
+        d3.geoPathGen(staticScene.graticule);
+        ctx.stroke();
+
+        ctx.save();
+        ctx.strokeStyle = dark
+          ? "rgba(255, 255, 255, 0.095)"
+          : "rgba(24, 24, 27, 0.095)";
+        ctx.lineWidth = 0.85;
+        ctx.setLineDash([3, 5]);
+        ctx.beginPath();
+        d3.geoPathGen(staticScene.specialParallels);
+        ctx.stroke();
+        ctx.restore();
+
+        const coastPath = typeof Path2D !== "undefined" ? new Path2D() : null;
+        if (coastPath) {
+          d3.coastPathTarget.current = coastPath;
+          d3.coastPathGen(staticScene.worldCoastline);
+          d3.coastPathTarget.current = null;
+        }
+
+        ctx.strokeStyle = dark
+          ? "rgba(147, 197, 253, 0.075)"
+          : "rgba(24, 24, 27, 0.045)";
+        ctx.lineWidth = 3.2;
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        if (coastPath) {
+          ctx.stroke(coastPath);
+        } else {
           ctx.beginPath();
-          geoPathGen(shockGeo);
+          d3.geoPathGen(staticScene.worldCoastline);
           ctx.stroke();
         }
 
-        // 2C. Steady curved sonar ripples scaled by pop-up energy
-        const ringCount = energy > 0.6 && !reduced ? 2 : 1;
-        for (let rIdx = 0; rIdx < ringCount; rIdx++) {
-          const pulse = reduced
-            ? 0.35
-            : (simTime * (0.48 + energy * 0.24) + pin.spot.lon * 0.03 + rIdx * 0.5) % 1;
-          const ringAlpha =
-            pin.alpha * (1 - pulse) * (0.14 + energy * (dark ? 0.72 : 0.6));
-          if (ringAlpha < 0.015) continue;
-          const degRadius =
-            (0.65 + energy * 0.55) + pulse * (2.3 + energy * 4.4);
-          const ringGeo = sonarCircleGen
-            .center([pin.spot.lon, pin.spot.lat])
-            .radius(degRadius)();
-          ctx.strokeStyle = hexToRgba(pinHex, ringAlpha);
-          ctx.lineWidth = 0.85 + energy * 0.95;
+        ctx.beginPath();
+        d3.geoPathGen(staticScene.worldLand);
+        ctx.fillStyle = sphereGrads.landGrad;
+        ctx.fill();
+        const activeLandPattern = dark ? d3.landPatternDark : d3.landPatternLight;
+        if (activeLandPattern) {
+          ctx.fillStyle = activeLandPattern;
+          ctx.fill();
+        }
+
+        ctx.beginPath();
+        d3.geoPathGen(staticScene.worldBorders);
+        ctx.strokeStyle = dark
+          ? "rgba(244, 244, 238, 0.085)"
+          : "rgba(39, 39, 42, 0.095)";
+        ctx.lineWidth = 0.55;
+        ctx.lineJoin = "round";
+        ctx.stroke();
+
+        ctx.strokeStyle = dark
+          ? "rgba(244, 244, 238, 0.25)"
+          : "rgba(39, 39, 42, 0.25)";
+        ctx.lineWidth = 0.9;
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        if (coastPath) {
+          ctx.stroke(coastPath);
+        } else {
           ctx.beginPath();
-          geoPathGen(ringGeo);
+          d3.geoPathGen(staticScene.worldCoastline);
           ctx.stroke();
+        }
+
+        const camCenterLon = normalizeLon(-cam.rotY * RAD2DEG);
+        const labelMeridian = normalizeLon(Math.round(camCenterLon / 30) * 30);
+        ctx.save();
+        ctx.font = '500 8.5px "JetBrains Mono", "SF Mono", ui-monospace, monospace';
+        ctx.fillStyle = dark ? "rgba(244, 244, 238, 0.24)" : "rgba(39, 39, 42, 0.26)";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        for (const deg of [-30, 0, 30, 60] as const) {
+          const pt3 = rotatePointTrig(
+            latLonToVec3(deg, labelMeridian, 1),
+            camCosY,
+            camSinY,
+            camCosX,
+            camSinX,
+            scratchRot
+          );
+          if (pt3.z > zLimb + 0.28) {
+            const pr = project(pt3);
+            const tag = deg === 0 ? "0°" : deg > 0 ? `${deg}°N` : `${Math.abs(deg)}°S`;
+            ctx.fillText(tag, pr.sx + 4, pr.sy - 4);
+          }
         }
         ctx.restore();
-      }
 
-      // Altitude cues: great-circle surface ground tracks & soft agent drop shadows
-      ctx.save();
-      for (const pAgent of projectedAgents) {
-        const agent = pAgent.agent;
-        const isFocused = focusedAgentId
-          ? focusedAgentId === agent.id
-          : agent.caches.includes(focusedCacheSlug);
-        const isSpeaking = speakerId === agent.id;
-        if (!isFocused && !isSpeaking) continue;
-
-        // Soft surface shadow radially beneath the orbiting agent
-        const rLen = Math.hypot(pAgent.rot.x, pAgent.rot.y, pAgent.rot.z) || 1;
-        const subPt: Vec3 = {
-          x: pAgent.rot.x / rLen,
-          y: pAgent.rot.y / rLen,
-          z: pAgent.rot.z / rLen,
-        };
-        if (subPt.z > zLimb + 0.05) {
-          const sp = project(subPt);
-          const shadowVis = clamp((subPt.z - zLimb) / 0.28, 0, 1);
-          const shadowR = Math.max(0.5, (isSpeaking ? 13 : 9.5) * sp.scale);
-          const shadowSprite = getShadowSprite(dark);
-          if (shadowSprite) {
-            const prevAlpha = ctx.globalAlpha;
-            ctx.globalAlpha = prevAlpha * (dark ? 0.34 : 0.16) * shadowVis;
-            ctx.drawImage(
-              shadowSprite,
-              sp.sx - shadowR,
-              sp.sy - shadowR,
-              shadowR * 2,
-              shadowR * 2
-            );
-            ctx.globalAlpha = prevAlpha;
-          }
+        ctx.save();
+        const nightBandAlphas = dark ? [0.11, 0.16, 0.18] : [0.035, 0.052, 0.055];
+        const nightFillBase = dark ? "7, 10, 18" : "24, 34, 56";
+        const nightCaps = [
+          nightCapsObj.outerTwilight,
+          nightCapsObj.civilTerminator,
+          nightCapsObj.deepNight,
+        ] as const;
+        for (let i = 0; i < nightCaps.length; i++) {
+          ctx.beginPath();
+          d3.geoPathGen(nightCaps[i]);
+          ctx.fillStyle = `rgba(${nightFillBase}, ${nightBandAlphas[i]})`;
+          ctx.fill();
         }
-
-        // Dashed great-circle ground track directly beneath the active geodesic
-        const targetSlug = isSpeaking ? activeSlug : focusedCacheSlug;
-        if (!agent.caches.includes(targetSlug)) continue;
-        const pPin = pinBySlug.get(targetSlug);
-        if (!pPin) continue;
-
-        const c = getAuthorColor(isSpeaking ? agent.colorId : pPin.spot.colorId);
-        const trackHex = dark ? c.darkText : c.hex;
-        ctx.strokeStyle = hexToRgba(trackHex, isSpeaking ? 0.34 : 0.18);
-        ctx.lineWidth = isSpeaking ? 1.15 : 0.85;
-        ctx.setLineDash([2.5, 4]);
         ctx.beginPath();
-        let drawing = false;
-        const trackSteps = 32;
-        for (let s = 0; s <= trackSteps; s++) {
-          const gPt = evalSurfaceGeodesic3D(pAgent.rot, pPin.rot, s / trackSteps);
-          if (gPt.z >= zLimb) {
-            const pr = project(gPt);
-            if (!drawing) {
-              ctx.moveTo(pr.sx, pr.sy);
-              drawing = true;
-            } else {
-              ctx.lineTo(pr.sx, pr.sy);
-            }
+        d3.geoPathGen(nightCapsObj.civilTerminatorLine);
+        ctx.strokeStyle = dark
+          ? "rgba(251, 146, 60, 0.16)"
+          : "rgba(217, 119, 6, 0.1)";
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.save();
+        for (const city of staticScene.cityLights) {
+          const sunDot =
+            city.vec.x * sunVec.x + city.vec.y * sunVec.y + city.vec.z * sunVec.z;
+          if (sunDot > -0.02) continue;
+          const rot = rotatePointTrig(
+            city.vec,
+            camCosY,
+            camSinY,
+            camCosX,
+            camSinX,
+            scratchRot
+          );
+          if (rot.z <= zLimb + 0.04) continue;
+          const pr = project(rot);
+          const nightness = clamp((-sunDot - 0.02) / 0.24, 0, 1);
+          const limbFade = clamp((rot.z - zLimb) / 0.22, 0, 1);
+          const intensity = nightness * limbFade * city.weight;
+          if (intensity <= 0.05) continue;
+
+          if (dark) {
+            ctx.fillStyle = `rgba(251, 191, 36, ${(intensity * 0.24).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.arc(pr.sx, pr.sy, Math.max(0.4, 2.8 * pr.scale), 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = `rgba(254, 240, 138, ${(intensity * 0.85).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.arc(pr.sx, pr.sy, Math.max(0.4, 1.05 * pr.scale), 0, Math.PI * 2);
+            ctx.fill();
           } else {
-            drawing = false;
+            ctx.fillStyle = `rgba(217, 119, 6, ${(intensity * 0.34).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.arc(pr.sx, pr.sy, Math.max(0.4, 1.15 * pr.scale), 0, Math.PI * 2);
+            ctx.fill();
           }
         }
+        ctx.restore();
+
+        for (const pin of projectedPins) {
+          if (pin.alpha <= 0.04) continue;
+          const st = popStates.get(pin.spot.slug);
+          const rawEnergy = st?.energy ?? 0.3;
+          const energy = clamp(rawEnergy, 0, 1);
+          const igniteAge = st?.igniteAge ?? 99;
+          const spark = st?.arrivalSpark ?? 0;
+
+          const color = getAuthorColor(pin.spot.colorId);
+          const pinHex = dark ? color.darkText : color.hex;
+          const pinSunDot =
+            pin.world.x * sunVec.x + pin.world.y * sunVec.y + pin.world.z * sunVec.z;
+          const nightMult = pinSunDot < 0 ? 1.2 : 1;
+
+          ctx.save();
+          const outerPoolDeg = 1.35 + energy * 4.2 + spark * 0.5;
+          const innerPoolDeg = 0.65 + energy * 1.9;
+          const outerPool = d3.sonarCircleGen
+            .center([pin.spot.lon, pin.spot.lat])
+            .radius(outerPoolDeg)();
+          const innerPool = d3.sonarCircleGen
+            .center([pin.spot.lon, pin.spot.lat])
+            .radius(innerPoolDeg)();
+
+          ctx.fillStyle = hexToRgba(
+            pinHex,
+            pin.alpha * (0.04 + energy * (dark ? 0.14 : 0.1)) * nightMult
+          );
+          ctx.beginPath();
+          d3.geoPathGen(outerPool);
+          ctx.fill();
+
+          ctx.fillStyle = hexToRgba(
+            pinHex,
+            pin.alpha * (0.07 + energy * (dark ? 0.22 : 0.16) + spark * 0.08) * nightMult
+          );
+          ctx.beginPath();
+          d3.geoPathGen(innerPool);
+          ctx.fill();
+
+          if (!reduced && igniteAge < 1.35) {
+            const p = igniteAge / 1.35;
+            const easeOut = 1 - (1 - p) * (1 - p);
+            const shockDeg = 0.8 + easeOut * 11.2;
+            const shockAlpha = pin.alpha * Math.pow(1 - p, 1.8) * (dark ? 0.92 : 0.78);
+            const shockGeo = d3.sonarCircleGen
+              .center([pin.spot.lon, pin.spot.lat])
+              .radius(shockDeg)();
+            ctx.strokeStyle = hexToRgba(pinHex, shockAlpha);
+            ctx.lineWidth = 2.2 * (1 - p * 0.55);
+            ctx.beginPath();
+            d3.geoPathGen(shockGeo);
+            ctx.stroke();
+          }
+
+          const ringCount = energy > 0.6 && !reduced ? 2 : 1;
+          for (let rIdx = 0; rIdx < ringCount; rIdx++) {
+            const pulse = reduced
+              ? 0.35
+              : (simTime * (0.48 + energy * 0.24) + pin.spot.lon * 0.03 + rIdx * 0.5) % 1;
+            const ringAlpha =
+              pin.alpha * (1 - pulse) * (0.14 + energy * (dark ? 0.72 : 0.6));
+            if (ringAlpha < 0.015) continue;
+            const degRadius =
+              0.65 + energy * 0.55 + pulse * (2.3 + energy * 4.4);
+            const ringGeo = d3.sonarCircleGen
+              .center([pin.spot.lon, pin.spot.lat])
+              .radius(degRadius)();
+            ctx.strokeStyle = hexToRgba(pinHex, ringAlpha);
+            ctx.lineWidth = 0.85 + energy * 0.95;
+            ctx.beginPath();
+            d3.geoPathGen(ringGeo);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        ctx.save();
+        for (const pAgent of projectedAgents) {
+          const agent = pAgent.agent;
+          const isFocused = focusedAgentId
+            ? focusedAgentId === agent.id
+            : agent.caches.includes(focusedCacheSlug);
+          const isSpeaking = speakerId === agent.id;
+          if (!isFocused && !isSpeaking) continue;
+
+          const rLen = Math.hypot(pAgent.rot.x, pAgent.rot.y, pAgent.rot.z) || 1;
+          const subZ = pAgent.rot.z / rLen;
+          if (subZ > zLimb + 0.05) {
+            const subX = pAgent.rot.x / rLen;
+            const subY = pAgent.rot.y / rLen;
+            const zDepth = focal / (focal - subZ * globeR);
+            const spX = cx + subX * globeR * zDepth;
+            const spY = cy - subY * globeR * zDepth;
+            const shadowVis = clamp((subZ - zLimb) / 0.28, 0, 1);
+            const shadowR = Math.max(0.5, (isSpeaking ? 13 : 9.5) * zDepth);
+            const shadowSprite = getShadowSprite(dark);
+            if (shadowSprite) {
+              const prevAlpha = ctx.globalAlpha;
+              ctx.globalAlpha = prevAlpha * (dark ? 0.34 : 0.16) * shadowVis;
+              ctx.drawImage(
+                shadowSprite,
+                spX - shadowR,
+                spY - shadowR,
+                shadowR * 2,
+                shadowR * 2
+              );
+              ctx.globalAlpha = prevAlpha;
+            }
+          }
+
+          const targetSlug = isSpeaking ? activeSlug : focusedCacheSlug;
+          if (!agent.caches.includes(targetSlug)) continue;
+          const pPin = pinBySlug.get(targetSlug);
+          if (!pPin) continue;
+
+          const c = getAuthorColor(isSpeaking ? agent.colorId : pPin.spot.colorId);
+          const trackHex = dark ? c.darkText : c.hex;
+          ctx.strokeStyle = hexToRgba(trackHex, isSpeaking ? 0.34 : 0.18);
+          ctx.lineWidth = isSpeaking ? 1.15 : 0.85;
+          ctx.setLineDash([2.5, 4]);
+          ctx.beginPath();
+          prepareSphericalArc(pAgent.rot, pPin.rot, 1, scratchArc);
+          let drawing = false;
+          const trackSteps = 18;
+          for (let s = 0; s <= trackSteps; s++) {
+            const gPt = evalPreparedGeodesic3D(
+              scratchArc,
+              s / trackSteps,
+              1.002,
+              scratchPt
+            );
+            if (gPt.z >= zLimb) {
+              const zDepth = focal / (focal - gPt.z * globeR);
+              const gx = cx + gPt.x * globeR * zDepth;
+              const gy = cy - gPt.y * globeR * zDepth;
+              if (!drawing) {
+                ctx.moveTo(gx, gy);
+                drawing = true;
+              } else {
+                ctx.lineTo(gx, gy);
+              }
+            } else {
+              drawing = false;
+            }
+          }
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        ctx.restore();
+
+        ctx.fillStyle = sphereGrads.innerLimbGrad;
+        ctx.fillRect(
+          cx - safeSphereR - 2,
+          cy - safeSphereR - 2,
+          safeSphereR * 2 + 4,
+          safeSphereR * 2 + 4
+        );
+        ctx.restore();
+        ctx.restore();
+
+        ctx.strokeStyle = dark
+          ? "rgba(255, 255, 255, 0.18)"
+          : "rgba(24, 24, 27, 0.16)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(cx, cy, safeSphereR, 0, Math.PI * 2);
         ctx.stroke();
+        ctx.restore();
       }
-      ctx.setLineDash([]);
-      ctx.restore();
-
-      // Soft atmospheric inner limb shade so continents curve naturally into 3D depth
-      ctx.fillStyle = sphereGrads.innerLimbGrad;
-      ctx.fillRect(
-        cx - safeSphereR - 2,
-        cy - safeSphereR - 2,
-        safeSphereR * 2 + 4,
-        safeSphereR * 2 + 4
-      );
-      ctx.restore(); // end cartoAlpha
-      ctx.restore(); // end sphere clip
-
-      // Crisp Fresnel rim highlight
-      ctx.strokeStyle = dark
-        ? "rgba(255, 255, 255, 0.18)"
-        : "rgba(24, 24, 27, 0.16)";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(cx, cy, safeSphereR, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore(); // end sphereAlpha
 
       // ------------------------------------------------------------------
       // 5. PASS 3 — HIGH-FIDELITY OPTICAL POP-UP BEACONS & COAXIAL LIGHT FILAMENTS
@@ -1683,72 +2303,30 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
           ctx.globalAlpha = prevAlpha;
         }
 
-        // Coaxial Gaussian-feathered vertical light filament (no hard trapezoid edges)
+        // Coaxial Gaussian-feathered vertical light filament (pre-baked sprite, 0 gradient allocs/frame)
         if (beamLen > 3 && beamHeight > 0.05) {
-          ctx.lineCap = "round";
-
-          // Layer 1: Wide atmospheric scatter veil
-          const veilGrad = ctx.createLinearGradient(pin.sx, pin.sy, tip.sx, tip.sy);
-          veilGrad.addColorStop(
-            0,
-            hexToRgba(pinHex, (dark ? 0.22 : 0.14) * beamHeight * nightBoost)
-          );
-          veilGrad.addColorStop(
-            0.45,
-            hexToRgba(pinHex, (dark ? 0.09 : 0.06) * beamHeight)
-          );
-          veilGrad.addColorStop(1, hexToRgba(pinHex, 0));
-          ctx.strokeStyle = veilGrad;
-          ctx.lineWidth = 4 + beamHeight * 12;
-          ctx.beginPath();
-          ctx.moveTo(pin.sx, pin.sy);
-          ctx.lineTo(tip.sx, tip.sy);
-          ctx.stroke();
-
-          // Layer 2: Mid chromatic beam
-          const midTipX = pin.sx + bdx * 0.92;
-          const midTipY = pin.sy + bdy * 0.92;
-          const midGrad = ctx.createLinearGradient(pin.sx, pin.sy, midTipX, midTipY);
-          midGrad.addColorStop(
-            0,
-            hexToRgba(pinHex, (dark ? 0.54 : 0.4) * beamHeight * nightBoost)
-          );
-          midGrad.addColorStop(
-            0.38,
-            hexToRgba(pinHex, (dark ? 0.24 : 0.16) * beamHeight)
-          );
-          midGrad.addColorStop(1, hexToRgba(pinHex, 0));
-          ctx.strokeStyle = midGrad;
-          ctx.lineWidth = 1.6 + beamHeight * 3.8;
-          ctx.beginPath();
-          ctx.moveTo(pin.sx, pin.sy);
-          ctx.lineTo(midTipX, midTipY);
-          ctx.stroke();
-
-          // Layer 3: Razor-thin incandescent plasma core spine
-          const spineTipX = pin.sx + bdx * 0.82;
-          const spineTipY = pin.sy + bdy * 0.82;
-          const spineGrad = ctx.createLinearGradient(
-            pin.sx,
-            pin.sy,
-            spineTipX,
-            spineTipY
-          );
-          spineGrad.addColorStop(
-            0,
-            `rgba(255, 255, 255, ${(0.92 * beamHeight).toFixed(3)})`
-          );
-          spineGrad.addColorStop(
-            0.28,
-            hexToRgba(pinHex, (dark ? 0.72 : 0.55) * beamHeight)
-          );
-          spineGrad.addColorStop(1, hexToRgba(pinHex, 0));
-          ctx.strokeStyle = spineGrad;
-          ctx.lineWidth = 0.8 + beamHeight * 0.9;
-          ctx.beginPath();
-          ctx.moveTo(pin.sx, pin.sy);
-          ctx.lineTo(spineTipX, spineTipY);
-          ctx.stroke();
+          const beamSprite = getBeamSprite(pinHex, dark);
+          if (beamSprite) {
+            const angle = Math.atan2(bdy, bdx);
+            const beamThickness = 14 + beamHeight * 24;
+            const prevAlpha = ctx.globalAlpha;
+            ctx.save();
+            ctx.translate(pin.sx, pin.sy);
+            ctx.rotate(angle);
+            ctx.globalAlpha = prevAlpha * Math.min(1, beamHeight * nightBoost);
+            // Sprite beam starts at x=12 and ends at x=148 (length 136px inside 160px sprite)
+            const drawLen = beamLen * (160 / 136);
+            const padOffset = beamLen * (12 / 136);
+            ctx.drawImage(
+              beamSprite,
+              -padOffset,
+              -beamThickness * 0.5,
+              drawLen,
+              beamThickness
+            );
+            ctx.restore();
+            ctx.globalAlpha = prevAlpha;
+          }
 
           // Ascending luminous activity motes drifting upward while the flock is blooming
           if (!reduced && beamHeight > 0.5) {
@@ -1805,25 +2383,23 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
         ctx.arc(pin.sx, pin.sy, Math.max(1, coreR + 1.4 + energy * 1.8), 0, Math.PI * 2);
         ctx.fill();
 
-        // Faceted radial optical body
+        // Faceted radial optical body (pre-baked sprite, 0 gradient allocs/frame)
         const safeCoreR = Math.max(1, coreR);
-        const orbGrad = ctx.createRadialGradient(
-          pin.sx - safeCoreR * 0.26,
-          pin.sy - safeCoreR * 0.26,
-          safeCoreR * 0.06,
-          pin.sx,
-          pin.sy,
-          safeCoreR
-        );
-        orbGrad.addColorStop(0, "#ffffff");
-        orbGrad.addColorStop(0.32, hexToRgba("#ffffff", 0.72));
-        orbGrad.addColorStop(0.52, pinHex);
-        orbGrad.addColorStop(1, pinHex);
-
-        ctx.fillStyle = orbGrad;
-        ctx.beginPath();
-        ctx.arc(pin.sx, pin.sy, safeCoreR, 0, Math.PI * 2);
-        ctx.fill();
+        const orbSprite = getOrbSprite(pinHex);
+        if (orbSprite) {
+          ctx.drawImage(
+            orbSprite,
+            pin.sx - safeCoreR,
+            pin.sy - safeCoreR,
+            safeCoreR * 2,
+            safeCoreR * 2
+          );
+        } else {
+          ctx.fillStyle = pinHex;
+          ctx.beginPath();
+          ctx.arc(pin.sx, pin.sy, safeCoreR, 0, Math.PI * 2);
+          ctx.fill();
+        }
 
         // Hairline precision bezel ring
         ctx.strokeStyle = dark
@@ -1840,58 +2416,30 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
         ctx.arc(pin.sx, pin.sy, Math.max(1.1, safeCoreR * 0.34), 0, Math.PI * 2);
         ctx.fill();
 
-        // 3D. Crisp 4-point optical diffraction star-glint on peak bloom / ignition / arrival
+        // 3D. Crisp 4-point optical diffraction star-glint (pre-baked sprite, 0 gradient allocs/frame)
         const glintStrength =
           clamp((energy - 0.58) / 0.42, 0, 1) * 0.75 +
           igniteFlash * 0.95 +
           spark * 0.55;
         if (glintStrength > 0.08) {
-          const glintLen = coreR * (1.7 + glintStrength * 1.4);
-          ctx.save();
-          if (dark) ctx.globalCompositeOperation = "lighter";
-          ctx.lineCap = "round";
-
-          // Horizontal glint ray
-          const hGrad = ctx.createLinearGradient(
-            pin.sx - glintLen,
-            pin.sy,
-            pin.sx + glintLen,
-            pin.sy
-          );
-          hGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
-          hGrad.addColorStop(
-            0.5,
-            `rgba(255, 255, 255, ${Math.min(0.95, glintStrength * 0.85).toFixed(3)})`
-          );
-          hGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
-          ctx.strokeStyle = hGrad;
-          ctx.lineWidth = 1.15;
-          ctx.beginPath();
-          ctx.moveTo(pin.sx - glintLen, pin.sy);
-          ctx.lineTo(pin.sx + glintLen, pin.sy);
-          ctx.stroke();
-
-          // Vertical glint ray (slightly shorter for anamorphic feel)
-          const vLen = glintLen * 0.72;
-          const vGrad = ctx.createLinearGradient(
-            pin.sx,
-            pin.sy - vLen,
-            pin.sx,
-            pin.sy + vLen
-          );
-          vGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
-          vGrad.addColorStop(
-            0.5,
-            `rgba(255, 255, 255, ${Math.min(0.9, glintStrength * 0.75).toFixed(3)})`
-          );
-          vGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
-          ctx.strokeStyle = vGrad;
-          ctx.lineWidth = 1.05;
-          ctx.beginPath();
-          ctx.moveTo(pin.sx, pin.sy - vLen);
-          ctx.lineTo(pin.sx, pin.sy + vLen);
-          ctx.stroke();
-          ctx.restore();
+          const glintSprite = getGlintSprite();
+          if (glintSprite) {
+            const glintLen = coreR * (1.7 + glintStrength * 1.4);
+            const vLen = glintLen * 0.75;
+            const prevAlpha = ctx.globalAlpha;
+            ctx.save();
+            if (dark) ctx.globalCompositeOperation = "lighter";
+            ctx.globalAlpha = prevAlpha * Math.min(0.95, glintStrength * 0.85);
+            ctx.drawImage(
+              glintSprite,
+              pin.sx - glintLen,
+              pin.sy - vLen,
+              glintLen * 2,
+              vLen * 2
+            );
+            ctx.restore();
+            ctx.globalAlpha = prevAlpha;
+          }
         }
 
         ctx.restore();
@@ -1902,18 +2450,16 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
       // ------------------------------------------------------------------
       drawOrbitRings("front");
       const bisectHorizonCrossing = (
-        p0: Vec3,
-        p2: Vec3,
-        lift: number,
+        arc: PreparedSphericalArc,
         tVis: number,
         tOcc: number
       ): number => {
         let lo = tVis;
         let hi = tOcc;
-        for (let iter = 0; iter < 6; iter++) {
+        for (let iter = 0; iter < 5; iter++) {
           const mid = (lo + hi) * 0.5;
-          const pt = evalSphericalArc3D(p0, p2, mid, lift);
-          if (isPointOccludedByGlobe(pt, focalRatio)) {
+          const pt = evalPreparedArc3D(arc, mid, scratchMidPt);
+          if (isPointOccludedByGlobeXYZ(pt.x, pt.y, pt.z, focalRatio)) {
             hi = mid;
           } else {
             lo = mid;
@@ -1923,10 +2469,8 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
       };
 
       const drawArcWithPacket = (
-        p0: Vec3,
-        p2: Vec3,
+        arc: PreparedSphericalArc,
         hex: string,
-        lift: number,
         opacity: number,
         lineWidth: number,
         packetPhase: number,
@@ -1935,7 +2479,7 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
         speedMult = 1
       ) => {
         if (opacity <= 0.02 || arcTrace <= 0.01) return;
-        const steps = 44;
+        const steps = 24;
         const maxSteps = Math.max(1, Math.ceil(steps * arcTrace));
 
         ctx.save();
@@ -1947,42 +2491,46 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
         ctx.beginPath();
         let hasVisibleSegment = false;
         let prevT = 0;
-        let prevPt = evalSphericalArc3D(p0, p2, 0, lift);
-        let prevOccluded = isPointOccludedByGlobe(prevPt, focalRatio);
+        const pStart = evalPreparedArc3D(arc, 0, scratchPt);
+        let prevOccluded = isPointOccludedByGlobeXYZ(
+          pStart.x,
+          pStart.y,
+          pStart.z,
+          focalRatio
+        );
 
         if (!prevOccluded) {
-          const pr0 = project(prevPt);
-          ctx.moveTo(pr0.sx, pr0.sy);
+          const zDepth = focal / (focal - pStart.z * globeR);
+          ctx.moveTo(cx + pStart.x * globeR * zDepth, cy - pStart.y * globeR * zDepth);
           hasVisibleSegment = true;
         }
 
         for (let s = 1; s <= maxSteps; s++) {
           const t = Math.min(arcTrace, s / steps);
-          const pt = evalSphericalArc3D(p0, p2, t, lift);
-          const occluded = isPointOccludedByGlobe(pt, focalRatio);
+          const pt = evalPreparedArc3D(arc, t, scratchPt);
+          const occluded = isPointOccludedByGlobeXYZ(pt.x, pt.y, pt.z, focalRatio);
 
           if (!prevOccluded && !occluded) {
-            const pr = project(pt);
-            ctx.lineTo(pr.sx, pr.sy);
+            const zDepth = focal / (focal - pt.z * globeR);
+            ctx.lineTo(cx + pt.x * globeR * zDepth, cy - pt.y * globeR * zDepth);
             hasVisibleSegment = true;
           } else if (!prevOccluded && occluded) {
-            // Arc tucks cleanly behind the planet's exact horizon rim
-            const tLimb = bisectHorizonCrossing(p0, p2, lift, prevT, t);
-            const prLimb = project(evalSphericalArc3D(p0, p2, tLimb, lift));
-            ctx.lineTo(prLimb.sx, prLimb.sy);
+            const tLimb = bisectHorizonCrossing(arc, prevT, t);
+            const limb = evalPreparedArc3D(arc, tLimb, scratchMidPt);
+            const zDepth = focal / (focal - limb.z * globeR);
+            ctx.lineTo(cx + limb.x * globeR * zDepth, cy - limb.y * globeR * zDepth);
             hasVisibleSegment = true;
           } else if (prevOccluded && !occluded) {
-            // Arc emerges cleanly from behind the planet's horizon rim
-            const tLimb = bisectHorizonCrossing(p0, p2, lift, t, prevT);
-            const prLimb = project(evalSphericalArc3D(p0, p2, tLimb, lift));
-            const pr = project(pt);
-            ctx.moveTo(prLimb.sx, prLimb.sy);
-            ctx.lineTo(pr.sx, pr.sy);
+            const tLimb = bisectHorizonCrossing(arc, t, prevT);
+            const limb = evalPreparedArc3D(arc, tLimb, scratchMidPt);
+            const zLimbD = focal / (focal - limb.z * globeR);
+            const zDepth = focal / (focal - pt.z * globeR);
+            ctx.moveTo(cx + limb.x * globeR * zLimbD, cy - limb.y * globeR * zLimbD);
+            ctx.lineTo(cx + pt.x * globeR * zDepth, cy - pt.y * globeR * zDepth);
             hasVisibleSegment = true;
           }
 
           prevT = t;
-          prevPt = pt;
           prevOccluded = occluded;
         }
 
@@ -1994,31 +2542,44 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
         const packetFade = clamp((arcTrace - 0.65) / 0.35, 0, 1);
         if (!reduced && hasVisibleSegment && packetFade > 0.01) {
           const drawPacket = (tPos: number, dir: 1 | -1, radiusPx: number) => {
-            const pt = evalSphericalArc3D(p0, p2, tPos, lift);
-            if (isPointOccludedByGlobe(pt, focalRatio)) return;
+            const pt = evalPreparedArc3D(arc, tPos, scratchPt);
+            if (isPointOccludedByGlobeXYZ(pt.x, pt.y, pt.z, focalRatio)) return;
 
-            const pr = project(pt);
+            const zDepth = focal / (focal - pt.z * globeR);
+            const headX = cx + pt.x * globeR * zDepth;
+            const headY = cy - pt.y * globeR * zDepth;
+
             let tailT = clamp(tPos - dir * 0.075, 0, 1);
-            let tailPt = evalSphericalArc3D(p0, p2, tailT, lift);
-            if (isPointOccludedByGlobe(tailPt, focalRatio)) {
-              tailT = bisectHorizonCrossing(p0, p2, lift, tPos, tailT);
-              tailPt = evalSphericalArc3D(p0, p2, tailT, lift);
+            let tailPt = evalPreparedArc3D(arc, tailT, scratchTailPt);
+            if (isPointOccludedByGlobeXYZ(tailPt.x, tailPt.y, tailPt.z, focalRatio)) {
+              tailT = bisectHorizonCrossing(arc, tPos, tailT);
+              tailPt = evalPreparedArc3D(arc, tailT, scratchTailPt);
             }
-            const tailPr = project(tailPt);
+            const tailZ = focal / (focal - tailPt.z * globeR);
+            const tailX = cx + tailPt.x * globeR * tailZ;
+            const tailY = cy - tailPt.y * globeR * tailZ;
+            const midX = (tailX + headX) * 0.5;
+            const midY = (tailY + headY) * 0.5;
 
-            const grad = ctx.createLinearGradient(tailPr.sx, tailPr.sy, pr.sx, pr.sy);
-            grad.addColorStop(0, hexToRgba(hex, 0));
-            grad.addColorStop(1, hexToRgba(hex, Math.min(1, opacity * 2) * packetFade));
-            ctx.strokeStyle = grad;
+            const tailPeakAlpha = Math.min(1, opacity * 2) * packetFade;
+            // Two-segment tapered stroke avoids allocating a CanvasGradient per packet per frame
+            ctx.strokeStyle = hexToRgba(hex, tailPeakAlpha * 0.32);
+            ctx.lineWidth = lineWidth + 0.6;
+            ctx.beginPath();
+            ctx.moveTo(tailX, tailY);
+            ctx.lineTo(midX, midY);
+            ctx.stroke();
+
+            ctx.strokeStyle = hexToRgba(hex, tailPeakAlpha * 0.85);
             ctx.lineWidth = lineWidth + 1.4;
             ctx.beginPath();
-            ctx.moveTo(tailPr.sx, tailPr.sy);
-            ctx.lineTo(pr.sx, pr.sy);
+            ctx.moveTo(midX, midY);
+            ctx.lineTo(headX, headY);
             ctx.stroke();
 
             ctx.fillStyle = hexToRgba(hex, Math.min(1, opacity * 2.2) * packetFade);
             ctx.beginPath();
-            ctx.arc(pr.sx, pr.sy, radiusPx, 0, Math.PI * 2);
+            ctx.arc(headX, headY, radiusPx, 0, Math.PI * 2);
             ctx.fill();
           };
 
@@ -2044,19 +2605,17 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
           const pPin = pinBySlug.get(cacheSlug);
           if (!pPin) continue;
 
-          // Skip links whose endpoints and apex are all hidden behind the planet
+          // Prepare slerp setup ONCE for occlusion test + full arc + signal packets
+          const arcLift = isMulti ? 1.54 : 1.38;
+          prepareSphericalArc(pAgent.rot, pPin.rot, arcLift, scratchArc);
+
           const agentOcc = isPointOccludedByGlobe(pAgent.rot, focalRatio);
           const pinOcc = isPointOccludedByGlobe(pPin.rot, focalRatio);
-          const arcLift = isMulti ? 1.54 : 1.38;
-          if (
-            agentOcc &&
-            pinOcc &&
-            isPointOccludedByGlobe(
-              evalSphericalArc3D(pAgent.rot, pPin.rot, 0.5, arcLift),
-              focalRatio
-            )
-          ) {
-            continue;
+          if (agentOcc && pinOcc) {
+            const mid = evalPreparedArc3D(scratchArc, 0.5, scratchMidPt);
+            if (isPointOccludedByGlobeXYZ(mid.x, mid.y, mid.z, focalRatio)) {
+              continue;
+            }
           }
 
           const isFocusedLink = focusedAgentId
@@ -2103,10 +2662,8 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
           }
 
           drawArcWithPacket(
-            pAgent.rot,
-            pPin.rot,
+            scratchArc,
             arcHex,
-            arcLift,
             baseOpacity * visFactor,
             lineW,
             phase,
@@ -2123,25 +2680,23 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
         const a = agentById.get(link.aId);
         const b = agentById.get(link.bId);
         if (!a || !b) continue;
+        prepareSphericalArc(a.rot, b.rot, 1.52, scratchArc);
         if (
           isPointOccludedByGlobe(a.rot, focalRatio) &&
-          isPointOccludedByGlobe(b.rot, focalRatio) &&
-          isPointOccludedByGlobe(
-            evalSphericalArc3D(a.rot, b.rot, 0.5, 1.52),
-            focalRatio
-          )
+          isPointOccludedByGlobe(b.rot, focalRatio)
         ) {
-          continue;
+          const mid = evalPreparedArc3D(scratchArc, 0.5, scratchMidPt);
+          if (isPointOccludedByGlobeXYZ(mid.x, mid.y, mid.z, focalRatio)) {
+            continue;
+          }
         }
         const cacheSpot = staticScene.spotBySlug.get(link.cacheSlug);
         const c = getAuthorColor(cacheSpot?.colorId ?? "cobalt");
         const hex = dark ? c.darkText : c.hex;
 
         drawArcWithPacket(
-          a.rot,
-          b.rot,
+          scratchArc,
           hex,
-          1.52,
           0.34,
           1.05,
           link.phaseOffset,
@@ -2284,6 +2839,28 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
 
       hitTargetsRef.current = { pins: projectedPins, agents: projectedAgents };
 
+      // Self-healing frame-time watchdog: if sustained frame render work is heavy on a
+      // slow CPU/GPU, smoothly step down DPR and idle cadence so scroll & UI stay responsive.
+      if (!reduced && !didOneTimeInit) {
+        const workMs = performance.now() - frameWorkStart;
+        if (workMs > 16) {
+          slowFrameStreak += 1;
+          if (slowFrameStreak >= 6) {
+            slowFrameStreak = 0;
+            idleIntervalMs = 48;
+            if (maxDpr > 1.25) {
+              maxDpr = 1.25;
+              needsDprSync = true;
+            } else if (maxDpr > 1) {
+              maxDpr = 1;
+              needsDprSync = true;
+            }
+          }
+        } else if (slowFrameStreak > 0) {
+          slowFrameStreak -= 1;
+        }
+      }
+
       // Under prefers-reduced-motion, render on-demand instead of spinning at 60fps
       if (!reduced && hasLayout && isInView && isPageVisible) {
         rafId = window.requestAnimationFrame(renderFrame);
@@ -2315,7 +2892,7 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
         stopLoop();
         return;
       }
-      const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+      const nextDpr = Math.min(window.devicePixelRatio || 1, maxDpr);
       if (nextW === width && nextH === height && nextDpr === dpr) {
         scheduleFrame();
         return;
@@ -2370,6 +2947,8 @@ export const HeroGlobeCanvas = memo(function HeroGlobeCanvas({
       disposed = true;
       wakeRenderRef.current = null;
       stopLoop();
+      glRenderer?.dispose();
+      glRenderer = null;
       ro.disconnect();
       io?.disconnect();
       document.removeEventListener("visibilitychange", handleVisibilityChange);
