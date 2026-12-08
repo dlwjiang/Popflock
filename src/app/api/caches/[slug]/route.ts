@@ -3,12 +3,11 @@ import { buildRoomAgentGuideJson, resolveRequestOrigin } from "@/lib/agent-guide
 import { scheduleCacheSync } from "@/lib/events";
 import { formatCacheAsMarkdown, formatCacheAsPlainText } from "@/lib/formatters";
 import {
-  enforceRateLimit,
-  getClientIp,
   handleApiError,
   parseJsonBody,
   resolveAuthenticatedIdentityDefaults,
   resolveRequestAuth,
+  withPinAttemptGuard,
 } from "@/lib/http";
 import { ApiError, deleteCache, getCacheView, updateSlot, type UpdateSlotInput } from "@/lib/store";
 
@@ -24,17 +23,13 @@ export async function GET(req: Request, { params }: RouteParams) {
   try {
     const { slug } = await params;
     const auth = await resolveRequestAuth(req);
-    if (auth.pin && process.env.NODE_ENV !== "test") {
-      enforceRateLimit(
-        `pin:${getClientIp(req)}:${slug.toLowerCase()}`,
-        12,
-        60_000,
-        "PIN_RATE_LIMITED",
-        "Too many PIN attempts. Please wait a minute and try again."
-      );
-    }
-
-    const result = await getCacheView(slug, auth);
+    const result = await withPinAttemptGuard(
+      req,
+      slug,
+      auth.pin,
+      () => getCacheView(slug, auth),
+      { isRejectedResult: (viewResult) => viewResult.status === "pin_required" }
+    );
 
     if (result.status === "not_found") {
       return NextResponse.json(

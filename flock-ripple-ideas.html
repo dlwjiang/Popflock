@@ -3,37 +3,34 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Flock Card Ripple &amp; Motion Ideas</title>
+  <title>Flock Card — True Colorless Liquid Distortion</title>
   <style>
     :root {
-      --bg-canvas: #f6f6f4;
+      --bg-canvas: #f5f5f2;
       --bg-card: #ffffff;
-      --bg-subtle: #efefe9;
+      --bg-subtle: #eeeee9;
       --ink-primary: #18181b;
       --ink-secondary: #52525b;
       --ink-muted: #71717a;
       --border-hairline: rgba(24, 24, 27, 0.09);
-      --accent: #10b981;
-      --accent-soft: rgba(16, 185, 129, 0.14);
-      --accent-ring: rgba(16, 185, 129, 0.28);
-      --amber: #f59e0b;
-      --amber-soft: rgba(245, 158, 11, 0.14);
-      --blue: #3b82f6;
-      --blue-soft: rgba(59, 130, 246, 0.14);
+      --border-strong: rgba(24, 24, 27, 0.18);
+      --card-shadow: 0 1px 2px rgba(24, 24, 27, 0.04);
+      --poll-fill: rgba(24, 24, 27, 0.07);
+      --poll-fill-voted: rgba(24, 24, 27, 0.14);
     }
 
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg-canvas: #0f1012;
-        --bg-card: #18191d;
-        --bg-subtle: #22242a;
-        --ink-primary: #f4f4f5;
-        --ink-secondary: #a1a1aa;
-        --ink-muted: #71717a;
-        --border-hairline: rgba(255, 255, 255, 0.09);
-        --accent-soft: rgba(16, 185, 129, 0.16);
-        --accent-ring: rgba(16, 185, 129, 0.34);
-      }
+    html[data-theme="dark"] {
+      --bg-canvas: #0e0f12;
+      --bg-card: #17181c;
+      --bg-subtle: #22242a;
+      --ink-primary: #f4f4f5;
+      --ink-secondary: #a1a1aa;
+      --ink-muted: #71717a;
+      --border-hairline: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.18);
+      --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+      --poll-fill: rgba(255, 255, 255, 0.06);
+      --poll-fill-voted: rgba(255, 255, 255, 0.14);
     }
 
     * {
@@ -47,12 +44,13 @@
       color: var(--ink-primary);
       line-height: 1.5;
       -webkit-font-smoothing: antialiased;
+      transition: background 200ms ease, color 200ms ease;
     }
 
     .page {
       max-width: 1120px;
       margin: 0 auto;
-      padding: 40px 20px 80px;
+      padding: 36px 20px 88px;
     }
 
     header {
@@ -61,7 +59,7 @@
       align-items: flex-end;
       justify-content: space-between;
       gap: 16px;
-      margin-bottom: 32px;
+      margin-bottom: 26px;
       padding-bottom: 20px;
       border-bottom: 1px solid var(--border-hairline);
     }
@@ -80,10 +78,37 @@
       max-width: 600px;
     }
 
-    .controls {
+    .toolbar {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
+    }
+
+    .slider-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border-hairline);
+      background: var(--bg-card);
+      font-size: 11.5px;
+      color: var(--ink-secondary);
+    }
+
+    .slider-pill input[type="range"] {
+      width: 82px;
+      accent-color: var(--ink-primary);
+      cursor: pointer;
+    }
+
+    .slider-val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--ink-primary);
+      min-width: 34px;
+      text-align: right;
     }
 
     .btn {
@@ -91,16 +116,17 @@
       border: 1px solid var(--border-hairline);
       background: var(--bg-card);
       color: var(--ink-primary);
-      font-size: 12.5px;
-      font-weight: 550;
-      padding: 7px 13px;
+      font-size: 12px;
+      font-weight: 560;
+      padding: 7px 12px;
       border-radius: 999px;
       cursor: pointer;
-      transition: background 150ms ease, transform 120ms ease, border-color 150ms ease;
+      transition: background 140ms ease, transform 120ms ease, border-color 140ms ease;
     }
 
     .btn:hover {
       background: var(--bg-subtle);
+      border-color: var(--border-strong);
     }
 
     .btn:active {
@@ -119,21 +145,26 @@
     }
 
     .btn.active {
-      background: var(--accent-soft);
-      color: var(--accent);
-      border-color: var(--accent-ring);
+      background: var(--bg-subtle);
+      border-color: var(--border-strong);
     }
 
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-      gap: 20px;
+      grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+      gap: 24px;
+    }
+
+    @media (max-width: 540px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
     }
 
     .showcase-item {
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 9px;
     }
 
     .item-meta {
@@ -146,11 +177,26 @@
 
     .item-title {
       font-size: 13px;
-      font-weight: 600;
+      font-weight: 620;
       color: var(--ink-primary);
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
     }
 
-    .item-tag {
+    .tag-pill {
+      font-size: 10px;
+      font-weight: 620;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 1px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border-hairline);
+      background: var(--bg-subtle);
+      color: var(--ink-secondary);
+    }
+
+    .item-coords {
       font-size: 11px;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       color: var(--ink-muted);
@@ -163,24 +209,49 @@
       color: var(--ink-secondary);
     }
 
-    /* Base Flock-style Card */
+    /* Card Wrapper */
+    .card-shell {
+      position: relative;
+      border-radius: 16px;
+      transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .card-shell.is-buoyant {
+      animation: subtle-buoyancy 1180ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    @keyframes subtle-buoyancy {
+      0% {
+        transform: translateY(0) scale(1);
+      }
+      35% {
+        transform: translateY(-1.5px) scale(1.003);
+      }
+      100% {
+        transform: translateY(0) scale(1);
+      }
+    }
+
     .flock-card {
       position: relative;
       overflow: hidden;
       border-radius: 16px;
       border: 1px solid var(--border-hairline);
       background: var(--bg-card);
-      padding: 16px;
+      box-shadow: var(--card-shadow);
+      padding: 18px;
       cursor: pointer;
       user-select: none;
-      transition: border-color 200ms ease, box-shadow 200ms ease;
+      transition: border-color 220ms ease, box-shadow 240ms ease;
     }
 
     .flock-card:hover {
-      border-color: rgba(128, 128, 128, 0.25);
+      border-color: var(--border-strong);
     }
 
     .card-header {
+      position: relative;
+      z-index: 2;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -195,20 +266,21 @@
     }
 
     .avatar {
-      width: 24px;
-      height: 24px;
+      width: 26px;
+      height: 26px;
       border-radius: 999px;
       background: var(--bg-subtle);
+      border: 1px solid var(--border-hairline);
       display: grid;
       place-items: center;
-      font-size: 11px;
-      font-weight: 650;
+      font-size: 10.5px;
+      font-weight: 680;
       color: var(--ink-secondary);
     }
 
     .author-name {
-      font-size: 12.5px;
-      font-weight: 600;
+      font-size: 13px;
+      font-weight: 620;
     }
 
     .time {
@@ -217,12 +289,41 @@
     }
 
     .card-body {
-      font-size: 13.5px;
+      position: relative;
+      z-index: 2;
+      font-size: 14px;
       color: var(--ink-primary);
       margin-bottom: 14px;
     }
 
+    .reply-preview {
+      position: relative;
+      z-index: 2;
+      margin-bottom: 13px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border-hairline);
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .reply-row {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+    }
+
+    .reply-author {
+      font-weight: 620;
+      color: var(--ink-primary);
+      flex-shrink: 0;
+    }
+
     .card-footer {
+      position: relative;
+      z-index: 2;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -233,448 +334,847 @@
     .stats {
       display: flex;
       align-items: center;
-      gap: 12px;
+      gap: 14px;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 11.5px;
     }
 
-    .status-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 999px;
-      background: var(--accent);
-      opacity: 0.4;
-      transition: opacity 200ms ease, transform 200ms ease;
+    /* Inline-block words for fluid radial wave displacement */
+    .wave-word {
+      display: inline-block;
+      will-change: transform;
+      transform-origin: center center;
     }
 
-    /* =========================================================
-       1. CONCENTRIC SURFACE RIPPLE
-       ========================================================= */
-    .ripple-surface::after {
-      content: "";
+    .wave-node {
+      will-change: transform;
+      transform-origin: center center;
+    }
+
+    /* Colorless Poll */
+    .poll-list {
+      position: relative;
+      z-index: 3;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 14px;
+    }
+
+    .poll-opt {
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      padding: 7px 11px;
+      border-radius: 10px;
+      border: 1px solid var(--border-hairline);
+      background: var(--bg-subtle);
+      color: var(--ink-primary);
+      font-size: 12.5px;
+      font-weight: 540;
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 150ms ease;
+    }
+
+    .poll-opt:hover {
+      border-color: var(--border-strong);
+    }
+
+    .poll-bar {
       position: absolute;
-      inset: 0;
-      background: radial-gradient(circle at var(--rx, 50%) var(--ry, 50%), var(--accent-soft) 0%, transparent 65%);
-      opacity: 0;
-      transform: scale(0.25);
+      inset: 0 auto 0 0;
+      background: var(--poll-fill);
+      transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1);
       pointer-events: none;
     }
 
-    .ripple-surface.is-rippling::after {
-      animation: surface-ripple 950ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    .poll-opt.voted .poll-bar {
+      background: var(--poll-fill-voted);
     }
 
-    @keyframes surface-ripple {
-      0% {
-        opacity: 0.9;
-        transform: scale(0.2);
-      }
-      100% {
-        opacity: 0;
-        transform: scale(1.6);
-      }
+    .poll-label,
+    .poll-pct {
+      position: relative;
+      z-index: 1;
     }
 
-    /* =========================================================
-       2. TACTILE CARD BREATH (SCALE + AMBIENT BLOOM)
-       ========================================================= */
-    .card-breath.is-rippling {
-      animation: card-breath 1100ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    .poll-pct {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-secondary);
     }
 
-    @keyframes card-breath {
-      0% {
-        transform: scale(1);
-        box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
-      }
-      30% {
-        transform: scale(1.012);
-        box-shadow: 0 8px 24px -8px rgba(16, 185, 129, 0.22);
-      }
-      100% {
-        transform: scale(1);
-        box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
-      }
-    }
-
-    /* =========================================================
-       3. EDGE SHIMMER WAVE
-       ========================================================= */
-    .edge-shimmer::after {
-      content: "";
+    /* Overlay host for colorless caustic crest */
+    .specular-stage {
       position: absolute;
       inset: 0;
-      background: linear-gradient(
-        115deg,
-        transparent 20%,
-        rgba(255, 255, 255, 0.38) 48%,
-        rgba(16, 185, 129, 0.12) 52%,
-        transparent 80%
-      );
-      transform: translateX(-120%);
-      pointer-events: none;
-    }
-
-    @media (prefers-color-scheme: dark) {
-      .edge-shimmer::after {
-        background: linear-gradient(
-          115deg,
-          transparent 20%,
-          rgba(255, 255, 255, 0.08) 48%,
-          rgba(16, 185, 129, 0.12) 52%,
-          transparent 80%
-        );
-      }
-    }
-
-    .edge-shimmer.is-rippling::after {
-      animation: shimmer-sweep 1000ms cubic-bezier(0.25, 1, 0.5, 1) forwards;
-    }
-
-    @keyframes shimmer-sweep {
-      0% {
-        transform: translateX(-120%);
-      }
-      100% {
-        transform: translateX(120%);
-      }
-    }
-
-    /* =========================================================
-       4. LIQUID BORDER PULSE (OUTER RING)
-       ========================================================= */
-    .liquid-ring {
-      overflow: visible;
-    }
-
-    .liquid-ring::before {
-      content: "";
-      position: absolute;
-      inset: -1px;
+      overflow: hidden;
       border-radius: 16px;
-      border: 1.5px solid var(--accent-ring);
-      opacity: 0;
       pointer-events: none;
+      z-index: 5;
     }
 
-    .liquid-ring.is-rippling::before {
-      animation: outer-ring-pulse 1100ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-    }
-
-    @keyframes outer-ring-pulse {
-      0% {
-        opacity: 0.85;
-        transform: scale(1);
-      }
-      100% {
-        opacity: 0;
-        transform: scale(1.035, 1.07);
-      }
-    }
-
-    /* =========================================================
-       5. DUAL-LAYER WATER RIPPLE (STAGGERED RINGS)
-       ========================================================= */
-    .water-ripple .ring-1,
-    .water-ripple .ring-2 {
+    .specular-ring {
       position: absolute;
-      left: 50%;
-      top: 50%;
-      width: 120px;
-      height: 120px;
-      margin-left: -60px;
-      margin-top: -60px;
-      border-radius: 999px;
-      border: 1px solid var(--accent-ring);
-      opacity: 0;
+      pointer-events: none;
+      transform: translate(-50%, -50%);
+      will-change: width, height, opacity;
+    }
+
+    /* Offscreen non-zero SVG filter bank (avoids 0x0 Blink/WebKit clipping bug) */
+    .svg-defs {
+      position: fixed;
+      left: -9999px;
+      top: -9999px;
+      width: 1px;
+      height: 1px;
+      overflow: visible;
       pointer-events: none;
     }
 
-    .water-ripple.is-rippling .ring-1 {
-      animation: water-ring 1150ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-    }
-
-    .water-ripple.is-rippling .ring-2 {
-      animation: water-ring 1150ms cubic-bezier(0.16, 1, 0.3, 1) 180ms forwards;
-    }
-
-    @keyframes water-ring {
-      0% {
-        opacity: 0.7;
-        transform: scale(0.2);
-      }
-      100% {
-        opacity: 0;
-        transform: scale(3.2);
-      }
-    }
-
-    /* =========================================================
-       6. KINETIC MICRO-LIFT + DOT BEACON
-       ========================================================= */
-    .micro-lift {
-      transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1), border-color 300ms ease;
-    }
-
-    .micro-lift.is-rippling {
-      animation: micro-lift 950ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-    }
-
-    .micro-lift.is-rippling .status-dot {
-      animation: dot-beacon 950ms ease forwards;
-    }
-
-    @keyframes micro-lift {
-      0% {
-        transform: translateY(0);
-      }
-      32% {
-        transform: translateY(-2.5px);
-        border-color: var(--accent-ring);
-      }
-      100% {
-        transform: translateY(0);
-      }
-    }
-
-    @keyframes dot-beacon {
-      0% {
-        opacity: 0.4;
-        transform: scale(1);
-      }
-      35% {
-        opacity: 1;
-        transform: scale(1.7);
-      }
-      100% {
-        opacity: 0.4;
-        transform: scale(1);
-      }
+    .footnote {
+      margin-top: 28px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border-hairline);
+      font-size: 12px;
+      color: var(--ink-muted);
     }
   </style>
 </head>
 <body>
+  <svg class="svg-defs" aria-hidden="true">
+    <defs id="filterDefs"></defs>
+  </svg>
+
   <div class="page">
     <header>
       <div>
-        <h1>Flock Card Ripple &amp; Motion Ideas</h1>
+        <h1>True Colorless Liquid Card Distortion</h1>
         <p class="subtitle">
-          Subtle, non-intrusive ways to signal new activity or rank movement on read-only Flock cards. Click any card to trigger its effect, or use the controls.
+          Zero colors. Every card below actually warps its text, avatar, and surface as a clear dual-crest wave sweeps out from a randomized spot.
         </p>
       </div>
-      <div class="controls">
+      <div class="toolbar">
+        <label class="slider-pill" title="How strongly the wave warps text & surface">
+          <span>Warp</span>
+          <input id="strengthSlider" type="range" min="1" max="10" step="0.5" value="4.5" />
+          <span class="slider-val" id="strengthVal">4.5</span>
+        </label>
+        <button class="btn" id="originModeBtn" type="button">Origin: Random</button>
+        <button class="btn" id="themeBtn" type="button">Theme: Auto</button>
         <button class="btn btn-primary" id="triggerAllBtn" type="button">Trigger All</button>
         <button class="btn" id="autoPulseBtn" type="button">Auto-Pulse: Off</button>
       </div>
     </header>
 
     <div class="grid">
-      <!-- 1. Concentric Surface Ripple -->
+      <!-- 1. Physical Word-Wave + Clear Caustic Sheen (Works in Safari, Chrome, Firefox) -->
       <div class="showcase-item">
         <div class="item-meta">
-          <span class="item-title">1. Concentric Surface Ripple</span>
-          <span class="item-tag">radial-gradient</span>
+          <span class="item-title">1. Liquid Word-Wave + Caustic Sheen <span class="tag-pill">Works Everywhere</span></span>
+          <span class="item-coords" data-coords="word-caustic">origin: random</span>
         </div>
-        <div class="flock-card ripple-surface" data-demo>
-          <div class="card-header">
-            <div class="author">
-              <div class="avatar">AL</div>
-              <span class="author-name">Alex Lin</span>
+        <div class="card-shell">
+          <div class="flock-card" data-demo="word-caustic">
+            <div class="specular-stage"></div>
+            <div class="card-header">
+              <div class="author">
+                <div class="avatar wave-node">MK</div>
+                <span class="author-name wave-node">Maya Kim</span>
+              </div>
+              <span class="time wave-node">1m ago</span>
             </div>
-            <span class="time">just now</span>
-          </div>
-          <div class="card-body">
-            Soft radial tint expands from the click/activity point and fades out across the card surface.
-          </div>
-          <div class="card-footer">
-            <div class="stats">
-              <span>12 likes</span>
-              <span>4 replies</span>
+            <div class="card-body" data-wave-text>
+              Each word, avatar, and reply gently ripples outward and magnifies like a clear water lens as the colorless caustic crest rolls right over it.
             </div>
-            <span class="status-dot"></span>
+            <div class="reply-preview">
+              <div class="reply-row">
+                <span class="reply-author wave-node">Jordan:</span>
+                <span data-wave-text>Works at 120fps in Safari, Chrome, and Firefox with razor-sharp text.</span>
+              </div>
+              <div class="reply-row">
+                <span class="reply-author wave-node">Sam:</span>
+                <span data-wave-text>Zero color tint—just pure liquid motion across the card.</span>
+              </div>
+            </div>
+            <div class="card-footer">
+              <div class="stats wave-node">
+                <span>19 likes</span>
+                <span>5 replies</span>
+              </div>
+              <span class="wave-node">click to ripple</span>
+            </div>
           </div>
         </div>
-        <p class="item-desc">Feels like a gentle ink drop on paper. Zero layout shift.</p>
+        <p class="item-desc">Phase-locked radial word refraction + optical lens swell + colorless caustic light + 1.5px buoyancy.</p>
       </div>
 
-      <!-- 2. Tactile Card Breath -->
+      <!-- 2. Liquid Word-Wave Only (Zero Sheen — Pure Typography Ripple) -->
       <div class="showcase-item">
         <div class="item-meta">
-          <span class="item-title">2. Tactile Card Breath</span>
-          <span class="item-tag">scale + shadow</span>
+          <span class="item-title">2. Pure Liquid Word-Wave <span class="tag-pill">No Sheen</span></span>
+          <span class="item-coords" data-coords="word-pure">origin: random</span>
         </div>
-        <div class="flock-card card-breath" data-demo>
-          <div class="card-header">
-            <div class="author">
-              <div class="avatar">MK</div>
-              <span class="author-name">Maya Kim</span>
+        <div class="card-shell">
+          <div class="flock-card" data-demo="word-pure">
+            <div class="card-header">
+              <div class="author">
+                <div class="avatar wave-node">AL</div>
+                <span class="author-name wave-node">Alex Lin</span>
+              </div>
+              <span class="time wave-node">just now</span>
             </div>
-            <span class="time">1m ago</span>
-          </div>
-          <div class="card-body">
-            A 1.2% micro-swell paired with a soft ambient shadow bloom, then settles back to rest.
-          </div>
-          <div class="card-footer">
-            <div class="stats">
-              <span>9 likes</span>
-              <span>2 replies</span>
+            <div class="card-body" data-wave-text>
+              Same physical wave rolling through every word and avatar from a randomized point, without any visible ring overlay at all—only the content itself ripples.
             </div>
-            <span class="status-dot"></span>
+            <div class="reply-preview">
+              <div class="reply-row">
+                <span class="reply-author wave-node">Nina:</span>
+                <span data-wave-text>Ultra minimal—feels almost subliminal at low Warp values (2–3).</span>
+              </div>
+            </div>
+            <div class="card-footer">
+              <div class="stats wave-node">
+                <span>14 likes</span>
+                <span>6 replies</span>
+              </div>
+              <span class="wave-node">click to ripple</span>
+            </div>
           </div>
         </div>
-        <p class="item-desc">Physical and calm; works well when a card gains energy.</p>
+        <p class="item-desc">Try lowering the <strong>Warp</strong> slider to <code>2.5</code> for an ultra-subtle tactile wave.</p>
       </div>
 
-      <!-- 3. Edge Shimmer Wave -->
+      <!-- 3. True Per-Pixel SVG feDisplacementMap + Caustic (Fixed for Chromium/Firefox) -->
       <div class="showcase-item">
         <div class="item-meta">
-          <span class="item-title">3. Edge Shimmer Wave</span>
-          <span class="item-tag">diagonal sheen</span>
+          <span class="item-title">3. Per-Pixel SVG Warp + Caustic <span class="tag-pill">Chromium / Firefox</span></span>
+          <span class="item-coords" data-coords="svg-warp">origin: random</span>
         </div>
-        <div class="flock-card edge-shimmer" data-demo>
-          <div class="card-header">
-            <div class="author">
-              <div class="avatar">JR</div>
-              <span class="author-name">Jordan Reed</span>
+        <div class="card-shell">
+          <div class="flock-card" data-demo="svg-warp">
+            <div class="specular-stage"></div>
+            <div class="card-header">
+              <div class="author">
+                <div class="avatar">JR</div>
+                <span class="author-name">Jordan Reed</span>
+              </div>
+              <span class="time">2m ago</span>
             </div>
-            <span class="time">2m ago</span>
-          </div>
-          <div class="card-body">
-            A low-opacity specular highlight sweeps diagonally across the card surface.
-          </div>
-          <div class="card-footer">
-            <div class="stats">
-              <span>18 likes</span>
-              <span>7 replies</span>
+            <div class="card-body">
+              True per-pixel SVG <code>feDisplacementMap</code> bending individual letter strokes and card borders as the clear wave expands (note: Safari skips SVG displacement on DOM).
             </div>
-            <span class="status-dot"></span>
+            <div class="reply-preview">
+              <div class="reply-row">
+                <span class="reply-author">Theo:</span>
+                <span>Fixed the filter bounds + normalized wave amplitude so the pixel bend is clearly visible.</span>
+              </div>
+            </div>
+            <div class="card-footer">
+              <div class="stats">
+                <span>11 likes</span>
+                <span>3 replies</span>
+              </div>
+              <span>click to ripple</span>
+            </div>
           </div>
         </div>
-        <p class="item-desc">Very quiet; great for background updates without drawing too much eye.</p>
+        <p class="item-desc">Bends the actual letter pixels &amp; borders; automatically falls back to #1 on Safari if shipped.</p>
       </div>
 
-      <!-- 4. Liquid Border Pulse -->
+      <!-- 4. Survey + Liquid Word-Wave + Caustic Sheen in Context -->
       <div class="showcase-item">
         <div class="item-meta">
-          <span class="item-title">4. Liquid Border Pulse</span>
-          <span class="item-tag">outer ring</span>
+          <span class="item-title">4. Survey + Liquid Word-Wave in Context</span>
+          <span class="item-coords" data-coords="word-poll">origin: random</span>
         </div>
-        <div class="flock-card liquid-ring" data-demo>
-          <div class="card-header">
-            <div class="author">
-              <div class="avatar">SC</div>
-              <span class="author-name">Sam Chen</span>
+        <div class="card-shell">
+          <div class="flock-card" data-demo="word-poll">
+            <div class="specular-stage"></div>
+            <div class="card-header">
+              <div class="author">
+                <div class="avatar wave-node">TW</div>
+                <span class="author-name wave-node">Theo Wu</span>
+              </div>
+              <span class="time wave-node">just now</span>
             </div>
-            <span class="time">3m ago</span>
-          </div>
-          <div class="card-body">
-            An outer hairline ring detaches from the card perimeter and dissipates into the canvas.
-          </div>
-          <div class="card-footer">
-            <div class="stats">
-              <span>6 likes</span>
-              <span>1 reply</span>
+            <div class="card-body" data-wave-text>
+              Vote on a survey option below—the poll bars ripple cleanly along with the text from a random origin, with zero colors and zero hearts.
             </div>
-            <span class="status-dot"></span>
-          </div>
-        </div>
-        <p class="item-desc">Keeps text 100% untouched while clearly marking which card updated.</p>
-      </div>
-
-      <!-- 5. Dual-Layer Water Ripple -->
-      <div class="showcase-item">
-        <div class="item-meta">
-          <span class="item-title">5. Dual-Layer Water Ripple</span>
-          <span class="item-tag">staggered rings</span>
-        </div>
-        <div class="flock-card water-ripple" data-demo>
-          <span class="ring-1" aria-hidden="true"></span>
-          <span class="ring-2" aria-hidden="true"></span>
-          <div class="card-header">
-            <div class="author">
-              <div class="avatar">NP</div>
-              <span class="author-name">Nina Patel</span>
+            <div class="poll-list" data-poll>
+              <button class="poll-opt wave-node voted" type="button" data-votes="9">
+                <span class="poll-bar" style="width: 60%"></span>
+                <span class="poll-label">✓ Word-Wave + Caustic Sheen (#1)</span>
+                <span class="poll-pct">60%</span>
+              </button>
+              <button class="poll-opt wave-node" type="button" data-votes="6">
+                <span class="poll-bar" style="width: 40%"></span>
+                <span class="poll-label">Per-Pixel SVG Warp + Caustic (#3)</span>
+                <span class="poll-pct">40%</span>
+              </button>
             </div>
-            <span class="time">4m ago</span>
-          </div>
-          <div class="card-body">
-            Two staggered concentric rings expand from the center, mimicking a drop hitting still water.
-          </div>
-          <div class="card-footer">
-            <div class="stats">
-              <span>15 likes</span>
-              <span>5 replies</span>
+            <div class="card-footer">
+              <div class="stats wave-node">
+                <span>21 likes</span>
+                <span>15 votes</span>
+              </div>
+              <span class="wave-node">vote or click card</span>
             </div>
-            <span class="status-dot"></span>
           </div>
         </div>
-        <p class="item-desc">True "water ripple" feel; can be tuned to ultra-low opacity.</p>
-      </div>
-
-      <!-- 6. Kinetic Micro-Lift + Dot Beacon -->
-      <div class="showcase-item">
-        <div class="item-meta">
-          <span class="item-title">6. Kinetic Micro-Lift + Beacon</span>
-          <span class="item-tag">2.5px float</span>
-        </div>
-        <div class="flock-card micro-lift" data-demo>
-          <div class="card-header">
-            <div class="author">
-              <div class="avatar">TW</div>
-              <span class="author-name">Theo Wu</span>
-            </div>
-            <span class="time">5m ago</span>
-          </div>
-          <div class="card-body">
-            A tiny 2.5px upward float paired with a brief pulse on the corner status dot.
-          </div>
-          <div class="card-footer">
-            <div class="stats">
-              <span>21 likes</span>
-              <span>9 replies</span>
-            </div>
-            <span class="status-dot"></span>
-          </div>
-        </div>
-        <p class="item-desc">Minimalist and crisp; pairs naturally with rank-up movements.</p>
+        <p class="item-desc">Click any poll option or anywhere on the card to test with live survey feedback.</p>
       </div>
     </div>
+
+    <p class="footnote">
+      Tip: Compare <strong>#1</strong> (works identically in Safari, Chrome, Firefox, and iOS via GPU word/element transforms) vs <strong>#3</strong> (true per-pixel SVG <code>feDisplacementMap</code>, supported in Chrome/Arc/Firefox). Crank the <strong>Warp</strong> slider up to <code>8–10</code> to clearly inspect the exact wave geometry, then dial back to <code>2.5–4.5</code> for Flock Mode subtlety.
+    </p>
   </div>
 
   <script>
     (function () {
-      const cards = Array.from(document.querySelectorAll("[data-demo]"));
+      const SVG_NS = "http://www.w3.org/2000/svg";
+      const XLINK_NS = "http://www.w3.org/1999/xlink";
+      const root = document.documentElement;
+      const filterDefs = document.getElementById("filterDefs");
+      const strengthSlider = document.getElementById("strengthSlider");
+      const strengthVal = document.getElementById("strengthVal");
+      const originModeBtn = document.getElementById("originModeBtn");
+      const themeBtn = document.getElementById("themeBtn");
       const triggerAllBtn = document.getElementById("triggerAllBtn");
       const autoPulseBtn = document.getElementById("autoPulseBtn");
+
+      let warpLevel = Number(strengthSlider.value); // 1..10
+      let originMode = "random"; // "random" | "click"
+      let themeMode = "auto";
       let autoTimer = null;
 
-      function triggerCard(card, event) {
-        if (event && card.classList.contains("ripple-surface")) {
-          const rect = card.getBoundingClientRect();
-          const x = ((event.clientX - rect.left) / rect.width) * 100;
-          const y = ((event.clientY - rect.top) / rect.height) * 100;
-          card.style.setProperty("--rx", x.toFixed(1) + "%");
-          card.style.setProperty("--ry", y.toFixed(1) + "%");
+      const lastOriginByKey = new Map();
+      const activeRafByKey = new Map();
+
+      function applyTheme() {
+        if (themeMode === "auto") {
+          const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+          root.setAttribute("data-theme", dark ? "dark" : "light");
+          themeBtn.textContent = "Theme: Auto";
         } else {
-          card.style.setProperty("--rx", "50%");
-          card.style.setProperty("--ry", "50%");
+          root.setAttribute("data-theme", themeMode);
+          themeBtn.textContent = "Theme: " + (themeMode === "dark" ? "Dark" : "Light");
         }
-
-        card.classList.remove("is-rippling");
-        void card.offsetWidth; // force reflow to restart animation
-        card.classList.add("is-rippling");
       }
+      applyTheme();
 
-      cards.forEach((card) => {
-        card.addEventListener("click", (e) => triggerCard(card, e));
-        card.addEventListener("animationend", () => {
-          card.classList.remove("is-rippling");
+      themeBtn.addEventListener("click", () => {
+        themeMode = themeMode === "auto" ? "dark" : themeMode === "dark" ? "light" : "auto";
+        applyTheme();
+      });
+
+      strengthSlider.addEventListener("input", () => {
+        warpLevel = Number(strengthSlider.value);
+        strengthVal.textContent = warpLevel.toFixed(1).replace(/\.0$/, "");
+      });
+
+      originModeBtn.addEventListener("click", () => {
+        originMode = originMode === "random" ? "click" : "random";
+        originModeBtn.textContent = "Origin: " + (originMode === "random" ? "Random" : "Click Spot");
+      });
+
+      // -----------------------------------------------------------------------
+      // Split text inside [data-wave-text] into inline-block word spans
+      // so the radial wave can smoothly displace & refract each word
+      // -----------------------------------------------------------------------
+      document.querySelectorAll("[data-wave-text]").forEach((el) => {
+        const text = el.textContent.trim();
+        const words = text.split(/(\s+)/);
+        el.textContent = "";
+        words.forEach((token) => {
+          if (/^\s+$/.test(token)) {
+            el.appendChild(document.createTextNode(token));
+          } else if (token.length > 0) {
+            const span = document.createElement("span");
+            span.className = "wave-word";
+            span.textContent = token;
+            el.appendChild(span);
+          }
         });
       });
 
+      // -----------------------------------------------------------------------
+      // Pre-bake Colorless Caustic Specular Map (outer ring @ rn=0.78, inner @ rn=0.48)
+      // -----------------------------------------------------------------------
+      const OUTER_RN = 0.78;
+      const INNER_RN = 0.48;
+
+      function buildCausticMapDataUrl(size) {
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        const img = ctx.createImageData(size, size);
+        const data = img.data;
+        const half = size / 2;
+
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            const dx = x + 0.5 - half;
+            const dy = y + 0.5 - half;
+            const dist = Math.hypot(dx, dy);
+            const rn = dist / half;
+            const lightDir = dist > 0.001 ? (-dx * 0.65 - dy * 0.76) / dist : 0;
+
+            let slope = 0;
+            const u1 = (rn - OUTER_RN) / 0.13;
+            if (Math.abs(u1) < 1) {
+              slope += Math.sin(u1 * Math.PI) * Math.cos(u1 * Math.PI * 0.5);
+            }
+            const u2 = (rn - INNER_RN) / 0.11;
+            if (Math.abs(u2) < 1) {
+              slope += 0.48 * Math.sin(u2 * Math.PI) * Math.cos(u2 * Math.PI * 0.5);
+            }
+
+            const idx = (y * size + x) * 4;
+            if (Math.abs(slope) > 0.005) {
+              const sheen = slope * (0.55 + 0.45 * lightDir);
+              if (sheen >= 0) {
+                data[idx] = 255;
+                data[idx + 1] = 255;
+                data[idx + 2] = 255;
+                data[idx + 3] = Math.min(255, Math.round(sheen * 82));
+              } else {
+                data[idx] = 0;
+                data[idx + 1] = 0;
+                data[idx + 2] = 0;
+                data[idx + 3] = Math.min(255, Math.round(-sheen * 34));
+              }
+            } else {
+              data[idx + 3] = 0;
+            }
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+        return canvas.toDataURL("image/png");
+      }
+
+      const CAUSTIC_MAP_URI = buildCausticMapDataUrl(256);
+
+      // -----------------------------------------------------------------------
+      // Per-Pixel SVG feDisplacementMap (Fixed: full-card canvas normal map
+      // normalized to full [-1, 1] amplitude + pre-created filter + xlink:href)
+      // -----------------------------------------------------------------------
+      const svgCanvas = document.createElement("canvas");
+      const svgCtx = svgCanvas.getContext("2d");
+
+      function createSvgWarpFilter(id) {
+        const filter = document.createElementNS(SVG_NS, "filter");
+        filter.setAttribute("id", id);
+        filter.setAttribute("filterUnits", "objectBoundingBox");
+        filter.setAttribute("primitiveUnits", "objectBoundingBox");
+        filter.setAttribute("x", "-0.08");
+        filter.setAttribute("y", "-0.08");
+        filter.setAttribute("width", "1.16");
+        filter.setAttribute("height", "1.16");
+        filter.setAttribute("color-interpolation-filters", "sRGB");
+
+        const feImg = document.createElementNS(SVG_NS, "feImage");
+        feImg.setAttribute("x", "0");
+        feImg.setAttribute("y", "0");
+        feImg.setAttribute("width", "1");
+        feImg.setAttribute("height", "1");
+        feImg.setAttribute("preserveAspectRatio", "none");
+        feImg.setAttribute("result", "dispMap");
+
+        const disp = document.createElementNS(SVG_NS, "feDisplacementMap");
+        disp.setAttribute("in", "SourceGraphic");
+        disp.setAttribute("in2", "dispMap");
+        disp.setAttribute("xChannelSelector", "R");
+        disp.setAttribute("yChannelSelector", "G");
+        disp.setAttribute("scale", "0");
+
+        filter.appendChild(feImg);
+        filter.appendChild(disp);
+        filterDefs.appendChild(filter);
+        return { id, feImg, disp };
+      }
+
+      const svgFilter = createSvgWarpFilter("true-liquid-svg-filter");
+
+      // Renders a crisp aspect-matched normal map into a small offscreen canvas
+      function renderCardNormalMapFrame(cardW, cardH, ox, oy, r1, r2) {
+        const mapW = 144;
+        const mapH = Math.max(64, Math.round((cardH / cardW) * mapW));
+        if (svgCanvas.width !== mapW || svgCanvas.height !== mapH) {
+          svgCanvas.width = mapW;
+          svgCanvas.height = mapH;
+        }
+        const img = svgCtx.createImageData(mapW, mapH);
+        const data = img.data;
+        const scaleX = mapW / cardW;
+        const scaleY = mapH / cardH;
+        const cx = ox * scaleX;
+        const cy = oy * scaleY;
+        const mr1 = r1 * scaleX;
+        const mr2 = r2 * scaleX;
+        const band1 = Math.max(8, 36 * scaleX);
+        const band2 = Math.max(6, 28 * scaleX);
+
+        for (let y = 0; y < mapH; y++) {
+          for (let x = 0; x < mapW; x++) {
+            const dx = x + 0.5 - cx;
+            const dy = y + 0.5 - cy;
+            const dist = Math.hypot(dx, dy);
+
+            let wave = 0;
+            const u1 = (dist - mr1) / band1;
+            if (Math.abs(u1) < 1) {
+              // Peak normalized to ~1.0 for strong, crisp pixel displacement
+              wave += Math.sin(u1 * Math.PI) * 1.15 * Math.cos(u1 * Math.PI * 0.5);
+            }
+            if (mr2 > 0) {
+              const u2 = (dist - mr2) / band2;
+              if (Math.abs(u2) < 1) {
+                wave += 0.55 * Math.sin(u2 * Math.PI) * 1.15 * Math.cos(u2 * Math.PI * 0.5);
+              }
+            }
+
+            let r = 128;
+            let g = 128;
+            if (dist > 0.001 && wave !== 0) {
+              const clamped = Math.max(-1, Math.min(1, wave));
+              r = Math.max(0, Math.min(255, Math.round(128 + (dx / dist) * clamped * 127)));
+              g = Math.max(0, Math.min(255, Math.round(128 + (dy / dist) * clamped * 127)));
+            }
+
+            const idx = (y * mapW + x) * 4;
+            data[idx] = r;
+            data[idx + 1] = g;
+            data[idx + 2] = 128;
+            data[idx + 3] = 255;
+          }
+        }
+        svgCtx.putImageData(img, 0, 0);
+        return svgCanvas.toDataURL("image/png");
+      }
+
+      // -----------------------------------------------------------------------
+      // Origin Picker (Randomized interior spot, avoids repeating last drop)
+      // -----------------------------------------------------------------------
+      function pickOrigin(card, key, event) {
+        const w = card.offsetWidth;
+        const h = card.offsetHeight;
+
+        if (originMode === "click" && event && typeof event.clientX === "number") {
+          const rect = card.getBoundingClientRect();
+          const px = Math.max(0.08, Math.min(0.92, (event.clientX - rect.left) / rect.width));
+          const py = Math.max(0.12, Math.min(0.88, (event.clientY - rect.top) / rect.height));
+          return { x: px * w, y: py * h, px, py };
+        }
+
+        const prev = lastOriginByKey.get(key);
+        let px = 0.5;
+        let py = 0.5;
+        for (let attempt = 0; attempt < 8; attempt++) {
+          px = 0.14 + Math.random() * 0.72;
+          py = 0.16 + Math.random() * 0.68;
+          if (!prev || Math.hypot(px - prev.px, py - prev.py) > 0.26) break;
+        }
+        lastOriginByKey.set(key, { px, py });
+        return { x: px * w, y: py * h, px, py };
+      }
+
+      function updateCoordsLabel(key, px, py) {
+        const el = document.querySelector('[data-coords="' + key + '"]');
+        if (el) {
+          el.textContent = "origin: " + Math.round(px * 100) + "%, " + Math.round(py * 100) + "%";
+        }
+      }
+
+      function triggerBuoyancy(card) {
+        const shell = card.closest(".card-shell");
+        if (!shell) return;
+        shell.classList.remove("is-buoyant");
+        void shell.offsetWidth;
+        shell.classList.add("is-buoyant");
+      }
+
+      // -----------------------------------------------------------------------
+      // Engine A: Physical Word-Wave + Optional Colorless Caustic Sheen
+      // (Works at 120fps on Safari, Chrome, Firefox, iOS)
+      // -----------------------------------------------------------------------
+      function triggerWordWave(card, key, origin, withCaustic, withBuoyancy) {
+        if (activeRafByKey.has(key)) {
+          cancelAnimationFrame(activeRafByKey.get(key));
+        }
+
+        const cardRect = card.getBoundingClientRect();
+        const w = cardRect.width;
+        const h = cardRect.height;
+
+        // Snapshot resting coordinates of every word & node relative to card
+        const rawNodes = Array.from(card.querySelectorAll(".wave-word, .wave-node"));
+        rawNodes.forEach((n) => (n.style.transform = ""));
+        const nodes = rawNodes.map((el) => {
+          const r = el.getBoundingClientRect();
+          const cx = r.left - cardRect.left + r.width * 0.5;
+          const cy = r.top - cardRect.top + r.height * 0.5;
+          const dx = cx - origin.x;
+          const dy = cy - origin.y;
+          const dist = Math.hypot(dx, dy);
+          return {
+            el,
+            dist,
+            ux: dist > 0.5 ? dx / dist : 0,
+            uy: dist > 0.5 ? dy / dist : 0,
+            isBlock: el.classList.contains("poll-opt"),
+          };
+        });
+
+        const maxDist = Math.hypot(
+          Math.max(origin.x, w - origin.x),
+          Math.max(origin.y, h - origin.y)
+        );
+        const startR = 8;
+        const endR = maxDist + 72;
+        const band1 = 52;
+        const band2 = 42;
+        const duration = 1280;
+
+        // Colorless caustic sheen locked to exact R1 / R2 wave radii
+        let causticEl = null;
+        if (withCaustic) {
+          const stage = card.querySelector(".specular-stage");
+          if (stage) {
+            stage.innerHTML = "";
+            causticEl = document.createElement("img");
+            causticEl.src = CAUSTIC_MAP_URI;
+            causticEl.alt = "";
+            causticEl.className = "specular-ring";
+            causticEl.style.left = origin.x + "px";
+            causticEl.style.top = origin.y + "px";
+            stage.appendChild(causticEl);
+          }
+        }
+
+        if (withBuoyancy) triggerBuoyancy(card);
+
+        const ampPx = warpLevel * 1.15; // e.g., warpLevel=4.5 => ~5.2px push + subtle lens swell
+        const t0 = performance.now();
+
+        function step(now) {
+          const t = Math.min(1, (now - t0) / duration);
+          const eased = 1 - Math.pow(1 - t, 2.55);
+          const r1 = startR + (endR - startR) * eased;
+          const r2 = r1 * (INNER_RN / OUTER_RN);
+
+          const rampIn = Math.min(1, t / 0.08);
+          const damping = Math.pow(1 - t, 1.15);
+          const env = rampIn * damping;
+
+          for (let i = 0; i < nodes.length; i++) {
+            const n = nodes[i];
+            let push = 0;
+            let swell = 0;
+
+            const u1 = (n.dist - r1) / band1;
+            if (u1 > -1 && u1 < 1) {
+              const c1 = Math.cos(u1 * Math.PI * 0.5);
+              push += Math.sin(u1 * Math.PI) * c1;
+              swell += c1 * c1;
+            }
+
+            const u2 = (n.dist - r2) / band2;
+            if (u2 > -1 && u2 < 1) {
+              const c2 = Math.cos(u2 * Math.PI * 0.5);
+              push += 0.46 * Math.sin(u2 * Math.PI) * c2;
+              swell += 0.46 * c2 * c2;
+            }
+
+            if (Math.abs(push) > 0.004 || swell > 0.004) {
+              const mult = n.isBlock ? 0.55 : 1;
+              const tx = n.ux * push * ampPx * env * mult;
+              const ty = n.uy * push * ampPx * env * mult;
+              const sc = 1 + swell * (warpLevel * 0.011) * env * mult;
+              const skew = n.ux * push * (warpLevel * 0.55) * env * mult;
+              n.el.style.transform =
+                "translate3d(" +
+                tx.toFixed(2) +
+                "px," +
+                ty.toFixed(2) +
+                "px,0) scale(" +
+                sc.toFixed(4) +
+                ") skewX(" +
+                skew.toFixed(2) +
+                "deg)";
+            } else if (n.el.style.transform) {
+              n.el.style.transform = "";
+            }
+          }
+
+          if (causticEl) {
+            const diam = (r1 / OUTER_RN) * 2;
+            causticEl.style.width = diam.toFixed(1) + "px";
+            causticEl.style.height = diam.toFixed(1) + "px";
+            causticEl.style.opacity = (env * 0.95).toFixed(3);
+          }
+
+          if (t < 1) {
+            activeRafByKey.set(key, requestAnimationFrame(step));
+          } else {
+            nodes.forEach((n) => (n.el.style.transform = ""));
+            if (causticEl) causticEl.remove();
+            activeRafByKey.delete(key);
+          }
+        }
+
+        activeRafByKey.set(key, requestAnimationFrame(step));
+      }
+
+      // -----------------------------------------------------------------------
+      // Engine B: True Per-Pixel SVG feDisplacementMap (Fixed for Chrome/Firefox)
+      // -----------------------------------------------------------------------
+      function triggerSvgWarp(card, key, origin) {
+        if (activeRafByKey.has(key)) {
+          cancelAnimationFrame(activeRafByKey.get(key));
+        }
+
+        const w = card.offsetWidth;
+        const h = card.offsetHeight;
+        const maxDist = Math.hypot(
+          Math.max(origin.x, w - origin.x),
+          Math.max(origin.y, h - origin.y)
+        );
+        const startR = 12;
+        const endR = maxDist + 65;
+        const duration = 1220;
+        const peakScale = warpLevel * 4.2; // Strong enough to clearly bend individual glyphs
+
+        const stage = card.querySelector(".specular-stage");
+        let causticEl = null;
+        if (stage) {
+          stage.innerHTML = "";
+          causticEl = document.createElement("img");
+          causticEl.src = CAUSTIC_MAP_URI;
+          causticEl.alt = "";
+          causticEl.className = "specular-ring";
+          causticEl.style.left = origin.x + "px";
+          causticEl.style.top = origin.y + "px";
+          stage.appendChild(causticEl);
+        }
+
+        triggerBuoyancy(card);
+        card.style.filter = "url(#" + svgFilter.id + ")";
+        const t0 = performance.now();
+
+        function step(now) {
+          const t = Math.min(1, (now - t0) / duration);
+          const eased = 1 - Math.pow(1 - t, 2.55);
+          const r1 = startR + (endR - startR) * eased;
+          const r2 = r1 * (INNER_RN / OUTER_RN);
+
+          const rampIn = Math.min(1, t / 0.08);
+          const damping = Math.pow(1 - t, 1.2);
+          const env = rampIn * damping;
+
+          const dataUrl = renderCardNormalMapFrame(w, h, origin.x, origin.y, r1, r2);
+          svgFilter.feImg.setAttribute("href", dataUrl);
+          svgFilter.feImg.setAttributeNS(XLINK_NS, "xlink:href", dataUrl);
+          svgFilter.disp.setAttribute("scale", (peakScale * env).toFixed(2));
+
+          if (causticEl) {
+            const diam = (r1 / OUTER_RN) * 2;
+            causticEl.style.width = diam.toFixed(1) + "px";
+            causticEl.style.height = diam.toFixed(1) + "px";
+            causticEl.style.opacity = (env * 0.9).toFixed(3);
+          }
+
+          if (t < 1) {
+            activeRafByKey.set(key, requestAnimationFrame(step));
+          } else {
+            svgFilter.disp.setAttribute("scale", "0");
+            card.style.filter = "";
+            if (causticEl) causticEl.remove();
+            activeRafByKey.delete(key);
+          }
+        }
+
+        activeRafByKey.set(key, requestAnimationFrame(step));
+      }
+
+      function triggerCard(card, event) {
+        const key = card.dataset.demo;
+        const origin = pickOrigin(card, key, event);
+        updateCoordsLabel(key, origin.px, origin.py);
+
+        if (key === "word-caustic") {
+          triggerWordWave(card, key, origin, true, true);
+        } else if (key === "word-pure") {
+          triggerWordWave(card, key, origin, false, false);
+        } else if (key === "svg-warp") {
+          triggerSvgWarp(card, key, origin);
+        } else if (key === "word-poll") {
+          triggerWordWave(card, key, origin, true, true);
+        }
+      }
+
+      const cards = Array.from(document.querySelectorAll(".flock-card[data-demo]"));
+      cards.forEach((card) => {
+        card.addEventListener("click", (e) => {
+          if (e.target.closest(".poll-opt")) return;
+          triggerCard(card, e);
+        });
+      });
+
+      // Interactive colorless survey on Card 4
+      const pollWrap = document.querySelector("[data-poll]");
+      const pollCard = document.querySelector('[data-demo="word-poll"]');
+      if (pollWrap && pollCard) {
+        const opts = Array.from(pollWrap.querySelectorAll(".poll-opt"));
+        const votesLabel = pollCard.querySelector(".stats span:last-child");
+
+        function renderPoll() {
+          const total = opts.reduce((sum, b) => sum + Number(b.dataset.votes), 0);
+          opts.forEach((b) => {
+            const count = Number(b.dataset.votes);
+            const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+            b.querySelector(".poll-bar").style.width = pct + "%";
+            b.querySelector(".poll-pct").textContent = pct + "%";
+            const label = b.querySelector(".poll-label");
+            const text = label.textContent.replace(/^✓\s*/, "");
+            label.textContent = (b.classList.contains("voted") ? "✓ " : "") + text;
+          });
+          if (votesLabel) votesLabel.textContent = total + " votes";
+        }
+
+        opts.forEach((btn) => {
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const wasVoted = btn.classList.contains("voted");
+            opts.forEach((other) => {
+              if (other !== btn && other.classList.contains("voted")) {
+                other.classList.remove("voted");
+                other.dataset.votes = String(Math.max(0, Number(other.dataset.votes) - 1));
+              }
+            });
+            if (wasVoted) {
+              btn.classList.remove("voted");
+              btn.dataset.votes = String(Math.max(0, Number(btn.dataset.votes) - 1));
+            } else {
+              btn.classList.add("voted");
+              btn.dataset.votes = String(Number(btn.dataset.votes) + 1);
+              triggerCard(pollCard, e);
+            }
+            renderPoll();
+          });
+        });
+      }
+
       triggerAllBtn.addEventListener("click", () => {
-        cards.forEach((card, idx) => {
-          setTimeout(() => triggerCard(card), idx * 90);
+        cards.forEach((card, i) => {
+          setTimeout(() => triggerCard(card, null), i * 110);
         });
       });
 
@@ -686,11 +1186,11 @@
           autoPulseBtn.classList.remove("active");
         } else {
           let i = 0;
-          triggerCard(cards[i % cards.length]);
+          triggerCard(cards[0], null);
           autoTimer = setInterval(() => {
             i = (i + 1) % cards.length;
-            triggerCard(cards[i]);
-          }, 1400);
+            triggerCard(cards[i], null);
+          }, 1450);
           autoPulseBtn.textContent = "Auto-Pulse: On";
           autoPulseBtn.classList.add("active");
         }

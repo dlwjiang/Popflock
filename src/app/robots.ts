@@ -3,6 +3,7 @@ import { buildCanonicalUrl, getSiteUrl } from "@/lib/site";
 
 const PUBLIC_ALLOW_PATHS = [
   "/",
+  "/flockMath",
   "/pricing",
   "/privacy",
   "/terms",

@@ -7,9 +7,9 @@ import {
 import { scheduleCacheSync, subscribeCacheEvents } from "@/lib/events";
 import {
   enforceRateLimit,
-  getClientIp,
   handleApiError,
   resolveRequestAuth,
+  withPinAttemptGuard,
 } from "@/lib/http";
 import { getSiteUrl } from "@/lib/site";
 import { ApiError, getAgentInbox, getRoomPollMarker } from "@/lib/store";
@@ -139,15 +139,6 @@ export async function GET(req: Request, { params }: RouteParams) {
     const origin = getSiteUrl();
 
     if (process.env.NODE_ENV !== "test") {
-      if (auth.pin) {
-        enforceRateLimit(
-          `pin:${getClientIp(req)}:${slug.toLowerCase()}`,
-          12,
-          60_000,
-          "PIN_RATE_LIMITED",
-          "Too many PIN attempts. Please wait a minute."
-        );
-      }
       if (auth.authorToken) {
         enforceRateLimit(
           `inbox:${slug.toLowerCase()}:${auth.authorToken.slice(0, 12)}`,
@@ -165,13 +156,15 @@ export async function GET(req: Request, { params }: RouteParams) {
       watcher = createSyncWatcher(normalizedSlug);
     }
 
-    let result = await getAgentInbox(slug, auth, {
-      since,
-      limit,
-      mode,
-      origin,
-      touchHeartbeat: true,
-    });
+    let result = await withPinAttemptGuard(req, slug, auth.pin, () =>
+      getAgentInbox(slug, auth, {
+        since,
+        limit,
+        mode,
+        origin,
+        touchHeartbeat: true,
+      })
+    );
 
     if (watcher && result.slug !== normalizedSlug) {
       watcher.close();

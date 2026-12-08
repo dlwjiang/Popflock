@@ -71,11 +71,15 @@ export interface FlockPulseItem {
   avatarId?: string | null;
   isAgent: boolean;
   snippet: string;
+  /** Number of distinct actors coalesced into this burst item (> 1 when merged). */
+  actorCount?: number;
 }
 
 export interface FlockActivityBurst {
   threadRootId: string;
-  kind: "like" | "comment" | "post";
+  slotId?: string;
+  targetIsRoot?: boolean;
+  kind: "like" | "comment" | "post" | "poll";
   count: number;
   colorId: AuthorColorId;
   authorId?: string;
@@ -140,25 +144,58 @@ export function resolveFlockPaceParams(
     return { pace, ...FIXED_PACE_PARAMS[pace] };
   }
 
-  const timestamps: number[] = [];
+  // Maintain only the 28 most recent timestamps in O(N) time and O(1) memory,
+  // avoiding full-history array allocation and O(N log N) sorting on busy 24h rooms.
+  const WINDOW_SIZE = 28;
+  const recent: number[] = []; // kept ascending so recent[0] is the smallest kept timestamp
+  let totalCount = 0;
+
+  const observeTimestamp = (ts: number) => {
+    totalCount += 1;
+    if (recent.length < WINDOW_SIZE) {
+      let lo = 0;
+      let hi = recent.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (recent[mid] <= ts) lo = mid + 1;
+        else hi = mid;
+      }
+      recent.splice(lo, 0, ts);
+      return;
+    }
+    if (ts <= recent[0]) return;
+    let lo = 1;
+    let hi = recent.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (recent[mid] <= ts) lo = mid + 1;
+      else hi = mid;
+    }
+    recent.splice(lo, 0, ts);
+    recent.shift();
+  };
+
   for (const thread of threads) {
-    timestamps.push(safeTimeMs(thread.root.createdAt, nowMs));
+    observeTimestamp(safeTimeMs(thread.root.createdAt, nowMs));
     for (const reply of thread.replies) {
-      timestamps.push(safeTimeMs(reply.createdAt, nowMs));
+      observeTimestamp(safeTimeMs(reply.createdAt, nowMs));
     }
     const rootVotes = getSlotVoteTimestamps(thread.root, nowMs);
     for (let i = 0; i < Math.min(rootVotes.length, 6); i++) {
-      timestamps.push(rootVotes[i]);
+      observeTimestamp(rootVotes[i]);
+    }
+    for (const opt of thread.pollOptions) {
+      const pollVotes = getSlotVoteTimestamps(opt, nowMs);
+      for (let i = 0; i < Math.min(pollVotes.length, 6); i++) {
+        observeTimestamp(pollVotes[i]);
+      }
     }
   }
 
-  if (timestamps.length < 4) {
+  if (totalCount < 4) {
     return { pace: "auto", ...FIXED_PACE_PARAMS.normal };
   }
 
-  timestamps.sort((a, b) => a - b);
-  // Look at the most recent 28 events to gauge current room tempo
-  const recent = timestamps.slice(-28);
   const gapsMin: number[] = [];
   for (let i = 1; i < recent.length; i++) {
     const gap = (recent[i] - recent[i - 1]) / MS_PER_MIN;
@@ -246,6 +283,8 @@ export function computeFlockThreadMetrics(
   let totalLikes = 0;
   let totalPollVotes = 0;
   let overflowMass = 0;
+  let overflowMaxSlot = 0;
+  let overflowTotal = 0;
 
   const ingestVotesForSlot = (slot: PublicSlotView, isPoll: boolean) => {
     const count = Math.max(0, slot.voteCount);
@@ -281,12 +320,12 @@ export function computeFlockThreadMetrics(
     }
 
     // Overflow older votes beyond the capped recentVoteAts list still contribute cumulative staying-power mass
+    // Track overflow counts in O(1) without allocating synthetic strings per overflow vote.
     const overflowCount = Math.max(0, count - knownCount);
     if (overflowCount > 0) {
       overflowMass += overflowCount * weight;
-      for (let i = 0; i < overflowCount; i++) {
-        uniqueAuthors.add(`overflow:${slot.id}:${i}`);
-      }
+      overflowMaxSlot = Math.max(overflowMaxSlot, overflowCount);
+      overflowTotal += overflowCount;
     }
   };
 
@@ -361,15 +400,17 @@ export function computeFlockThreadMetrics(
     }
   }
 
-  // Live typing / agent thinking boost
+  // Live typing / agent thinking boost (gentle heat nudge only — does not forge committed lastActivityMs)
   const liveSignals = (thread.liveTypingCount ?? 0) + (agentThinkingInThread ? 1 : 0);
   if (liveSignals > 0) {
-    heat += Math.min(2.5, liveSignals * 1.35);
-    lastActivityMs = Math.max(lastActivityMs, nowMs);
+    heat += Math.min(1.2, liveSignals * 0.75);
   }
 
   // Breadth multiplier rewards genuine multi-voice flocking over solo monologues
-  const breadth = 1 + 0.22 * Math.log(1 + uniqueAuthors.size);
+  const estimatedOverflowAuthors =
+    overflowTotal > 0 ? Math.max(overflowMaxSlot, Math.round(overflowTotal * 0.65)) : 0;
+  const effectiveUniqueAuthorsCount = uniqueAuthors.size + estimatedOverflowAuthors;
+  const breadth = 1 + 0.22 * Math.log(1 + effectiveUniqueAuthorsCount);
   heat *= breadth;
 
   // Popularity-stretched staying power half-life:
@@ -425,21 +466,23 @@ export function computeFlockThreadMetrics(
     totalLikes,
     totalPollVotes,
     replyCount: thread.replies.length,
-    uniqueAuthorsCount: uniqueAuthors.size,
+    uniqueAuthorsCount: effectiveUniqueAuthorsCount,
     recentParticipants,
   };
 }
 
 /**
- * Ranks threads by Flock Energy with optional hysteresis (previous order preserved
- * when two threads are within `hysteresisRatio` of each other to prevent jitter).
+ * Ranks threads by Flock Energy with deterministic adjacent-promotion hysteresis
+ * (preserving strict transitivity and giving `#1` Hero stronger inertia so the lead
+ * card never thrashes under live crowd bursts).
  */
 export function rankFlockThreads<T extends FlockThreadInput>(
   threads: readonly T[],
   nowMs: number,
   pace: FlockPace,
   previousOrder?: readonly string[],
-  hysteresisRatio = 0.08
+  hysteresisRatio = 0.08,
+  heroHysteresisRatio = 0.18
 ): { ranked: RankedFlockThread<T>[]; params: FlockPaceParams } {
   const params = resolveFlockPaceParams(threads, pace, nowMs);
   const scored: RankedFlockThread<T>[] = threads.map((thread) => ({
@@ -447,36 +490,111 @@ export function rankFlockThreads<T extends FlockThreadInput>(
     metrics: computeFlockThreadMetrics(thread, nowMs, params),
   }));
 
-  const prevIndex =
-    previousOrder && previousOrder.length > 0
-      ? new Map(previousOrder.map((id, idx) => [id, idx]))
-      : null;
-
-  scored.sort((a, b) => {
+  const compareStrict = (a: RankedFlockThread<T>, b: RankedFlockThread<T>): number => {
     const diff = b.metrics.energy - a.metrics.energy;
-    const maxE = Math.max(a.metrics.energy, b.metrics.energy, 0.01);
-    if (prevIndex && Math.abs(diff) / maxE < hysteresisRatio) {
-      const ia = prevIndex.get(a.thread.root.id) ?? Number.MAX_SAFE_INTEGER;
-      const ib = prevIndex.get(b.thread.root.id) ?? Number.MAX_SAFE_INTEGER;
-      if (ia !== ib) return ia - ib;
-    }
     if (Math.abs(diff) > 1e-6) return diff;
-    return b.metrics.lastActivityMs - a.metrics.lastActivityMs;
-  });
+    if (b.metrics.lastActivityMs !== a.metrics.lastActivityMs) {
+      return b.metrics.lastActivityMs - a.metrics.lastActivityMs;
+    }
+    return a.thread.root.id.localeCompare(b.thread.root.id);
+  };
 
-  return { ranked: scored, params };
+  if (
+    !previousOrder ||
+    previousOrder.length === 0 ||
+    (hysteresisRatio <= 0 && heroHysteresisRatio <= 0)
+  ) {
+    scored.sort(compareStrict);
+    return { ranked: scored, params };
+  }
+
+  const byId = new Map(scored.map((item) => [item.thread.root.id, item]));
+  const ordered: RankedFlockThread<T>[] = [];
+  const seen = new Set<string>();
+
+  for (const id of previousOrder) {
+    if (seen.has(id)) continue;
+    const item = byId.get(id);
+    if (item) {
+      ordered.push(item);
+      seen.add(id);
+    }
+  }
+
+  // Deterministic adjacent bubble-up promotion among surviving threads:
+  // item j overtakes j - 1 only when its energy exceeds j - 1 by the required margin.
+  for (let i = 1; i < ordered.length; i++) {
+    let j = i;
+    while (j > 0) {
+      const above = ordered[j - 1];
+      const curr = ordered[j];
+      const requiredMargin = j === 1 ? heroHysteresisRatio : hysteresisRatio;
+      const beatsMargin =
+        curr.metrics.energy > above.metrics.energy * (1 + requiredMargin) ||
+        (curr.metrics.energy <= 1e-6 &&
+          above.metrics.energy <= 1e-6 &&
+          compareStrict(curr, above) < 0);
+      if (!beatsMargin) break;
+      ordered[j - 1] = curr;
+      ordered[j] = above;
+      j -= 1;
+    }
+  }
+
+  // Insert brand-new threads at their natural energy position (still respecting Hero inertia
+  // when an existing `#1` Hero is already present).
+  const newThreads = scored.filter((item) => !seen.has(item.thread.root.id)).sort(compareStrict);
+  for (const incoming of newThreads) {
+    let insertAt = ordered.length;
+    for (let pos = 0; pos < ordered.length; pos++) {
+      const incumbent = ordered[pos];
+      if (pos === 0 && heroHysteresisRatio > 0) {
+        if (incoming.metrics.energy > incumbent.metrics.energy * (1 + heroHysteresisRatio)) {
+          insertAt = 0;
+          break;
+        }
+      } else if (compareStrict(incoming, incumbent) < 0) {
+        insertAt = pos;
+        break;
+      }
+    }
+    ordered.splice(insertAt, 0, incoming);
+  }
+
+  return { ranked: ordered, params };
 }
+
+const PULSE_COALESCE_WINDOW_MS = 120_000;
 
 /**
  * Builds the chronological Live Pulse rail from room posts, replies, likes,
- * poll votes, and revivals.
+ * poll votes, and revivals. Coalesces rapid like/poll bursts on the same thread
+ * within a rolling 2-minute window so crowd bursts never flush out posts & replies.
  */
 export function buildFlockPulseItems<T extends FlockThreadInput>(
   ranked: readonly RankedFlockThread<T>[],
   nowMs: number,
-  maxItems = 28
+  maxItems = 28,
+  params?: FlockPaceParams
 ): FlockPulseItem[] {
-  const items: FlockPulseItem[] = [];
+  const tauFastMin = params?.tauFastMin ?? FIXED_PACE_PARAMS.normal.tauFastMin;
+  const reviveAgeMs = tauFastMin * 2.0 * MS_PER_MIN;
+  const reviveRecentMs = tauFastMin * 0.85 * MS_PER_MIN;
+  // Bound candidate retention so huge 24h rooms skip ancient events before allocating
+  // FlockPulseItem objects or sorting full room history.
+  const keepLimit = Math.max(120, maxItems * 6);
+  const compactThreshold = keepLimit * 2;
+  let items: FlockPulseItem[] = [];
+  let minKeptTs = -Infinity;
+
+  const pushCandidate = (item: FlockPulseItem) => {
+    items.push(item);
+    if (items.length >= compactThreshold) {
+      items.sort((a, b) => b.timestampMs - a.timestampMs);
+      items = items.slice(0, keepLimit);
+      minKeptTs = items[items.length - 1]?.timestampMs ?? -Infinity;
+    }
+  };
 
   for (const { thread, metrics } of ranked) {
     const root = thread.root;
@@ -484,25 +602,27 @@ export function buildFlockPulseItems<T extends FlockThreadInput>(
     const rootSnippet = root.content.trim();
 
     // Root creation
-    items.push({
-      id: `post:${root.id}`,
-      kind: "post",
-      threadRootId: root.id,
-      slotId: root.id,
-      timestampMs: rootCreatedMs,
-      authorId: root.authorId ?? root.id,
-      displayName: root.displayName,
-      colorId: root.colorId,
-      avatarId: root.avatarId ?? null,
-      isAgent: root.isAgent,
-      snippet: rootSnippet,
-    });
+    if (rootCreatedMs >= minKeptTs) {
+      pushCandidate({
+        id: `post:${root.id}`,
+        kind: "post",
+        threadRootId: root.id,
+        slotId: root.id,
+        timestampMs: rootCreatedMs,
+        authorId: root.authorId ?? root.id,
+        displayName: root.displayName,
+        colorId: root.colorId,
+        avatarId: root.avatarId ?? null,
+        isAgent: root.isAgent,
+        snippet: rootSnippet,
+      });
+    }
 
     // Root redline edit
     if (root.editedAt) {
       const editMs = safeTimeMs(root.editedAt, rootCreatedMs);
-      if (editMs > rootCreatedMs + 15_000) {
-        items.push({
+      if (editMs > rootCreatedMs + 15_000 && editMs >= minKeptTs) {
+        pushCandidate({
           id: `edit:${root.id}:${editMs}`,
           kind: "edit",
           threadRootId: root.id,
@@ -522,9 +642,12 @@ export function buildFlockPulseItems<T extends FlockThreadInput>(
     for (const voter of root.voters ?? []) {
       if (!voter.votedAt) continue;
       const voteMs = safeTimeMs(voter.votedAt, rootCreatedMs);
+      if (voteMs < minKeptTs) continue;
       const isReviveEvent =
-        metrics.isRevived && voteMs - rootCreatedMs > 20 * MS_PER_MIN && nowMs - voteMs < 15 * MS_PER_MIN;
-      items.push({
+        metrics.isRevived &&
+        voteMs - rootCreatedMs > reviveAgeMs &&
+        nowMs - voteMs < reviveRecentMs;
+      pushCandidate({
         id: `like:${root.id}:${voter.authorId}:${voteMs}`,
         kind: isReviveEvent ? "revived" : "like",
         threadRootId: root.id,
@@ -545,7 +668,8 @@ export function buildFlockPulseItems<T extends FlockThreadInput>(
       for (const voter of opt.voters ?? []) {
         if (!voter.votedAt) continue;
         const voteMs = safeTimeMs(voter.votedAt, rootCreatedMs);
-        items.push({
+        if (voteMs < minKeptTs) continue;
+        pushCandidate({
           id: `poll:${opt.id}:${voter.authorId}:${voteMs}`,
           kind: "poll",
           threadRootId: root.id,
@@ -564,25 +688,31 @@ export function buildFlockPulseItems<T extends FlockThreadInput>(
     // Replies
     for (const reply of thread.replies) {
       const replyMs = safeTimeMs(reply.createdAt, rootCreatedMs);
-      const isReviveReply = metrics.isRevived && replyMs - rootCreatedMs > 25 * MS_PER_MIN;
-      items.push({
-        id: `reply:${reply.id}`,
-        kind: isReviveReply ? "revived" : "reply",
-        threadRootId: root.id,
-        slotId: reply.id,
-        timestampMs: replyMs,
-        authorId: reply.authorId ?? reply.id,
-        displayName: reply.displayName,
-        colorId: reply.colorId,
-        avatarId: reply.avatarId ?? null,
-        isAgent: reply.isAgent,
-        snippet: reply.content.trim(),
-      });
+      if (replyMs >= minKeptTs) {
+        const isReviveReply =
+          metrics.isRevived &&
+          replyMs - rootCreatedMs > reviveAgeMs &&
+          nowMs - replyMs < reviveRecentMs;
+        pushCandidate({
+          id: `reply:${reply.id}`,
+          kind: isReviveReply ? "revived" : "reply",
+          threadRootId: root.id,
+          slotId: reply.id,
+          timestampMs: replyMs,
+          authorId: reply.authorId ?? reply.id,
+          displayName: reply.displayName,
+          colorId: reply.colorId,
+          avatarId: reply.avatarId ?? null,
+          isAgent: reply.isAgent,
+          snippet: reply.content.trim(),
+        });
+      }
 
       for (const voter of reply.voters ?? []) {
         if (!voter.votedAt) continue;
         const voteMs = safeTimeMs(voter.votedAt, replyMs);
-        items.push({
+        if (voteMs < minKeptTs) continue;
+        pushCandidate({
           id: `like:${reply.id}:${voter.authorId}:${voteMs}`,
           kind: "like",
           threadRootId: root.id,
@@ -600,8 +730,36 @@ export function buildFlockPulseItems<T extends FlockThreadInput>(
   }
 
   items.sort((a, b) => b.timestampMs - a.timestampMs);
-  return items.slice(0, maxItems);
+
+  const coalesced: FlockPulseItem[] = [];
+  const activeBuckets = new Map<string, { item: FlockPulseItem; actors: Set<string> }>();
+
+  for (const item of items) {
+    if (item.kind === "like" || item.kind === "poll") {
+      const bucketKey = `${item.kind}:${item.threadRootId}`;
+      const existing = activeBuckets.get(bucketKey);
+      if (existing && existing.item.timestampMs - item.timestampMs <= PULSE_COALESCE_WINDOW_MS) {
+        existing.actors.add(item.authorId);
+        if (existing.actors.size > 1) {
+          existing.item.actorCount = existing.actors.size;
+        }
+        continue;
+      }
+      if (coalesced.length >= maxItems) continue;
+      const copy: FlockPulseItem = { ...item };
+      const actors = new Set<string>([item.authorId]);
+      activeBuckets.set(bucketKey, { item: copy, actors });
+      coalesced.push(copy);
+    } else {
+      if (coalesced.length >= maxItems) continue;
+      coalesced.push(item);
+    }
+  }
+
+  return coalesced;
 }
+
+const OPTIMISTIC_LOCAL_POST_PREFIX = "pending:";
 
 /**
  * Diffs previous vs next published slots to identify exact threads that just received
@@ -615,6 +773,16 @@ export function diffFlockActivity(
 
   const prevById = new Map(prevSlots.map((s) => [s.id, s]));
   const nextById = new Map(nextSlots.map((s) => [s.id, s]));
+
+  // Track optimistic local slots removed in this frame so server confirmation of the same
+  // post/reply does not emit a duplicate visual/audio burst.
+  const removedOptimisticMine = prevSlots.filter(
+    (slot) =>
+      slot.isMine &&
+      slot.id.startsWith(OPTIMISTIC_LOCAL_POST_PREFIX) &&
+      !nextById.has(slot.id)
+  );
+  const consumedOptimistic = new Set<string>();
 
   const resolveRootId = (slot: PublicSlotView): string => {
     let curr: PublicSlotView | undefined = slot;
@@ -640,8 +808,22 @@ export function diffFlockActivity(
 
     if (!prev) {
       if (isPoll) continue;
+      if (next.isMine && removedOptimisticMine.length > 0) {
+        const matched = removedOptimisticMine.find(
+          (opt) =>
+            !consumedOptimistic.has(opt.id) &&
+            opt.content === next.content &&
+            Boolean(opt.parentId) === Boolean(next.parentId)
+        );
+        if (matched) {
+          consumedOptimistic.add(matched.id);
+          continue;
+        }
+      }
       bursts.push({
         threadRootId: rootId,
+        slotId: next.id,
+        targetIsRoot: !next.parentId,
         kind: next.parentId ? "comment" : "post",
         count: 1,
         colorId: next.colorId,
@@ -658,7 +840,9 @@ export function diffFlockActivity(
       const newestVoter = next.voters?.[0];
       bursts.push({
         threadRootId: rootId,
-        kind: "like",
+        slotId: next.id,
+        targetIsRoot: !next.parentId,
+        kind: isPoll ? "poll" : "like",
         count: Math.min(voteDelta, 6),
         colorId: newestVoter?.colorId ?? next.colorId,
         authorId: newestVoter?.authorId,

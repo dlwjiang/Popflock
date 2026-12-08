@@ -1600,6 +1600,12 @@ export function HomeClient() {
               {isZh ? "价格方案" : "Pricing"}
             </Link>
             <Link
+              href="/flockDemo"
+              className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+            >
+              {isZh ? "群潮模式" : "Flock"}
+            </Link>
+            <Link
               href="/privacy"
               className="font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
             >

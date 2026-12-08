@@ -12,6 +12,12 @@ export default function sitemap(): MetadataRoute.Sitemap {
       priority: 1.0,
     },
     {
+      url: buildCanonicalUrl("/flockMath"),
+      lastModified,
+      changeFrequency: "monthly",
+      priority: 0.7,
+    },
+    {
       url: buildCanonicalUrl("/pricing"),
       lastModified,
       changeFrequency: "monthly",

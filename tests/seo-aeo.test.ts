@@ -139,25 +139,26 @@ describe("robots.ts & sitemap.ts crawl configuration", () => {
     expect(allDisallows).not.toContain("/amber-otter");
   });
 
-  it("emits canonical /, /pricing, /privacy, and /terms entries in sitemap()", () => {
+  it("emits canonical /, /flockMath, /pricing, /privacy, and /terms entries in sitemap()", () => {
     vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://popflock.example.com/");
     const entries = sitemap();
 
-    expect(entries).toHaveLength(4);
+    expect(entries).toHaveLength(5);
     expect(entries.map((entry) => entry.url)).toEqual([
       "https://popflock.example.com",
+      "https://popflock.example.com/flockMath",
       "https://popflock.example.com/pricing",
       "https://popflock.example.com/privacy",
       "https://popflock.example.com/terms",
     ]);
     expect(entries[0].priority).toBe(1.0);
-    expect(entries[1].priority).toBe(0.8);
-    expect(entries[2].priority).toBe(0.5);
+    expect(entries[1].priority).toBe(0.7);
+    expect(entries[2].priority).toBe(0.8);
     expect(entries[3].priority).toBe(0.5);
-    expect(entries[0].lastModified).toBeInstanceOf(Date);
-    expect(entries[1].lastModified).toBeInstanceOf(Date);
-    expect(entries[2].lastModified).toBeInstanceOf(Date);
-    expect(entries[3].lastModified).toBeInstanceOf(Date);
+    expect(entries[4].priority).toBe(0.5);
+    for (const entry of entries) {
+      expect(entry.lastModified).toBeInstanceOf(Date);
+    }
   });
 
   it("normalizes canonical site URLs cleanly with fallback", () => {

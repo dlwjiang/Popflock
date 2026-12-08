@@ -6,6 +6,7 @@ import {
   handleApiError,
   parseJsonBody,
   resolveRequestAuth,
+  withPinAttemptGuard,
 } from "@/lib/http";
 import {
   ApiError,
@@ -29,28 +30,13 @@ interface WebhookBody {
   listenMode?: unknown;
 }
 
-function enforceOptionalPinRateLimit(
-  req: Request,
-  slug: string,
-  pin?: string | null
-) {
-  if (pin && process.env.NODE_ENV !== "test") {
-    enforceRateLimit(
-      `pin:${getClientIp(req)}:${slug.toLowerCase()}`,
-      12,
-      60_000,
-      "PIN_RATE_LIMITED",
-      "Too many PIN attempts. Please wait a minute."
-    );
-  }
-}
-
 export async function GET(req: Request, { params }: RouteParams) {
   try {
     const { slug } = await params;
     const auth = await resolveRequestAuth(req);
-    enforceOptionalPinRateLimit(req, slug, auth.pin);
-    const webhook = await getAgentWebhookConfig(slug, auth);
+    const webhook = await withPinAttemptGuard(req, slug, auth.pin, () =>
+      getAgentWebhookConfig(slug, auth)
+    );
     return NextResponse.json(
       { slug, webhook },
       { status: 200, headers: { "Cache-Control": "no-store" } }
@@ -64,7 +50,6 @@ async function handleUpsert(req: Request, { params }: RouteParams) {
   try {
     const { slug } = await params;
     const auth = await resolveRequestAuth(req);
-    enforceOptionalPinRateLimit(req, slug, auth.pin);
     if (process.env.NODE_ENV !== "test") {
       enforceRateLimit(
         `webhook-config:${getClientIp(req)}:${slug.toLowerCase()}`,
@@ -93,11 +78,13 @@ async function handleUpsert(req: Request, { params }: RouteParams) {
       );
     }
 
-    const result = await configureAgentWebhook(slug, auth, {
-      url: rawUrl,
-      secret: rawSecret ?? undefined,
-      listenMode: body.listenMode as AgentListenMode | undefined,
-    });
+    const result = await withPinAttemptGuard(req, slug, auth.pin, () =>
+      configureAgentWebhook(slug, auth, {
+        url: rawUrl,
+        secret: rawSecret ?? undefined,
+        listenMode: body.listenMode as AgentListenMode | undefined,
+      })
+    );
 
     scheduleCacheSync(slug);
 
@@ -129,8 +116,9 @@ export async function DELETE(req: Request, { params }: RouteParams) {
   try {
     const { slug } = await params;
     const auth = await resolveRequestAuth(req);
-    enforceOptionalPinRateLimit(req, slug, auth.pin);
-    const result = await removeAgentWebhook(slug, auth);
+    const result = await withPinAttemptGuard(req, slug, auth.pin, () =>
+      removeAgentWebhook(slug, auth)
+    );
     if (result.removed) {
       scheduleCacheSync(slug);
     }

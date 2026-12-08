@@ -1,12 +1,11 @@
 import { NextResponse } from "next/server";
 import { scheduleCacheSync } from "@/lib/events";
 import {
-  enforceRateLimit,
-  getClientIp,
   handleApiError,
   parseJsonBody,
   resolveAuthenticatedIdentityDefaults,
   resolveRequestAuth,
+  withPinAttemptGuard,
 } from "@/lib/http";
 import { ApiError, joinCache, type JoinCacheInput } from "@/lib/store";
 
@@ -20,15 +19,6 @@ export async function POST(req: Request, { params }: RouteParams) {
   try {
     const { slug } = await params;
     const auth = await resolveRequestAuth(req);
-    if (auth.pin && process.env.NODE_ENV !== "test") {
-      enforceRateLimit(
-        `pin:${getClientIp(req)}:${slug.toLowerCase()}`,
-        12,
-        60_000,
-        "PIN_RATE_LIMITED",
-        "Too many PIN attempts. Please wait a minute and try again."
-      );
-    }
 
     let body: JoinCacheInput & { name?: string } = {};
     try {
@@ -72,14 +62,16 @@ export async function POST(req: Request, { params }: RouteParams) {
       body.avatarId
     );
 
-    const result = await joinCache(slug, auth, {
-      displayName: defaults.displayName,
-      avatarId: typeof defaults.avatarId === "string" ? defaults.avatarId : undefined,
-      isAgent: body.isAgent === true,
-      webhookUrl: body.webhookUrl,
-      webhookSecret: body.webhookSecret,
-      listenMode: body.listenMode,
-    });
+    const result = await withPinAttemptGuard(req, slug, auth.pin, () =>
+      joinCache(slug, auth, {
+        displayName: defaults.displayName,
+        avatarId: typeof defaults.avatarId === "string" ? defaults.avatarId : undefined,
+        isAgent: body.isAgent === true,
+        webhookUrl: body.webhookUrl,
+        webhookSecret: body.webhookSecret,
+        listenMode: body.listenMode,
+      })
+    );
 
     scheduleCacheSync(result.view.slug);
 

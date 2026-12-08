@@ -1120,36 +1120,64 @@ body {
   will-change: transform, opacity;
 }
 
+/* Colorless dual-layer water ripple originating from bottom-right */
 @keyframes flock-sound-wave-ring {
   0% {
-    opacity: 0.7;
-    transform: translate(-50%, -50%) scale(0.2);
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.06);
+  }
+  12% {
+    opacity: var(--ring-peak-opacity, 0.85);
+  }
+  58% {
+    opacity: calc(var(--ring-peak-opacity, 0.85) * 0.45);
   }
   100% {
     opacity: 0;
-    transform: translate(-50%, -50%) scale(3.2);
+    transform: translate(-50%, -50%) scale(1.25);
   }
 }
 
 .flock-sound-wave-ring {
-  animation: flock-sound-wave-ring 1.15s cubic-bezier(0.16, 1, 0.3, 1) var(--ring-delay, 0s)
+  background: radial-gradient(
+    circle,
+    transparent 56%,
+    rgba(24, 24, 27, 0.035) 64%,
+    rgba(24, 24, 27, 0.095) 69%,
+    rgba(255, 255, 255, 0.48) 71.5%,
+    rgba(24, 24, 27, 0.03) 75.5%,
+    transparent 82%
+  );
+  animation: flock-sound-wave-ring 1.35s cubic-bezier(0.16, 1, 0.3, 1) var(--ring-delay, 0s)
     forwards;
   will-change: transform, opacity;
+}
+
+[data-theme="dark"] .flock-sound-wave-ring {
+  background: radial-gradient(
+    circle,
+    transparent 56%,
+    rgba(0, 0, 0, 0.16) 64%,
+    rgba(255, 255, 255, 0.075) 69%,
+    rgba(255, 255, 255, 0.13) 71.5%,
+    rgba(255, 255, 255, 0.02) 75.5%,
+    transparent 82%
+  );
 }
 
 @keyframes flock-sound-eq-bar {
   0%,
   100% {
     transform: scaleY(0.35);
-    opacity: 0.55;
+    opacity: 0.45;
   }
   35% {
     transform: scaleY(1);
-    opacity: 1;
+    opacity: 0.85;
   }
   65% {
     transform: scaleY(0.55);
-    opacity: 0.8;
+    opacity: 0.65;
   }
 }
 
@@ -1161,37 +1189,78 @@ body {
 
 @keyframes flock-card-like-pulse {
   0% {
-    box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.28);
+    transform: translateY(0);
+    box-shadow: 0 0 0 0 rgba(24, 24, 27, 0);
   }
-  45% {
-    box-shadow: 0 0 0 6px rgba(225, 29, 72, 0.12);
+  35% {
+    transform: translateY(-1px);
+    box-shadow: 0 6px 18px -10px rgba(24, 24, 27, 0.11);
   }
   100% {
-    box-shadow: 0 0 0 0 rgba(225, 29, 72, 0);
+    transform: translateY(0);
+    box-shadow: 0 0 0 0 rgba(24, 24, 27, 0);
+  }
+}
+
+[data-theme="dark"] .flock-card-like-pulse {
+  animation-name: flock-card-like-pulse-dark;
+}
+
+@keyframes flock-card-like-pulse-dark {
+  0% {
+    transform: translateY(0);
+    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0);
+  }
+  35% {
+    transform: translateY(-1px);
+    box-shadow: 0 6px 20px -10px rgba(255, 255, 255, 0.08);
+  }
+  100% {
+    transform: translateY(0);
+    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0);
   }
 }
 
 .flock-card-like-pulse {
-  animation: flock-card-like-pulse 0.9s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: flock-card-like-pulse 0.85s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes flock-card-comment-pulse {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--pulse-color, var(--room-accent, #c85a32)) 32%, transparent);
-    transform: scale(1);
+    transform: translateY(0) scale(1);
+    box-shadow: 0 0 0 0 rgba(24, 24, 27, 0);
   }
-  28% {
-    box-shadow: 0 0 0 7px color-mix(in srgb, var(--pulse-color, var(--room-accent, #c85a32)) 14%, transparent);
-    transform: scale(1.008);
+  32% {
+    transform: translateY(-1.5px) scale(1.003);
+    box-shadow: 0 8px 22px -12px rgba(24, 24, 27, 0.13);
   }
   100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--pulse-color, var(--room-accent, #c85a32)) 0%, transparent);
-    transform: scale(1);
+    transform: translateY(0) scale(1);
+    box-shadow: 0 0 0 0 rgba(24, 24, 27, 0);
+  }
+}
+
+@keyframes flock-card-comment-pulse-dark {
+  0% {
+    transform: translateY(0) scale(1);
+    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0);
+  }
+  32% {
+    transform: translateY(-1.5px) scale(1.003);
+    box-shadow: 0 8px 24px -12px rgba(255, 255, 255, 0.09);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0);
   }
 }
 
 .flock-card-comment-pulse {
-  animation: flock-card-comment-pulse 1.05s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: flock-card-comment-pulse 1.15s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[data-theme="dark"] .flock-card-comment-pulse {
+  animation-name: flock-card-comment-pulse-dark;
 }
 
 @keyframes flock-pulse-entry {

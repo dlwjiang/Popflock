@@ -68,6 +68,18 @@ interface PortalFlight extends PortalJoinEvent {
   dx: number;
   dy: number;
 }
+import {
+  classifySyncHttpStatus,
+  createInitialRoomSyncState,
+  fetchWithTimeout,
+  parseRetryAfterMs,
+  pruneOptimisticMaps,
+  reduceRoomSync,
+  shouldBufferIncomingSnapshot,
+  type RoomConnectionHealth,
+  type RoomSyncEvent,
+  type RoomSyncState,
+} from "@/lib/room-sync";
 import { useAuth } from "@/lib/auth-context";
 import { getAvatarForAuthor } from "@/lib/avatars";
 import {
@@ -1156,7 +1168,7 @@ function useCacheRealtime(
   slug: string,
   storageMode: PublicCacheView["storageMode"] | null,
   hasPin: boolean,
-  refresh: () => Promise<PublicCacheView | null>,
+  refresh: () => void,
   onTyping?: (payload: TypingBroadcastPayload) => void
 ) {
   const onTypingRef = useRef(onTyping);
@@ -1167,13 +1179,14 @@ function useCacheRealtime(
     if (!storageMode) return;
     let disposed = false;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
     let lastVisibleRefreshAt = 0;
 
     const scheduleRefresh = () => {
       if (disposed || refreshTimer) return;
       refreshTimer = setTimeout(() => {
         refreshTimer = null;
-        void refresh();
+        if (!disposed) refresh();
       }, 140);
     };
     const refreshWhenVisible = () => {
@@ -1186,6 +1199,7 @@ function useCacheRealtime(
 
     let events: EventSource | null = null;
     let pushConnected = false;
+    let sseOpenedOnce = false;
     let lastPollAt = Date.now();
     let cleanupSupabase: (() => void) | null = null;
 
@@ -1228,6 +1242,11 @@ function useCacheRealtime(
       events = new EventSource(`/api/caches/${slug}/events`);
       events.addEventListener("open", () => {
         pushConnected = true;
+        if (sseOpenedOnce) {
+          // Reconnected after a drop: pull one coalesced snapshot to recover missed syncs
+          scheduleRefresh();
+        }
+        sseOpenedOnce = true;
       });
       events.addEventListener("error", () => {
         pushConnected = false;
@@ -1235,23 +1254,33 @@ function useCacheRealtime(
       events.addEventListener("sync", scheduleRefresh);
     }
 
-    const pollIfDue = () => {
-      if (document.visibilityState !== "visible") return;
-      const now = Date.now();
-      // When a live push channel (Supabase Realtime / SSE) is connected, back off safety polling to 15s
-      const minIntervalMs = pushConnected ? 15_000 : 4_000;
-      if (now - lastPollAt < minIntervalMs) return;
-      lastPollAt = now;
-      scheduleRefresh();
+    const scheduleNextPoll = () => {
+      if (disposed) return;
+      // Jitter ±15% around 4s tick so rooms sharing a network never synchronize polls
+      const delayMs = Math.round(4_000 * (0.85 + Math.random() * 0.3));
+      pollTimer = setTimeout(() => {
+        pollTimer = null;
+        if (disposed) return;
+        if (document.visibilityState === "visible") {
+          const now = Date.now();
+          // When a live push channel (Supabase Realtime / SSE) is connected, back off safety polling to ~15s
+          const minIntervalMs = pushConnected ? 15_000 : 4_000;
+          if (now - lastPollAt >= minIntervalMs) {
+            lastPollAt = now;
+            scheduleRefresh();
+          }
+        }
+        scheduleNextPoll();
+      }, delayMs);
     };
 
     document.addEventListener("visibilitychange", refreshWhenVisible);
     window.addEventListener("focus", refreshWhenVisible);
-    const poll = setInterval(pollIfDue, 4_000);
+    scheduleNextPoll();
     return () => {
       disposed = true;
       sendTypingImplRef.current = null;
-      clearInterval(poll);
+      if (pollTimer) clearTimeout(pollTimer);
       if (refreshTimer) clearTimeout(refreshTimer);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
       window.removeEventListener("focus", refreshWhenVisible);
@@ -1338,6 +1367,16 @@ function CacheRoomContent({
   const popTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
   const [sortMode, setSortMode] = useState<SortMode>("recent");
   const [flockMode, setFlockMode] = useState(false);
+  const flockModeRef = useRef(false);
+  flockModeRef.current = flockMode;
+  const [connectionHealth, setConnectionHealth] = useState<RoomConnectionHealth>("live");
+  const syncStateRef = useRef<RoomSyncState>(
+    createInitialRoomSyncState(
+      typeof document !== "undefined" && document.visibilityState === "hidden"
+    )
+  );
+  const syncRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncUnmountedRef = useRef(false);
   const threadSectionRefs = useRef(new Map<string, HTMLElement>());
   const threadFlipAnimsRef = useRef(new Map<string, Animation>());
   const pendingFlipRef = useRef<Map<string, { top: number; bottom: number }> | null>(null);
@@ -1555,11 +1594,10 @@ function CacheRoomContent({
       .filter((slot) => slot.isPublished && !isPollOptionContent(slot.content))
       .map((slot) => slot.id);
     const seen = seenPostIdsRef.current;
-    if (!seen) {
-      seenPostIdsRef.current = new Set(postIds);
-    } else {
+    const nextSeen = new Set(postIds);
+    seenPostIdsRef.current = nextSeen;
+    if (seen) {
       const entering = postIds.filter((id) => !seen.has(id));
-      for (const id of entering) seen.add(id);
       if (entering.length) {
         setPoppingIds((current) => new Set([...current, ...entering]));
         const timer = setTimeout(() => {
@@ -1710,14 +1748,18 @@ function CacheRoomContent({
   const confirmRoomView = useCallback((next: PublicCacheView, bumpMutation = true) => {
     processIncomingRoomActivity(next);
 
+    const currentView = currentViewRef.current;
     if (
-      !bumpMutation &&
-      currentViewRef.current &&
-      !focusedPostIdRef.current &&
-      typeof window !== "undefined" &&
-      window.scrollY > 240
+      currentView &&
+      shouldBufferIncomingSnapshot({
+        bumpMutation,
+        hasCurrentView: true,
+        hasFocusedPost: Boolean(focusedPostIdRef.current),
+        flockMode: flockModeRef.current,
+        scrollY: typeof window !== "undefined" ? window.scrollY : 0,
+      })
     ) {
-      const existingIds = new Set(currentViewRef.current.slots.map((s) => s.id));
+      const existingIds = new Set(currentView.slots.map((s) => s.id));
       const newRoots = next.slots.filter(
         (s) =>
           s.isPublished &&
@@ -1762,16 +1804,27 @@ function CacheRoomContent({
       roomRevisionRef.current++;
       lastSyncedJsonRef.current = JSON.stringify(next);
     }
+    const activeSlotIds = new Set(next.slots.map((slot) => slot.id));
+    pruneOptimisticMaps(
+      localToServerIdRef.current,
+      postKeysRef.current,
+      activeSlotIds,
+      pendingRoomUpdatesRef.current.length > 0
+    );
     publishRoomView();
   }, [publishRoomView, processIncomingRoomActivity]);
 
   const buildAuthHeaders = useCallback(
-    (overridePin?: string): HeadersInit => {
+    (overridePin?: string, opts?: { omitPinIfTokenAuthorized?: boolean }): HeadersInit => {
       const creds = loadCacheCredentials(slug);
       const headers: Record<string, string> = {};
       if (creds.authorToken) headers["X-Author-Token"] = creds.authorToken;
       if (creds.hostToken) headers["X-Host-Token"] = creds.hostToken;
-      const pin = overridePin ?? creds.pin;
+      const hasEstablishedToken = Boolean(
+        creds.hostToken || (creds.authorToken && confirmedViewRef.current?.me)
+      );
+      const pin =
+        overridePin ?? (opts?.omitPinIfTokenAuthorized && hasEstablishedToken ? undefined : creds.pin);
       if (pin) headers["X-Cache-Pin"] = pin;
       return headers;
     },
@@ -1789,17 +1842,21 @@ function CacheRoomContent({
         try {
           const prefName = loadPreferredName();
           const prefAvatar = loadPreferredAvatar();
-          const joinRes = await fetch(`/api/caches/${slug}/join`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              ...buildAuthHeaders(overridePin),
+          const joinRes = await fetchWithTimeout(
+            `/api/caches/${slug}/join`,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                ...buildAuthHeaders(overridePin),
+              },
+              body: JSON.stringify({
+                displayName: prefName || undefined,
+                avatarId: prefAvatar || undefined,
+              }),
             },
-            body: JSON.stringify({
-              displayName: prefName || undefined,
-              avatarId: prefAvatar || undefined,
-            }),
-          });
+            10_000
+          );
           if (!joinRes.ok) return false;
           const joined = (await joinRes.json()) as {
             authorToken?: string;
@@ -1831,59 +1888,226 @@ function CacheRoomContent({
     [slug, buildAuthHeaders, publishRoomView]
   );
 
+  const pendingInitialSyncOptsRef = useRef<{
+    autoJoin?: boolean;
+    candidateHostToken?: string;
+  } | null>(null);
+  const executeRoomReadRef = useRef<
+    ((opts?: {
+      overridePin?: string;
+      autoJoin?: boolean;
+      candidateHostToken?: string;
+      managedByMachine?: boolean;
+    }) => Promise<PublicCacheView | null>) | null
+  >(null);
+
+  const clearSyncRetryTimer = useCallback(() => {
+    if (syncRetryTimerRef.current) {
+      clearTimeout(syncRetryTimerRef.current);
+      syncRetryTimerRef.current = null;
+    }
+  }, []);
+
+  const dispatchSyncEvent = useCallback(
+    (event: RoomSyncEvent) => {
+      if (syncUnmountedRef.current) return;
+      const transition = reduceRoomSync(syncStateRef.current, event);
+      syncStateRef.current = transition.state;
+      setConnectionHealth((curr) =>
+        curr === transition.state.health ? curr : transition.state.health
+      );
+
+      if (transition.effect.type === "fetch") {
+        clearSyncRetryTimer();
+        const pendingInit = !confirmedViewRef.current ? pendingInitialSyncOptsRef.current : null;
+        void executeRoomReadRef.current?.({
+          ...(pendingInit ?? {}),
+          managedByMachine: true,
+        });
+      } else if (transition.effect.type === "schedule_retry") {
+        clearSyncRetryTimer();
+        syncRetryTimerRef.current = setTimeout(() => {
+          syncRetryTimerRef.current = null;
+          dispatchSyncEvent({ type: "RETRY_TIMER_FIRED", nowMs: Date.now() });
+        }, transition.effect.delayMs);
+      } else if (event.type === "FETCH_FAILED_TERMINAL") {
+        clearSyncRetryTimer();
+      }
+    },
+    [clearSyncRetryTimer]
+  );
+
+  const requestBackgroundSync = useCallback(
+    (force = false) => {
+      dispatchSyncEvent({ type: "REQUEST_SYNC", nowMs: Date.now(), force });
+    },
+    [dispatchSyncEvent]
+  );
+
+  // Sync machine visibility + unmount cleanup (lives independently of status === "ready")
+  useEffect(() => {
+    syncUnmountedRef.current = false;
+    const onVisibilityChange = () => {
+      dispatchSyncEvent({
+        type: "VISIBILITY_CHANGED",
+        hidden: document.visibilityState === "hidden",
+        nowMs: Date.now(),
+      });
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      syncUnmountedRef.current = true;
+      clearSyncRetryTimer();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [dispatchSyncEvent, clearSyncRetryTimer]);
+
   const syncViewFromServer = useCallback(
     async (opts?: {
       overridePin?: string;
       autoJoin?: boolean;
       candidateHostToken?: string;
+      managedByMachine?: boolean;
     }): Promise<PublicCacheView | null> => {
-      if (pendingRoomUpdatesRef.current.length) return null;
+      const hasInteractiveOpts = Boolean(
+        opts?.overridePin || opts?.candidateHostToken || opts?.autoJoin
+      );
+      if (opts?.autoJoin || opts?.candidateHostToken) {
+        pendingInitialSyncOptsRef.current = {
+          autoJoin: opts.autoJoin,
+          candidateHostToken: opts.candidateHostToken,
+        };
+      }
+
+      // Route routine background refreshes through the single-flight coalescing state machine
+      if (!opts?.managedByMachine && !hasInteractiveOpts) {
+        requestBackgroundSync(false);
+        return null;
+      }
+
+      if (pendingRoomUpdatesRef.current.length) {
+        if (opts?.managedByMachine) {
+          syncStateRef.current = {
+            ...syncStateRef.current,
+            inFlight: false,
+            pendingRefresh: true,
+          };
+        }
+        return null;
+      }
+
+      if (!opts?.managedByMachine) {
+        clearSyncRetryTimer();
+        syncStateRef.current = {
+          ...syncStateRef.current,
+          inFlight: true,
+          pendingRefresh: false,
+          dirtyWhileHidden: false,
+        };
+      }
+
       const readSeq = ++readSeqRef.current;
       const revision = roomRevisionRef.current;
       const isStaleRead = () =>
+        syncUnmountedRef.current ||
         readSeq !== readSeqRef.current ||
         revision !== roomRevisionRef.current ||
         pendingRoomUpdatesRef.current.length > 0;
+
+      const releaseStaleSlot = () => {
+        if (syncStateRef.current.inFlight) {
+          syncStateRef.current = {
+            ...syncStateRef.current,
+            inFlight: false,
+          };
+        }
+      };
+
       try {
         const sentCreds = loadCacheCredentials(slug);
-        const headers = new Headers(buildAuthHeaders(opts?.overridePin));
+        const omitPinOnRoutineRead = !opts?.overridePin;
+        const headers = new Headers(
+          buildAuthHeaders(opts?.overridePin, {
+            omitPinIfTokenAuthorized: omitPinOnRoutineRead,
+          })
+        );
+        const sentPinHeader = headers.has("X-Cache-Pin");
         if (opts?.candidateHostToken) {
           headers.set("X-Host-Token", opts.candidateHostToken);
         }
-        const res = await fetch(`/api/caches/${slug}`, {
-          headers,
-          cache: "no-store",
-        });
-        if (isStaleRead()) return null;
-
-        if (res.status === 404) {
-          lastSyncedJsonRef.current = null;
-          clearCacheCredentials(slug);
-          setStatus("not_found");
+        const res = await fetchWithTimeout(
+          `/api/caches/${slug}`,
+          {
+            headers,
+            cache: "no-store",
+          },
+          12_000
+        );
+        if (isStaleRead()) {
+          releaseStaleSlot();
           return null;
         }
 
-        if (res.status === 401) {
+        const outcome = classifySyncHttpStatus(res.status);
+
+        if (outcome === "not_found") {
           lastSyncedJsonRef.current = null;
+          pendingInitialSyncOptsRef.current = null;
+          clearCacheCredentials(slug);
+          setStatus("not_found");
+          dispatchSyncEvent({ type: "FETCH_FAILED_TERMINAL" });
+          return null;
+        }
+
+        if (outcome === "pin_required") {
+          // If we omitted the stored PIN in favor of an author/host token that turned out stale,
+          // retry once with the stored PIN before clearing it and prompting the user.
+          if (!sentPinHeader && !opts?.overridePin && sentCreds.pin) {
+            releaseStaleSlot();
+            return syncViewFromServer({
+              ...opts,
+              overridePin: sentCreds.pin,
+              managedByMachine: false,
+            });
+          }
+          lastSyncedJsonRef.current = null;
+          pendingInitialSyncOptsRef.current = null;
           if (opts?.overridePin) {
             setPinError(true);
           } else {
             clearCachePin(slug);
           }
           setStatus("pin_required");
+          dispatchSyncEvent({ type: "FETCH_FAILED_TERMINAL" });
           return null;
         }
 
-        if (!res.ok) {
+        if (outcome === "transient" || outcome === "terminal_error") {
+          const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"));
           const errData = await res.json().catch(() => ({}));
-          if (isStaleRead()) return null;
-          setErrorMsg(apiMessage(errData, ["Could not load flock.", "无法加载此快闪群。"]));
-          setStatus("error");
+          if (isStaleRead()) {
+            releaseStaleSlot();
+            return null;
+          }
+          // Never tear down an already-mounted live display on transient 429/5xx;
+          // retry in the background with capped jittered backoff instead.
+          if (!confirmedViewRef.current) {
+            setErrorMsg(apiMessage(errData, ["Could not load flock.", "无法加载此快闪群。"]));
+            setStatus("error");
+          }
+          dispatchSyncEvent({
+            type: "FETCH_FAILED_TRANSIENT",
+            nowMs: Date.now(),
+            retryAfterMs,
+          });
           return null;
         }
 
         const rawJson = await res.text();
-        if (isStaleRead()) return null;
+        if (isStaleRead()) {
+          releaseStaleSlot();
+          return null;
+        }
 
         // Skip JSON parsing, state cloning, and full-feed re-render when background poll returns identical data
         if (
@@ -1893,11 +2117,17 @@ function CacheRoomContent({
           rawJson === lastSyncedJsonRef.current &&
           confirmedViewRef.current
         ) {
+          // Restore ready state & live connection health even on an identical recovery payload
+          setStatus("ready");
+          dispatchSyncEvent({ type: "FETCH_SUCCEEDED", nowMs: Date.now() });
           return confirmedViewRef.current;
         }
 
         const data = JSON.parse(rawJson) as PublicCacheView;
-        if (isStaleRead()) return null;
+        if (isStaleRead()) {
+          releaseStaleSlot();
+          return null;
+        }
 
         if (opts?.overridePin) {
           saveCacheCredentials(slug, { pin: opts.overridePin });
@@ -1916,7 +2146,8 @@ function CacheRoomContent({
             ]);
             // If this browser already had a valid local host token, re-sync with it instead of dropping host UI.
             if (sentCreds.hostToken && sentCreds.hostToken !== opts.candidateHostToken) {
-              return syncViewFromServer({ autoJoin: opts.autoJoin });
+              releaseStaleSlot();
+              return syncViewFromServer({ autoJoin: opts.autoJoin, managedByMachine: false });
             }
           }
         }
@@ -1939,6 +2170,7 @@ function CacheRoomContent({
           clearCacheCredentialField(slug, "hostToken");
         }
 
+        pendingInitialSyncOptsRef.current = null;
         lastSyncedJsonRef.current = rawJson;
         confirmRoomView(data, false);
         setStatus("ready");
@@ -1953,16 +2185,36 @@ function CacheRoomContent({
           void ensureJoined(opts?.overridePin);
         }
 
+        dispatchSyncEvent({ type: "FETCH_SUCCEEDED", nowMs: Date.now() });
         return data;
       } catch {
-        if (isStaleRead()) return null;
-        setErrorMsg(["Network error loading flock.", "网络连接失败，无法加载此快闪群。"]);
-        setStatus((curr) => (curr === "ready" ? curr : "error"));
+        if (isStaleRead()) {
+          releaseStaleSlot();
+          return null;
+        }
+        if (!confirmedViewRef.current) {
+          setErrorMsg(["Network error loading flock.", "网络连接失败，无法加载此快闪群。"]);
+          setStatus("error");
+        }
+        dispatchSyncEvent({
+          type: "FETCH_FAILED_TRANSIENT",
+          nowMs: Date.now(),
+        });
         return null;
       }
     },
-    [slug, buildAuthHeaders, confirmRoomView, ensureJoined, showToast]
+    [
+      slug,
+      buildAuthHeaders,
+      clearSyncRetryTimer,
+      confirmRoomView,
+      dispatchSyncEvent,
+      ensureJoined,
+      requestBackgroundSync,
+      showToast,
+    ]
   );
+  executeRoomReadRef.current = syncViewFromServer;
 
   const handleIncomingTyping = useCallback((payload: TypingBroadcastPayload) => {
     const myAuthorId = currentViewRef.current?.me?.slotId ?? null;
@@ -1973,7 +2225,7 @@ function CacheRoomContent({
     slug,
     status === "ready" ? view?.storageMode ?? null : null,
     view?.hasPin ?? false,
-    syncViewFromServer,
+    requestBackgroundSync,
     handleIncomingTyping
   );
 
@@ -2242,22 +2494,39 @@ function CacheRoomContent({
       pendingRoomUpdatesRef.current.push(apply);
       publishRoomView();
 
-      const completion = roomQueueRef.current.then(async () => {
-        const confirmed = confirmedViewRef.current;
-        const result = confirmed && (await request(confirmed));
-        pendingRoomUpdatesRef.current.shift();
-        if (result) {
-          confirmRoomView(result);
-        } else {
-          publishRoomView();
-          if (!pendingRoomUpdatesRef.current.length) void syncViewFromServer();
-        }
-        return Boolean(result);
-      });
-      roomQueueRef.current = completion.then(() => {});
+      const completion = roomQueueRef.current
+        .catch(() => {})
+        .then(async () => {
+          let result: PublicCacheView | null = null;
+          try {
+            const confirmed = confirmedViewRef.current;
+            result = confirmed ? await request(confirmed) : null;
+          } catch {
+            result = null;
+          } finally {
+            pendingRoomUpdatesRef.current.shift();
+          }
+
+          if (result) {
+            confirmRoomView(result);
+            if (!pendingRoomUpdatesRef.current.length && syncStateRef.current.pendingRefresh) {
+              requestBackgroundSync(false);
+            }
+          } else {
+            publishRoomView();
+            if (!pendingRoomUpdatesRef.current.length) {
+              requestBackgroundSync(true);
+            }
+          }
+          return Boolean(result);
+        });
+      roomQueueRef.current = completion.then(
+        () => {},
+        () => {}
+      );
       return completion;
     },
-    [publishRoomView, confirmRoomView, syncViewFromServer]
+    [publishRoomView, confirmRoomView, requestBackgroundSync]
   );
 
   useEffect(() => {
@@ -2313,11 +2582,15 @@ function CacheRoomContent({
       const fallback = messages[action];
       try {
         const creating = action === "create";
-        const res = await fetch(`/api/caches/${slug}/${creating ? "posts" : "slot"}`, {
-          method: creating ? "POST" : "PUT",
-          headers: { "Content-Type": "application/json", ...buildAuthHeaders() },
-          body: JSON.stringify(body),
-        });
+        const res = await fetchWithTimeout(
+          `/api/caches/${slug}/${creating ? "posts" : "slot"}`,
+          {
+            method: creating ? "POST" : "PUT",
+            headers: { "Content-Type": "application/json", ...buildAuthHeaders() },
+            body: JSON.stringify(body),
+          },
+          15_000
+        );
         const data = await res.json();
         if (!res.ok) {
           if (res.status === 403 && data?.code === "INVALID_AUTHOR_TOKEN") {
@@ -2351,11 +2624,15 @@ function CacheRoomContent({
             form.append("height", String(item.height));
             if (item.alt) form.append("alt", item.alt);
 
-            const res = await fetch(`/api/caches/${slug}/media`, {
-              method: "POST",
-              headers: buildAuthHeaders(),
-              body: form,
-            });
+            const res = await fetchWithTimeout(
+              `/api/caches/${slug}/media`,
+              {
+                method: "POST",
+                headers: buildAuthHeaders(),
+                body: form,
+              },
+              25_000
+            );
             const data = await res.json();
             if (!res.ok || !data?.attachment) {
               throw apiMessage(data, fallback);
@@ -2960,14 +3237,18 @@ function CacheRoomContent({
             }
           }
           try {
-            const res = await fetch(`/api/caches/${slug}/vote`, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                ...buildAuthHeaders(),
+            const res = await fetchWithTimeout(
+              `/api/caches/${slug}/vote`,
+              {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  ...buildAuthHeaders(),
+                },
+                body: JSON.stringify({ targetSlotId: resolvedTargetId }),
               },
-              body: JSON.stringify({ targetSlotId: resolvedTargetId }),
-            });
+              10_000
+            );
             const data = await res.json();
             if (!res.ok) {
               if (res.status === 403 && data?.code === "INVALID_AUTHOR_TOKEN") {
@@ -3012,14 +3293,18 @@ function CacheRoomContent({
             ...(resolvedUnhideId !== undefined ? { unhideSlotId: resolvedUnhideId } : {}),
           };
           try {
-            const res = await fetch(`/api/caches/${slug}/host`, {
-              method: "PATCH",
-              headers: {
-                "Content-Type": "application/json",
-                ...buildAuthHeaders(),
+            const res = await fetchWithTimeout(
+              `/api/caches/${slug}/host`,
+              {
+                method: "PATCH",
+                headers: {
+                  "Content-Type": "application/json",
+                  ...buildAuthHeaders(),
+                },
+                body: JSON.stringify(outboundPatch),
               },
-              body: JSON.stringify(outboundPatch),
-            });
+              12_000
+            );
             const data = await res.json();
             if (!res.ok) {
               if (data?.code === "PRO_REQUIRED") {
@@ -3555,33 +3840,46 @@ function CacheRoomContent({
     [participants, selectedAuthorId]
   );
 
-  const handleSetFlockMode = useCallback((next: boolean) => {
-    setFlockMode(next);
-    if (typeof window === "undefined") return;
-    try {
-      const url = new URL(window.location.href);
+  const handleSetFlockMode = useCallback(
+    (next: boolean) => {
+      flockModeRef.current = next;
+      setFlockMode(next);
       if (next) {
-        url.searchParams.set("view", "flock");
-      } else {
-        url.searchParams.delete("view");
+        flushBufferedView(false);
       }
-      window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
-    } catch {
-      // Ignore history API restrictions
-    }
-  }, []);
+      if (typeof window === "undefined") return;
+      try {
+        const url = new URL(window.location.href);
+        if (next) {
+          url.searchParams.set("view", "flock");
+        } else {
+          url.searchParams.delete("view");
+        }
+        window.history.replaceState(
+          window.history.state,
+          "",
+          `${url.pathname}${url.search}${url.hash}`
+        );
+      } catch {
+        // Ignore history API restrictions
+      }
+    },
+    [flushBufferedView]
+  );
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
       const params = new URLSearchParams(window.location.search);
       if (params.get("view") === "flock" && !initialThreadId) {
+        flockModeRef.current = true;
         setFlockMode(true);
+        flushBufferedView(false);
       }
     } catch {
       // Ignore malformed query string
     }
-  }, [initialThreadId]);
+  }, [initialThreadId, flushBufferedView]);
 
   const activeSort = sortMode;
   const handleSortChange = useCallback(
@@ -4464,13 +4762,29 @@ function CacheRoomContent({
   if (status === "error" || !view) {
     return (
       <div className="flex min-h-dvh flex-col items-center justify-center px-5 text-center">
-        <p className="text-sm font-medium text-red-600 dark:text-red-400">{errorMsg?.[isZh ? 1 : 0] ?? (isZh ? "加载快闪群失败。" : "Error loading flock.")}</p>
-        <Link
-          href="/"
-          className="mt-4 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-4 py-2 text-xs font-medium"
-        >
-          {isZh ? "返回首页" : "Return Home"}
-        </Link>
+        <p className="text-sm font-medium text-red-600 dark:text-red-400">
+          {errorMsg?.[isZh ? 1 : 0] ?? (isZh ? "加载快闪群失败。" : "Error loading flock.")}
+        </p>
+        {connectionHealth === "reconnecting" && (
+          <p className="mt-1.5 text-xs text-[var(--ink-muted)]">
+            {isZh ? "正在自动重试连接…" : "Retrying automatically…"}
+          </p>
+        )}
+        <div className="mt-4 flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => void syncViewFromServer({ autoJoin: true })}
+            className="rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)] px-4 py-2 text-xs font-medium text-[var(--ink-primary)] transition hover:bg-[var(--bg-subtle)]"
+          >
+            {isZh ? "立即重试" : "Retry now"}
+          </button>
+          <Link
+            href="/"
+            className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-4 py-2 text-xs font-medium text-[var(--ink-secondary)]"
+          >
+            {isZh ? "返回首页" : "Return Home"}
+          </Link>
+        </div>
       </div>
     );
   }

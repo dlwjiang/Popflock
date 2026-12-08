@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  computeDensitySoftening,
   computeJoinSoundSpec,
   createJoinSoundEngine,
+  D_MAJOR_PENTATONIC_HZ,
   MAX_RESUME_FRESHNESS_MS,
+  MAX_STEREO_PAN,
+  MIN_FLOCK_SOUND_INTERVAL_MS,
+  MIN_HERO_SOUND_INTERVAL_MS,
   MIN_JOIN_SOUND_INTERVAL_MS,
+  MIN_REVIVE_SOUND_INTERVAL_MS,
   PENTATONIC_SEMITONE_STEPS,
+  type MinimalAudioBufferSourceNode,
   type MinimalAudioContext,
   type MinimalAudioParam,
   type MinimalFilterNode,
@@ -130,7 +137,7 @@ describe("join sound synthesis & autoplay safety", () => {
 
   it("schedules pop + two harmonic notes with finite start/stop times on a running context", async () => {
     const mock = makeMockAudioContext({ initialState: "running" });
-    let clock = 1000;
+    const clock = 1000;
     const engine = createJoinSoundEngine({
       createContext: () => mock.ctx,
       now: () => clock,
@@ -237,5 +244,210 @@ describe("join sound synthesis & autoplay safety", () => {
     clock += MIN_JOIN_SOUND_INTERVAL_MS + 10;
     expect(await engine.play({ variant: "comment", isAgent: true })).toBe(true);
     expect(mock.oscillators.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("throttles rapid repeated Flock like/comment bursts using MIN_FLOCK_SOUND_INTERVAL_MS", async () => {
+    const mock = makeMockAudioContext({ initialState: "running" });
+    let clock = 12_000;
+    const engine = createJoinSoundEngine({
+      createContext: () => mock.ctx,
+      now: () => clock,
+    });
+
+    expect(await engine.play({ variant: "like" })).toBe(true);
+    clock += MIN_JOIN_SOUND_INTERVAL_MS + 20;
+    // Still inside 320ms Flock cooldown for repeated likes
+    expect(await engine.play({ variant: "like" })).toBe(false);
+    // Once MIN_FLOCK_SOUND_INTERVAL_MS elapses, next like chime plays cleanly
+    clock += MIN_FLOCK_SOUND_INTERVAL_MS;
+    expect(await engine.play({ variant: "like" })).toBe(true);
+  });
+
+  it("synthesizes poll, post, revive, hero, and whoosh variants all harmonized in D Major Pentatonic", async () => {
+    const likeSpec = computeJoinSoundSpec({ variant: "like" });
+    const pollSpec = computeJoinSoundSpec({ variant: "poll" });
+    const postSpec = computeJoinSoundSpec({ variant: "post" });
+    const reviveSpec = computeJoinSoundSpec({ variant: "revive" });
+    const heroSpec = computeJoinSoundSpec({ variant: "hero" });
+    const whooshSpec = computeJoinSoundSpec({ variant: "whoosh" });
+
+    // All tonal Flock sounds stay inside D Major Pentatonic (F#5->B5 for like, D5->A5 for poll, D4->A4->D5 for revive/hero)
+    expect(likeSpec.notes[0].freqHz).toBeCloseTo(D_MAJOR_PENTATONIC_HZ.Fs5, 2);
+    expect(likeSpec.notes[1].freqHz).toBeCloseTo(D_MAJOR_PENTATONIC_HZ.B5, 2);
+    expect(pollSpec.notes[0].freqHz).toBeCloseTo(D_MAJOR_PENTATONIC_HZ.D5, 2);
+    expect(pollSpec.notes[0].decaySec).toBeLessThan(0.08); // dry tactile wood click
+    expect(postSpec.pop.endHz).toBeLessThan(postSpec.pop.startHz); // downward felt thump
+    expect(reviveSpec.notes).toHaveLength(3);
+    expect(reviveSpec.lowpassEndHz).toBeGreaterThan(reviveSpec.lowpassHz);
+    expect(heroSpec.notes).toHaveLength(3);
+    expect(heroSpec.notes[0].attackSec).toBeGreaterThanOrEqual(0.03); // slow singing-bowl attack
+    expect(whooshSpec.noiseBrush).toBeDefined();
+
+    // Verify long cooldowns on rare transitions (revive & hero)
+    const mock = makeMockAudioContext({ initialState: "running" });
+    let clock = 20_000;
+    const engine = createJoinSoundEngine({
+      createContext: () => mock.ctx,
+      now: () => clock,
+    });
+    expect(await engine.play({ variant: "revive" })).toBe(true);
+    clock += MIN_REVIVE_SOUND_INTERVAL_MS - 100;
+    expect(await engine.play({ variant: "revive" })).toBe(false);
+    clock += 150;
+    expect(await engine.play({ variant: "revive" })).toBe(true);
+
+    clock += MIN_JOIN_SOUND_INTERVAL_MS + 10;
+    expect(await engine.play({ variant: "hero" })).toBe(true);
+    clock += MIN_HERO_SOUND_INTERVAL_MS - 100;
+    expect(await engine.play({ variant: "hero" })).toBe(false);
+    clock += 150;
+    expect(await engine.play({ variant: "hero" })).toBe(true);
+  });
+
+  it("softens gain and lowpass cutoff smoothly as rolling 3-second density rises", () => {
+    const calm = computeDensitySoftening(1);
+    const moderate = computeDensitySoftening(6);
+    const storm = computeDensitySoftening(16);
+
+    expect(calm.gainScale).toBe(1);
+    expect(calm.cutoffScale).toBe(1);
+    expect(moderate.gainScale).toBeLessThan(1);
+    expect(moderate.cutoffScale).toBeLessThan(1);
+    expect(storm.gainScale).toBeGreaterThanOrEqual(0.58);
+    expect(storm.gainScale).toBeLessThan(moderate.gainScale);
+    expect(storm.cutoffScale).toBeGreaterThanOrEqual(0.66);
+    expect(storm.cutoffScale).toBeLessThan(moderate.cutoffScale);
+  });
+
+  it("routes through StereoPannerNode clamped to MAX_STEREO_PAN when available", async () => {
+    const mock = makeMockAudioContext({ initialState: "running" });
+    const panParams: Array<Array<[string, number, number]>> = [];
+    mock.ctx.createStereoPanner = () => {
+      const p = makeParam();
+      panParams.push(p.calls);
+      return { pan: p, connect: () => {} };
+    };
+    const engine = createJoinSoundEngine({
+      createContext: () => mock.ctx,
+      now: () => 50_000,
+    });
+    expect(await engine.play({ variant: "poll", pan: 0.95 })).toBe(true);
+    expect(panParams).toHaveLength(1);
+    expect(panParams[0][0][1]).toBeCloseTo(MAX_STEREO_PAN, 4);
+  });
+
+  it("drops ambient chimes without piling up resume() calls while AudioContext is suspended", async () => {
+    let resolveResume!: () => void;
+    let state: AudioContextState = "suspended";
+    let resumeCalls = 0;
+    const base = makeMockAudioContext({ initialState: "suspended" });
+    const ctx: MinimalAudioContext = {
+      ...base.ctx,
+      get state() {
+        return state;
+      },
+      resume() {
+        resumeCalls += 1;
+        return new Promise<void>((resolve) => {
+          resolveResume = () => {
+            state = "running";
+            resolve();
+          };
+        });
+      },
+    };
+
+    const engine = createJoinSoundEngine({
+      createContext: () => ctx,
+      now: () => 10_000,
+    });
+
+    // Fire 1,000 ambient chime requests while resume() is pending — only 1 resume() may be issued
+    const pendingPlays = Array.from({ length: 1_000 }, () => engine.play({ variant: "like" }));
+    expect(resumeCalls).toBe(1);
+
+    resolveResume();
+    await Promise.all(pendingPlays);
+    expect(resumeCalls).toBe(1);
+  });
+
+  it("caches pink noise buffers across whooshes and disconnects audio nodes on ended", async () => {
+    let bufferAllocations = 0;
+    let disconnectCount = 0;
+    const sources: Array<{ onended?: (() => void) | null }> = [];
+    const base = makeMockAudioContext({ initialState: "running" });
+
+    const ctx: MinimalAudioContext = {
+      ...base.ctx,
+      sampleRate: 44100,
+      createGain() {
+        return {
+          gain: makeParam(),
+          connect: () => {},
+          disconnect: () => {
+            disconnectCount += 1;
+          },
+        };
+      },
+      createBiquadFilter() {
+        return {
+          type: "lowpass",
+          frequency: makeParam(),
+          Q: makeParam(),
+          connect: () => {},
+          disconnect: () => {
+            disconnectCount += 1;
+          },
+        };
+      },
+      createOscillator() {
+        const osc: MinimalOscillatorNode = {
+          type: "sine",
+          frequency: makeParam(),
+          connect: () => {},
+          disconnect: () => {
+            disconnectCount += 1;
+          },
+          start: () => {},
+          stop: () => {},
+        };
+        sources.push(osc);
+        return osc;
+      },
+      createBuffer(_ch, len) {
+        bufferAllocations += 1;
+        const arr = new Float32Array(len);
+        return { getChannelData: () => arr };
+      },
+      createBufferSource() {
+        const src: MinimalAudioBufferSourceNode = {
+          buffer: null,
+          connect: () => {},
+          disconnect: () => {
+            disconnectCount += 1;
+          },
+          start: () => {},
+          stop: () => {},
+        };
+        sources.push(src);
+        return src;
+      },
+    };
+
+    let clock = 10_000;
+    const engine = createJoinSoundEngine({
+      createContext: () => ctx,
+      now: () => clock,
+    });
+
+    expect(await engine.play({ variant: "whoosh" })).toBe(true);
+    clock += 5_000;
+    expect(await engine.play({ variant: "whoosh" })).toBe(true);
+    // Second whoosh reused the cached pink-noise AudioBuffer
+    expect(bufferAllocations).toBe(1);
+
+    // Firing onended on the tracked source disposes the voice's nodes
+    for (const s of sources) s.onended?.();
+    expect(disconnectCount).toBeGreaterThan(0);
   });
 });

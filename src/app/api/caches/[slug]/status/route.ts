@@ -2,10 +2,10 @@ import { NextResponse } from "next/server";
 import { scheduleCacheSync } from "@/lib/events";
 import {
   enforceRateLimit,
-  getClientIp,
   handleApiError,
   parseJsonBody,
   resolveRequestAuth,
+  withPinAttemptGuard,
 } from "@/lib/http";
 import { ApiError, updateAgentStatus } from "@/lib/store";
 import type { AgentListenMode } from "@/lib/types";
@@ -28,15 +28,6 @@ export async function POST(req: Request, { params }: RouteParams) {
     const { slug } = await params;
     const auth = await resolveRequestAuth(req);
     if (process.env.NODE_ENV !== "test") {
-      if (auth.pin) {
-        enforceRateLimit(
-          `pin:${getClientIp(req)}:${slug.toLowerCase()}`,
-          12,
-          60_000,
-          "PIN_RATE_LIMITED",
-          "Too many PIN attempts. Please wait a minute."
-        );
-      }
       if (auth.authorToken) {
         enforceRateLimit(
           `agent-status:${slug.toLowerCase()}:${auth.authorToken.slice(0, 12)}`,
@@ -74,12 +65,19 @@ export async function POST(req: Request, { params }: RouteParams) {
       );
     }
 
-    const result = await updateAgentStatus(slug, auth, {
-      state: body.state as "thinking" | "listening" | "idle",
-      replyToPostId: body.replyToPostId ?? undefined,
-      ttlSeconds: body.ttlSeconds,
-      listenMode: body.listenMode as AgentListenMode | undefined,
-    });
+    const replyToPostId = body.replyToPostId ?? undefined;
+    const ttlSeconds = body.ttlSeconds;
+    const state = body.state as "thinking" | "listening" | "idle";
+    const listenMode = body.listenMode as AgentListenMode | undefined;
+
+    const result = await withPinAttemptGuard(req, slug, auth.pin, () =>
+      updateAgentStatus(slug, auth, {
+        state,
+        replyToPostId,
+        ttlSeconds,
+        listenMode,
+      })
+    );
 
     scheduleCacheSync(result.slug);
 
