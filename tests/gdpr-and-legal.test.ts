@@ -19,6 +19,7 @@ import {
   saveStoredConsent,
 } from "@/lib/consent";
 import { readCacheMedia, uploadCacheMedia } from "@/lib/media-store";
+import { hashSecret } from "@/lib/crypto";
 import {
   createCache,
   createPost,
@@ -26,6 +27,7 @@ import {
   exportUserData,
   getCacheView,
   getUserProfile,
+  recordMediaUpload,
   toggleVote,
   updateUserBilling,
   upsertUserProfile,
@@ -308,6 +310,15 @@ describe("Store GDPR exportUserData & deleteUserData", () => {
     const attachment = await uploadCacheMedia(created.slug, TINY_PNG, {
       width: 1,
       height: 1,
+    });
+    await recordMediaUpload({
+      id: attachment.id,
+      cacheSlug: created.slug,
+      uploaderTokenHash: hashSecret(created.authorToken),
+      mime: attachment.mime,
+      sizeBytes: attachment.sizeBytes ?? TINY_PNG.byteLength,
+      slotId: null,
+      createdAt: new Date().toISOString(),
     });
     const post = await createPost(
       created.slug,

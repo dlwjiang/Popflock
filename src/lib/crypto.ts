@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
+import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "crypto";
 
 export function generateToken(): string {
   return randomBytes(24).toString("base64url");
@@ -8,10 +8,55 @@ export function hashSecret(secret: string): string {
   return createHash("sha256").update(secret, "utf8").digest("hex");
 }
 
-export function hashPin(slug: string, pin: string): string {
+function getPinPepper(): string {
+  return (
+    process.env.POPFLOCK_PIN_PEPPER?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    ""
+  );
+}
+
+function legacyHashPinV1(slug: string, pin: string): string {
   return createHash("sha256")
     .update(`geocache-pin:v1:${slug}:${pin.trim()}`, "utf8")
     .digest("hex");
+}
+
+export function hashPin(slug: string, pin: string): string {
+  const normalizedPin = pin.trim();
+  const cost = process.env.NODE_ENV === "test" ? 1024 : 16384;
+  const salt = randomBytes(16).toString("hex");
+  const pepper = getPinPepper();
+  const material = `geocache-pin:v2:${slug}:${pepper}:${normalizedPin}`;
+  const derived = scryptSync(material, salt, 32, { N: cost, r: 8, p: 1 }).toString("hex");
+  return `v2:${cost}:${salt}:${derived}`;
+}
+
+export function verifyPinHash(slug: string, pin: string, storedHash: string | null | undefined): boolean {
+  if (!storedHash) return false;
+  const normalizedPin = pin.trim();
+  if (!normalizedPin) return false;
+
+  if (storedHash.startsWith("v2:")) {
+    const parts = storedHash.split(":");
+    if (parts.length !== 4) return false;
+    const cost = Number.parseInt(parts[1], 10);
+    const salt = parts[2];
+    const expectedHex = parts[3];
+    if (!Number.isFinite(cost) || cost < 1024 || cost > 65536 || !salt || !expectedHex) {
+      return false;
+    }
+    const pepper = getPinPepper();
+    const material = `geocache-pin:v2:${slug}:${pepper}:${normalizedPin}`;
+    try {
+      const derived = scryptSync(material, salt, 32, { N: cost, r: 8, p: 1 }).toString("hex");
+      return safeHashEqual(derived, expectedHex);
+    } catch {
+      return false;
+    }
+  }
+
+  return safeHashEqual(legacyHashPinV1(slug, normalizedPin), storedHash);
 }
 
 export function safeHashEqual(hashA: string | null | undefined, hashB: string | null | undefined): boolean {

@@ -4,9 +4,12 @@ import {
   MAX_INBOX_LIMIT,
   MAX_INBOX_WAIT_SECONDS,
 } from "@/lib/agent-inbox";
+import { hashSecret } from "@/lib/crypto";
 import { scheduleCacheSync, subscribeCacheEvents } from "@/lib/events";
 import {
+  acquireConcurrencySlot,
   enforceRateLimit,
+  getClientIp,
   handleApiError,
   resolveRequestAuth,
   withPinAttemptGuard,
@@ -14,6 +17,7 @@ import {
 import { getSiteUrl } from "@/lib/site";
 import { ApiError, getAgentInbox, getRoomPollMarker } from "@/lib/store";
 import type { AgentListenMode } from "@/lib/types";
+import { normalizeSlug } from "@/lib/words";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -121,6 +125,8 @@ function createSyncWatcher(slug: string): SyncWatcher {
 
 export async function GET(req: Request, { params }: RouteParams) {
   let watcher: SyncWatcher | null = null;
+  let releaseIpPollSlot: (() => void) | null = null;
+  let releaseTokenPollSlot: (() => void) | null = null;
   try {
     const { slug } = await params;
     const auth = await resolveRequestAuth(req);
@@ -137,15 +143,34 @@ export async function GET(req: Request, { params }: RouteParams) {
     );
     const mode = parseModeParam(url.searchParams.get("mode"));
     const origin = getSiteUrl();
+    const ip = getClientIp(req);
+    const canonicalSlug = normalizeSlug(slug) || slug.trim().toLowerCase();
 
     if (process.env.NODE_ENV !== "test") {
+      enforceRateLimit(
+        `inbox:ip:${ip}`,
+        180,
+        60_000,
+        "INBOX_RATE_LIMITED",
+        "Too many inbox polls from this network. Pass ?wait=25 to long-poll efficiently."
+      );
       if (auth.authorToken) {
         enforceRateLimit(
-          `inbox:${slug.toLowerCase()}:${auth.authorToken.slice(0, 12)}`,
+          `inbox:${canonicalSlug}:${hashSecret(auth.authorToken).slice(0, 16)}`,
           90,
           60_000,
           "INBOX_RATE_LIMITED",
           "Too many inbox polls. Pass ?wait=25 to long-poll efficiently."
+        );
+      }
+    }
+
+    if (waitSeconds > 0 && !req.signal.aborted) {
+      releaseIpPollSlot = acquireConcurrencySlot(`inbox-wait:ip:${ip}`, 20);
+      if (auth.authorToken) {
+        releaseTokenPollSlot = acquireConcurrencySlot(
+          `inbox-wait:tok:${canonicalSlug}:${hashSecret(auth.authorToken).slice(0, 16)}`,
+          2
         );
       }
     }
@@ -261,5 +286,7 @@ export async function GET(req: Request, { params }: RouteParams) {
     return handleApiError(err);
   } finally {
     watcher?.close();
+    releaseTokenPollSlot?.();
+    releaseIpPollSlot?.();
   }
 }

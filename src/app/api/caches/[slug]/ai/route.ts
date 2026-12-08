@@ -2,11 +2,13 @@ import { NextResponse } from "next/server";
 import { isAiConfigured, runAiOrganize } from "@/lib/ai";
 import { scheduleCacheSync } from "@/lib/events";
 import {
-  enforceRateLimit,
+  assertSameOriginForCookieMutation,
+  enforceDistributedRateLimit,
   getClientIp,
   handleApiError,
   parseJsonBody,
   resolveRequestAuth,
+  withPinAttemptGuard,
 } from "@/lib/http";
 import { FREE_AI_CALLS_PER_FLOCK } from "@/lib/plans";
 import { packAiRecaps } from "@/lib/recaps";
@@ -28,15 +30,81 @@ const ALLOWED_MODES = new Set<AiOrganizeMode>([
   "handoff",
 ]);
 
+const DAY_WINDOW_MS = 24 * 60 * 60 * 1000;
+const ANON_DAILY_AI_CAP = 25;
+const PRO_DAILY_AI_CAP = 200;
+const DEFAULT_GLOBAL_DAILY_AI_CAP = 2000;
+
+const REFUNDABLE_AI_ERROR_CODES = new Set([
+  "AI_UNAVAILABLE",
+  "AI_RATE_LIMITED",
+  "AI_UPSTREAM_REJECTED",
+]);
+
 interface RouteParams {
   params: Promise<{ slug: string }>;
 }
 
+function getUtcDayKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function getGlobalDailyAiCap(): number {
+  const raw = Number.parseInt(process.env.POPFLOCK_DAILY_AI_CAP ?? "", 10);
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_GLOBAL_DAILY_AI_CAP;
+}
+
+function getAnonDailyAiCap(): number {
+  const raw = Number.parseInt(process.env.POPFLOCK_ANON_DAILY_AI_CAP ?? "", 10);
+  return Number.isFinite(raw) && raw > 0 ? raw : ANON_DAILY_AI_CAP;
+}
+
+function captureVisibleSlotSnapshot(view: PublicCacheView): Map<string, string> {
+  const snapshot = new Map<string, string>();
+  for (const slot of view.slots) {
+    if (slot.isPublished && !slot.isHidden && !slot.isMasked) {
+      snapshot.set(slot.id, slot.content);
+    }
+  }
+  return snapshot;
+}
+
+function isPreIncludedContentStillVisible(
+  freshView: PublicCacheView,
+  preSnapshot: ReadonlyMap<string, string>
+): boolean {
+  const freshById = new Map(freshView.slots.map((slot) => [slot.id, slot]));
+  for (const [slotId, originalContent] of preSnapshot) {
+    const freshSlot = freshById.get(slotId);
+    if (
+      !freshSlot ||
+      !freshSlot.isPublished ||
+      freshSlot.isHidden ||
+      freshSlot.isMasked ||
+      freshSlot.content !== originalContent
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function POST(req: Request, { params }: RouteParams) {
   try {
-    if (process.env.NODE_ENV !== "test") {
-      enforceRateLimit(
-        `ai:${getClientIp(req)}`,
+    const { slug } = await params;
+    const auth = await resolveRequestAuth(req);
+    assertSameOriginForCookieMutation(req, {
+      hasExplicitToken: Boolean(auth.authorToken || auth.hostToken),
+    });
+
+    const ip = getClientIp(req);
+    const enforceCaps =
+      process.env.NODE_ENV !== "test" ||
+      process.env.POPFLOCK_ENFORCE_AI_CAPS_IN_TEST === "1";
+
+    if (enforceCaps) {
+      await enforceDistributedRateLimit(
+        `ai:min:${ip}`,
         15,
         60_000,
         "AI_RATE_LIMITED",
@@ -44,8 +112,6 @@ export async function POST(req: Request, { params }: RouteParams) {
       );
     }
 
-    const { slug } = await params;
-    const auth = await resolveRequestAuth(req);
     const body = await parseJsonBody<{
       mode?: AiOrganizeMode;
       customPrompt?: unknown;
@@ -61,7 +127,13 @@ export async function POST(req: Request, { params }: RouteParams) {
       body.mode && ALLOWED_MODES.has(body.mode) ? body.mode : "organize";
     const locale: "en" | "zh" = body.locale === "zh" ? "zh" : "en";
 
-    const cacheResult = await getCacheView(slug, auth, { freshPlan: true });
+    const cacheResult = await withPinAttemptGuard(
+      req,
+      slug,
+      auth.pin,
+      () => getCacheView(slug, auth, { freshPlan: true }),
+      { isRejectedResult: (res) => res.status === "pin_required" }
+    );
     if (cacheResult.status === "not_found") {
       throw new ApiError(404, "NOT_FOUND", "Flock not found.");
     }
@@ -78,12 +150,41 @@ export async function POST(req: Request, { params }: RouteParams) {
       );
     }
 
-    const preHiddenCount = cacheResult.view.hiddenCount;
+    const aiConfigured = isAiConfigured();
+    if (aiConfigured && enforceCaps) {
+      const dayKey = getUtcDayKey();
+      if (auth.userId) {
+        await enforceDistributedRateLimit(
+          `ai:day:${dayKey}:user:${auth.userId}`,
+          PRO_DAILY_AI_CAP,
+          DAY_WINDOW_MS,
+          "AI_DAILY_LIMIT_REACHED",
+          "Daily AI Recap fair-use limit reached for this account. Please try again tomorrow."
+        );
+      } else {
+        await enforceDistributedRateLimit(
+          `ai:day:${dayKey}:anon:${ip}`,
+          getAnonDailyAiCap(),
+          DAY_WINDOW_MS,
+          "AI_DAILY_LIMIT_REACHED",
+          "Daily guest AI limit reached on this network — sign in free to continue."
+        );
+      }
+      await enforceDistributedRateLimit(
+        `ai:day:${dayKey}:global`,
+        getGlobalDailyAiCap(),
+        DAY_WINDOW_MS,
+        "AI_CAPACITY_LIMIT",
+        "Popflock AI Recap is temporarily at daily capacity. Please try again tomorrow."
+      );
+    }
+
+    const preVisibleSnapshot = captureVisibleSlotSnapshot(cacheResult.view);
     const aiLimit = cacheResult.view.aiCallsLimit;
     let consumedCall = false;
     let latestAiCallsUsed = cacheResult.view.aiCallsUsed ?? 0;
 
-    if (isAiConfigured() && aiLimit !== null) {
+    if (aiConfigured && aiLimit !== null) {
       const quota = await consumeCacheAiCall(slug, aiLimit);
       if (!quota.allowed) {
         throw new ApiError(
@@ -105,7 +206,13 @@ export async function POST(req: Request, { params }: RouteParams) {
         locale
       );
     } catch (err) {
-      if (consumedCall) {
+      // Only refund when the request failed before billable generation (pre-dispatch or explicit 4xx rejection).
+      // Do not refund on timeouts or ambiguous 5xx failures where OpenAI may have already billed tokens.
+      if (
+        consumedCall &&
+        err instanceof ApiError &&
+        REFUNDABLE_AI_ERROR_CODES.has(err.code)
+      ) {
         await refundCacheAiCall(slug).catch(() => {});
       }
       throw err;
@@ -126,13 +233,15 @@ export async function POST(req: Request, { params }: RouteParams) {
     const shouldPublish = body.pinResult !== false;
     let didPin = false;
     if (shouldPublish) {
-      // Re-verify visibility state hasn't changed while the AI request was in flight
+      // Re-verify that none of the posts included in the AI input were hidden, edited, or erased while in flight.
       const fresh = await getCacheView(slug, auth);
       if (
         fresh.status === "ok" &&
-        fresh.view.hiddenCount === preHiddenCount
+        isPreIncludedContentStillVisible(fresh.view, preVisibleSnapshot)
       ) {
-        const existingRecaps = fresh.view.aiRecaps ?? (fresh.view.pinnedAiSummary ? [fresh.view.pinnedAiSummary] : []);
+        const existingRecaps =
+          fresh.view.aiRecaps ??
+          (fresh.view.pinnedAiSummary ? [fresh.view.pinnedAiSummary] : []);
         const packed = packAiRecaps([summary, ...existingRecaps]);
         updatedView = await updateHostSettings(slug, auth, {
           pinnedAiSummary: packed,

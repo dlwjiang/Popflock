@@ -1,11 +1,16 @@
 import { after, NextResponse } from "next/server";
+import { hashSecret } from "@/lib/crypto";
 import { scheduleCacheSync } from "@/lib/events";
 import { sanitizeAttachments } from "@/lib/media-store";
 import {
+  assertSameOriginForCookieMutation,
+  enforceRateLimit,
+  getClientIp,
   handleApiError,
   parseJsonBody,
   resolveAuthenticatedIdentityDefaults,
   resolveRequestAuth,
+  withPinAttemptGuard,
 } from "@/lib/http";
 import { getSiteUrl } from "@/lib/site";
 import {
@@ -25,7 +30,25 @@ export async function POST(req: Request, { params }: RouteParams) {
   try {
     const { slug } = await params;
     const auth = await resolveRequestAuth(req);
+    assertSameOriginForCookieMutation(req, {
+      hasExplicitToken: Boolean(auth.authorToken || auth.hostToken),
+    });
+
+    if (process.env.NODE_ENV !== "test") {
+      enforceRateLimit(`posts:ip:${getClientIp(req)}`, 120, 60_000);
+      if (auth.authorToken) {
+        enforceRateLimit(`posts:tok:${hashSecret(auth.authorToken).slice(0, 16)}`, 30, 60_000);
+      }
+    }
+
     const body = await parseJsonBody<Partial<CreatePostInput>>(req);
+    if (
+      process.env.NODE_ENV !== "test" &&
+      typeof body.webhookUrl === "string" &&
+      body.webhookUrl.trim().length > 0
+    ) {
+      enforceRateLimit(`webhook-cfg:ip:${getClientIp(req)}`, 20, 60_000);
+    }
     if (
       body.parentId !== undefined &&
       body.parentId !== null &&
@@ -76,20 +99,22 @@ export async function POST(req: Request, { params }: RouteParams) {
     const sanitizedAttachments =
       body.attachments !== undefined ? sanitizeAttachments(body.attachments) : undefined;
 
-    const result = await createPost(slug, auth, {
-      content: typeof body.content === "string" ? body.content : "",
-      parentId: typeof body.parentId === "string" ? body.parentId : null,
-      pollOptions: Array.isArray(body.pollOptions)
-        ? body.pollOptions.filter((v): v is string => typeof v === "string")
-        : undefined,
-      attachments: sanitizedAttachments,
-      displayName: defaults.displayName,
-      avatarId: typeof defaults.avatarId === "string" ? defaults.avatarId : undefined,
-      isAgent: body.isAgent === true,
-      webhookUrl: body.webhookUrl,
-      webhookSecret: body.webhookSecret,
-      listenMode: body.listenMode,
-    });
+    const result = await withPinAttemptGuard(req, slug, auth.pin, () =>
+      createPost(slug, auth, {
+        content: typeof body.content === "string" ? body.content : "",
+        parentId: typeof body.parentId === "string" ? body.parentId : null,
+        pollOptions: Array.isArray(body.pollOptions)
+          ? body.pollOptions.filter((v): v is string => typeof v === "string")
+          : undefined,
+        attachments: sanitizedAttachments,
+        displayName: defaults.displayName,
+        avatarId: typeof defaults.avatarId === "string" ? defaults.avatarId : undefined,
+        isAgent: body.isAgent === true,
+        webhookUrl: body.webhookUrl,
+        webhookSecret: body.webhookSecret,
+        listenMode: body.listenMode,
+      })
+    );
 
     scheduleCacheSync(result.view.slug);
 

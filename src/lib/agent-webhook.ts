@@ -21,6 +21,8 @@ export const MAX_ROOM_AUTOMATED_STREAK = 6;
 export const MAX_WEBHOOKS_PER_POST = 5;
 export const WEBHOOK_TIMEOUT_MS = 5_000;
 const WEBHOOK_RATE_LIMIT_MAX = 20;
+const WEBHOOK_ROOM_RATE_LIMIT_MAX = 40;
+const WEBHOOK_HOST_RATE_LIMIT_MAX = 60;
 const WEBHOOK_RATE_LIMIT_WINDOW_MS = 60_000;
 
 export interface ResolvedIpAddress {
@@ -75,9 +77,12 @@ function getWebhookRuntime(): WebhookRuntime {
 
 const webhookDeliveryBuckets = new Map<string, { count: number; resetAt: number }>();
 
-function checkWebhookDeliveryRateLimit(bucketKey: string): boolean {
+function checkWebhookDeliveryRateLimit(
+  bucketKey: string,
+  maxAllowed = WEBHOOK_RATE_LIMIT_MAX
+): boolean {
   const now = Date.now();
-  if (webhookDeliveryBuckets.size > 2048) {
+  if (webhookDeliveryBuckets.size > 4096) {
     for (const [k, v] of webhookDeliveryBuckets) {
       if (v.resetAt <= now) webhookDeliveryBuckets.delete(k);
     }
@@ -90,7 +95,7 @@ function checkWebhookDeliveryRateLimit(bucketKey: string): boolean {
     });
     return true;
   }
-  if (existing.count >= WEBHOOK_RATE_LIMIT_MAX) {
+  if (existing.count >= maxAllowed) {
     return false;
   }
   existing.count += 1;
@@ -330,6 +335,12 @@ export async function validateAndResolveWebhookUrl(
     throw new WebhookValidationError(
       "INVALID_WEBHOOK_URL",
       "webhookUrl cannot include embedded credentials."
+    );
+  }
+  if (!runtime.allowInsecure && parsed.port && parsed.port !== "443") {
+    throw new WebhookValidationError(
+      "WEBHOOK_PORT_FORBIDDEN",
+      "webhookUrl must use standard HTTPS port 443."
     );
   }
 
@@ -621,8 +632,12 @@ export async function dispatchAgentWebhooks(
         };
       }
 
-      const rateKey = `${slug}:${listener.authorTokenHash}`;
-      if (!checkWebhookDeliveryRateLimit(rateKey)) {
+      const rateKey = `listener:${slug}:${listener.authorTokenHash}`;
+      const roomRateKey = `room:${slug}`;
+      if (
+        !checkWebhookDeliveryRateLimit(rateKey, WEBHOOK_RATE_LIMIT_MAX) ||
+        !checkWebhookDeliveryRateLimit(roomRateKey, WEBHOOK_ROOM_RATE_LIMIT_MAX)
+      ) {
         return {
           authorTokenHash: listener.authorTokenHash,
           url,
@@ -648,6 +663,16 @@ export async function dispatchAgentWebhooks(
           url,
           delivered: false,
           skippedReason: "ssrf_blocked",
+        };
+      }
+
+      const hostRateKey = `host:${validated.hostname.toLowerCase()}`;
+      if (!checkWebhookDeliveryRateLimit(hostRateKey, WEBHOOK_HOST_RATE_LIMIT_MAX)) {
+        return {
+          authorTokenHash: listener.authorTokenHash,
+          url,
+          delivered: false,
+          skippedReason: "rate_limited",
         };
       }
 

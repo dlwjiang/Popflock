@@ -1,13 +1,15 @@
 import { NextResponse } from "next/server";
-import { handleApiError } from "@/lib/http";
+import { handleApiError, readBoundedTextBody } from "@/lib/http";
 import {
   ApiError,
   findUserProfileByStripeCustomerId,
   findUserProfileByStripeSubscriptionId,
   getUserProfile,
+  recordStripeWebhookEventIfFresh,
   updateUserBilling,
 } from "@/lib/store";
 import {
+  cancelSubscription,
   extractStripeId,
   getStripeProPriceId,
   getStripeWebhookSecret,
@@ -24,6 +26,7 @@ import {
 
 export const dynamic = "force-dynamic";
 
+const MAX_STRIPE_WEBHOOK_BYTES = 256 * 1024;
 const PRO_SUBSCRIPTION_STATUSES = new Set(["active", "trialing", "past_due"]);
 
 function isPopflockCheckoutSession(session: StripeCheckoutSession): boolean {
@@ -104,7 +107,10 @@ async function syncFromSubscriptionObject(
   });
 }
 
-async function handleCheckoutSessionFulfillment(session: StripeCheckoutSession) {
+async function handleCheckoutSessionFulfillment(
+  session: StripeCheckoutSession,
+  prefetchedSub?: StripeSubscription | null
+) {
   // Ignore Checkout Sessions belonging to other apps on a shared Stripe account.
   if (!isPopflockCheckoutSession(session)) {
     return;
@@ -126,27 +132,35 @@ async function handleCheckoutSessionFulfillment(session: StripeCheckoutSession) 
   if (!userId) return;
 
   if (subscriptionId) {
-    try {
-      const sub = await retrieveSubscription(subscriptionId);
-      await syncFromSubscriptionObject(sub, userId);
-      return;
-    } catch {
-      // Fall through to direct activation if subscription fetch fails temporarily.
-    }
+    // Never grant unverified Pro entitlements without a confirmed Stripe subscription record;
+    // any transient fetch failure bubbles up as 5xx so Stripe retries cleanly.
+    const sub = prefetchedSub ?? (await retrieveSubscription(subscriptionId));
+    await syncFromSubscriptionObject(sub, userId);
+    return;
   }
 
   await updateUserBilling(userId, {
     plan: "pro",
     stripeCustomerId: customerId,
-    stripeSubscriptionId: subscriptionId,
+    stripeSubscriptionId: null,
     subscriptionStatus: "active",
   });
 }
 
 async function handleRiskRevocation(
   obj: Record<string, unknown>,
-  reasonStatus: string
+  reasonStatus: string,
+  options?: { cancelActiveSubscription?: boolean }
 ) {
+  const metadata =
+    obj.metadata && typeof obj.metadata === "object"
+      ? (obj.metadata as Record<string, unknown>)
+      : null;
+  const appTag = typeof metadata?.app === "string" ? metadata.app.trim() : "";
+  if (appTag && appTag !== POPFLOCK_STRIPE_APP_TAG) {
+    return;
+  }
+
   let customerId = extractStripeId(obj.customer);
   const chargeId =
     extractStripeId(obj.charge) ||
@@ -164,10 +178,36 @@ async function handleRiskRevocation(
   const userId = await resolveUserId({ customerId });
   if (!userId) return;
 
+  const existingProfile = await getUserProfile(userId);
+  if (options?.cancelActiveSubscription && existingProfile?.stripeSubscriptionId) {
+    await cancelSubscription(existingProfile.stripeSubscriptionId).catch(() => {});
+  }
+
   await updateUserBilling(userId, {
     plan: "free",
     subscriptionStatus: reasonStatus,
   });
+}
+
+function extractEventOrderingScope(
+  eventType: string,
+  obj: Record<string, unknown>
+): { customerId: string | null; subscriptionId: string | null } {
+  const customerId = extractStripeId(obj.customer);
+  if (eventType.startsWith("customer.subscription.")) {
+    return { customerId, subscriptionId: extractStripeId(obj.id) };
+  }
+  if (eventType.startsWith("invoice.")) {
+    const invoice = obj as unknown as StripeInvoice;
+    const subscriptionId =
+      extractStripeId(invoice.subscription) ||
+      extractStripeId(invoice.parent?.subscription_details?.subscription);
+    return { customerId, subscriptionId };
+  }
+  if (eventType.startsWith("checkout.session.")) {
+    return { customerId, subscriptionId: extractStripeId(obj.subscription) };
+  }
+  return { customerId, subscriptionId: null };
 }
 
 export async function POST(req: Request) {
@@ -181,7 +221,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const rawBody = await req.text();
+    const rawBody = await readBoundedTextBody(req, MAX_STRIPE_WEBHOOK_BYTES);
     const signature = req.headers.get("stripe-signature");
 
     if (!verifyWebhookSignature(rawBody, signature, webhookSecret)) {
@@ -196,11 +236,52 @@ export async function POST(req: Request) {
     }
 
     const obj = event.data?.object ?? {};
+    const eventId = typeof event.id === "string" && event.id.trim() ? event.id.trim() : "";
+    const eventCreated =
+      typeof event.created === "number" && Number.isFinite(event.created)
+        ? Math.floor(event.created)
+        : Math.floor(Date.now() / 1000);
+    const { customerId: scopeCustomerId, subscriptionId: scopeSubscriptionId } =
+      extractEventOrderingScope(event.type, obj);
+
+    // Pre-fetch subscription state before recording event ID so transient Stripe API
+    // errors return 5xx and remain retryable by Stripe without being skipped as duplicates.
+    let prefetchedSub: StripeSubscription | null = null;
+    if (
+      (event.type === "checkout.session.completed" ||
+        event.type === "checkout.session.async_payment_succeeded") &&
+      scopeSubscriptionId
+    ) {
+      const session = obj as unknown as StripeCheckoutSession;
+      if (isPopflockCheckoutSession(session) && session.payment_status !== "unpaid") {
+        prefetchedSub = await retrieveSubscription(scopeSubscriptionId);
+      }
+    } else if (event.type === "invoice.paid" && scopeSubscriptionId) {
+      prefetchedSub = await retrieveSubscription(scopeSubscriptionId);
+    }
+
+    if (eventId) {
+      const decision = await recordStripeWebhookEventIfFresh(
+        eventId,
+        scopeCustomerId,
+        scopeSubscriptionId,
+        eventCreated
+      );
+      if (decision !== "process") {
+        return NextResponse.json(
+          { received: true, skipped: decision },
+          { status: 200 }
+        );
+      }
+    }
 
     switch (event.type) {
       case "checkout.session.completed":
       case "checkout.session.async_payment_succeeded": {
-        await handleCheckoutSessionFulfillment(obj as unknown as StripeCheckoutSession);
+        await handleCheckoutSessionFulfillment(
+          obj as unknown as StripeCheckoutSession,
+          prefetchedSub
+        );
         break;
       }
 
@@ -232,32 +313,12 @@ export async function POST(req: Request) {
       }
 
       case "invoice.paid": {
-        const invoice = obj as unknown as StripeInvoice;
-        const subscriptionId =
-          extractStripeId(invoice.subscription) ||
-          extractStripeId(invoice.parent?.subscription_details?.subscription);
-        if (!subscriptionId) {
+        if (!scopeSubscriptionId) {
           // Ignore non-subscription one-off invoices.
           break;
         }
-        const customerId = extractStripeId(invoice.customer);
-        try {
-          const sub = await retrieveSubscription(subscriptionId);
-          await syncFromSubscriptionObject(sub);
-          break;
-        } catch {
-          // Fall through ONLY to an already-linked Popflock subscription ID so we never
-          // confuse another app's subscription on a shared Stripe account.
-        }
-        const bySub = await findUserProfileByStripeSubscriptionId(subscriptionId);
-        if (bySub) {
-          await updateUserBilling(bySub.id, {
-            plan: "pro",
-            stripeCustomerId: customerId ?? undefined,
-            stripeSubscriptionId: subscriptionId,
-            subscriptionStatus: "active",
-          });
-        }
+        const sub = prefetchedSub ?? (await retrieveSubscription(scopeSubscriptionId));
+        await syncFromSubscriptionObject(sub);
         break;
       }
 
@@ -297,7 +358,7 @@ export async function POST(req: Request) {
       }
 
       case "charge.dispute.created": {
-        await handleRiskRevocation(obj, "disputed");
+        await handleRiskRevocation(obj, "disputed", { cancelActiveSubscription: true });
         break;
       }
 
@@ -310,7 +371,7 @@ export async function POST(req: Request) {
       }
 
       case "radar.early_fraud_warning.created": {
-        await handleRiskRevocation(obj, "fraud_warning");
+        await handleRiskRevocation(obj, "fraud_warning", { cancelActiveSubscription: true });
         break;
       }
 

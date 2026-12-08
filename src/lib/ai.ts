@@ -50,6 +50,10 @@ const MAX_COOLDOWN_ENTRIES = 1_024;
 
 const lastRoomCallMs = new Map<string, number>();
 
+export function resetAiCooldownForTests(): void {
+  lastRoomCallMs.clear();
+}
+
 function recordRoomAiCall(slug: string, timestamp: number): void {
   if (lastRoomCallMs.size >= MAX_COOLDOWN_ENTRIES) {
     for (const [key, prev] of lastRoomCallMs) {
@@ -159,7 +163,9 @@ export async function runAiOrganize(
     return buildFallbackOutline(visible, mode, locale, customPrompt);
   }
 
-  // Per-flock cooldown to protect GPT credits from accidental rapid double-runs
+  // Per-flock cooldown to protect GPT credits from accidental rapid double-runs.
+  // Reserve the cooldown slot BEFORE dispatching the upstream request so concurrent
+  // clicks or parallel requests cannot slip past the gate together.
   const now = Date.now();
   const prevCall = lastRoomCallMs.get(view.slug) ?? 0;
   if (now - prevCall < AI_COOLDOWN_MS) {
@@ -170,6 +176,7 @@ export async function runAiOrganize(
       `Please wait ${waitSec}s before running AI Recap again.`
     );
   }
+  recordRoomAiCall(view.slug, now);
 
   const baseUrl = (
     process.env.OPENAI_BASE_URL?.trim() || "https://api.openai.com/v1"
@@ -290,6 +297,13 @@ export async function runAiOrganize(
           429,
           "AI_RATE_LIMITED",
           "AI provider rate limit reached. Please wait a moment and try again."
+        );
+      }
+      if (response.status >= 400 && response.status < 500) {
+        throw new ApiError(
+          502,
+          "AI_UPSTREAM_REJECTED",
+          "AI Recap request was rejected by the AI provider. Please try again."
         );
       }
       throw new ApiError(

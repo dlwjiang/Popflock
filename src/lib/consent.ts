@@ -92,9 +92,9 @@ export function clearStoredConsent(): void {
 
 /**
  * Resolves effective consent and whether to prompt the user.
- * - If a saved decision exists, honors it directly.
- * - If Global Privacy Control (GPC) or Do Not Track (DNT) is enabled,
- *   automatically honors opt-out (analytics = false) without nagging.
+ * - If Global Privacy Control (GPC) or Do Not Track (DNT) is actively enabled,
+ *   always honors opt-out (analytics = false), even overriding a previously stored opt-in.
+ * - Otherwise, if a saved decision exists, honors it directly.
  * - Otherwise analytics remains OFF until the user explicitly consents.
  */
 export function resolveInitialConsent(): {
@@ -105,19 +105,19 @@ export function resolveInitialConsent(): {
 } {
   const signals = detectBrowserPrivacySignals();
   const stored = loadStoredConsent();
+  if (signals.gpc || signals.dnt) {
+    return {
+      consent: stored,
+      decided: true,
+      analyticsEnabled: false,
+      signals,
+    };
+  }
   if (stored) {
     return {
       consent: stored,
       decided: true,
       analyticsEnabled: stored.analytics,
-      signals,
-    };
-  }
-  if (signals.gpc || signals.dnt) {
-    return {
-      consent: null,
-      decided: true,
-      analyticsEnabled: false,
       signals,
     };
   }

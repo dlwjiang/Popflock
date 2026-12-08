@@ -3,6 +3,24 @@ import type { AuthorColorId } from "./types";
 export const TYPING_BROADCAST_THROTTLE_MS = 2_000;
 export const TYPING_IDLE_STOP_MS = 3_000;
 export const TYPING_PEER_TTL_MS = 4_500;
+export const MAX_TYPING_PEERS = 20;
+const MAX_TYPING_ID_LEN = 64;
+const MAX_TYPING_DISPLAY_NAME_LEN = 48;
+
+const VALID_TYPING_COLORS = new Set<string>([
+  "terracotta",
+  "cobalt",
+  "emerald",
+  "amber",
+  "plum",
+  "teal",
+  "crimson",
+  "indigo",
+  "olive",
+  "magenta",
+  "slate",
+  "ochre",
+]);
 
 export interface TypingBroadcastPayload {
   authorId: string;
@@ -31,14 +49,18 @@ export function isTypingBroadcastPayload(value: unknown): value is TypingBroadca
   return (
     typeof v.authorId === "string" &&
     v.authorId.length > 0 &&
+    v.authorId.length <= MAX_TYPING_ID_LEN &&
     typeof v.displayName === "string" &&
-    v.displayName.length > 0 &&
+    v.displayName.trim().length > 0 &&
+    v.displayName.length <= MAX_TYPING_DISPLAY_NAME_LEN &&
     typeof v.colorId === "string" &&
-    (v.avatarId === null || typeof v.avatarId === "string") &&
-    (v.parentId === null || typeof v.parentId === "string") &&
-    (v.rootId === null || typeof v.rootId === "string") &&
+    VALID_TYPING_COLORS.has(v.colorId) &&
+    (v.avatarId === null || (typeof v.avatarId === "string" && v.avatarId.length <= MAX_TYPING_ID_LEN)) &&
+    (v.parentId === null || (typeof v.parentId === "string" && v.parentId.length <= MAX_TYPING_ID_LEN)) &&
+    (v.rootId === null || (typeof v.rootId === "string" && v.rootId.length <= MAX_TYPING_ID_LEN)) &&
     typeof v.isTyping === "boolean" &&
-    typeof v.sentAt === "number"
+    typeof v.sentAt === "number" &&
+    Number.isFinite(v.sentAt)
   );
 }
 
@@ -64,13 +86,17 @@ export function applyTypingBroadcast(
     return next;
   }
 
+  if (!next.has(payload.authorId) && next.size >= MAX_TYPING_PEERS) {
+    return next;
+  }
+
   next.set(payload.authorId, {
-    authorId: payload.authorId,
-    displayName: payload.displayName,
+    authorId: payload.authorId.slice(0, MAX_TYPING_ID_LEN),
+    displayName: payload.displayName.trim().slice(0, MAX_TYPING_DISPLAY_NAME_LEN),
     colorId: payload.colorId,
-    avatarId: payload.avatarId,
-    parentId: payload.parentId,
-    rootId: payload.rootId,
+    avatarId: payload.avatarId ? payload.avatarId.slice(0, MAX_TYPING_ID_LEN) : null,
+    parentId: payload.parentId ? payload.parentId.slice(0, MAX_TYPING_ID_LEN) : null,
+    rootId: payload.rootId ? payload.rootId.slice(0, MAX_TYPING_ID_LEN) : null,
     expiresAt: nowMs + TYPING_PEER_TTL_MS,
   });
   return next;

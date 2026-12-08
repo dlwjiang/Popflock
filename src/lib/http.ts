@@ -1,21 +1,65 @@
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
+import { getSiteUrl } from "./site";
 import { ApiError, getUserProfile, type AuthContext } from "./store";
 import { getAuthenticatedUser } from "./supabase-server";
 import type { AuthUserSummary } from "./types";
+import { normalizeSlug } from "./words";
+
+let cachedRateLimitSupabaseClient: SupabaseClient | null = null;
+
+function isSupabaseConfigured(): boolean {
+  return Boolean(
+    process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() &&
+      process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()
+  );
+}
+
+function getSupabaseServerClient(): SupabaseClient {
+  if (cachedRateLimitSupabaseClient) return cachedRateLimitSupabaseClient;
+  cachedRateLimitSupabaseClient = createClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!.trim(),
+    process.env.SUPABASE_SERVICE_ROLE_KEY!.trim(),
+    { auth: { persistSession: false, autoRefreshToken: false } }
+  );
+  return cachedRateLimitSupabaseClient;
+}
 
 interface RateBucket {
   count: number;
   resetAt: number;
 }
 
-const MAX_RATE_BUCKETS = 4096;
+const MAX_RATE_BUCKETS = 16_384;
 const rateBuckets = new Map<string, RateBucket>();
+const activeConcurrency = new Map<string, number>();
 
 export function getClientIp(req: Request): string {
-  const forwarded = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  if (forwarded) return forwarded;
+  // Prefer single-value edge headers injected by trusted platforms over spoofable client XFF prefixes.
+  const cfIp = req.headers.get("cf-connecting-ip")?.trim();
+  if (cfIp) return cfIp;
+
+  const vercelIp = req.headers.get("x-vercel-forwarded-for")?.split(",").pop()?.trim();
+  if (vercelIp) return vercelIp;
+
+  const flyIp = req.headers.get("fly-client-ip")?.trim();
+  if (flyIp) return flyIp;
+
   const realIp = req.headers.get("x-real-ip")?.trim();
   if (realIp) return realIp;
+
+  // When falling back to X-Forwarded-For, take the rightmost entry appended by the nearest proxy
+  // rather than the client-controlled leftmost prefix.
+  const forwardedHeader = req.headers.get("x-forwarded-for");
+  if (forwardedHeader) {
+    const parts = forwardedHeader
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (parts.length > 0) {
+      return parts[parts.length - 1];
+    }
+  }
   return "local";
 }
 
@@ -25,13 +69,33 @@ function pruneRateBuckets(now: number): void {
     if (entry.resetAt <= now) rateBuckets.delete(key);
   }
   if (rateBuckets.size >= MAX_RATE_BUCKETS) {
-    const oldestKey = rateBuckets.keys().next().value;
-    if (oldestKey) rateBuckets.delete(oldestKey);
+    // Prefer evicting non-security buckets before active PIN / AI penalty buckets.
+    let candidateKey: string | undefined;
+    for (const key of rateBuckets.keys()) {
+      if (!key.startsWith("pin:") && !key.startsWith("ai:")) {
+        candidateKey = key;
+        break;
+      }
+    }
+    const evictKey = candidateKey ?? rateBuckets.keys().next().value;
+    if (evictKey) rateBuckets.delete(evictKey);
   }
 }
 
 function remainingRetryAfterSeconds(resetAt: number, now: number): number {
   return Math.max(1, Math.ceil((resetAt - now) / 1_000));
+}
+
+function isMissingRateLimitRpcError(error: { code?: string | null; message?: string | null } | null): boolean {
+  if (!error) return false;
+  const code = error.code ?? "";
+  const msg = error.message ?? "";
+  return (
+    code === "42883" ||
+    code === "42P01" ||
+    code === "PGRST202" ||
+    /geocache_consume_rate_limit|geocache_rate_limits|schema cache|does not exist/i.test(msg)
+  );
 }
 
 /**
@@ -72,6 +136,9 @@ export function enforceRateLimit(
   const existing = rateBuckets.get(bucketKey);
   if (!existing || existing.resetAt <= now) {
     rateBuckets.set(bucketKey, { count: 1, resetAt: now + windowMs });
+    if (1 > limit) {
+      throw new ApiError(429, code, message, Math.max(1, Math.ceil(windowMs / 1_000)));
+    }
     return;
   }
 
@@ -79,6 +146,80 @@ export function enforceRateLimit(
   if (existing.count > limit) {
     throw new ApiError(429, code, message, remainingRetryAfterSeconds(existing.resetAt, now));
   }
+}
+
+/**
+ * Distributed fixed-window rate limiter backed by Supabase Postgres RPC when configured,
+ * with automatic in-memory fallback for local/test runs or pre-migration deployments.
+ */
+export async function enforceDistributedRateLimit(
+  bucketKey: string,
+  limit: number,
+  windowMs: number,
+  code = "RATE_LIMITED",
+  message = "Too many requests. Please wait a moment and try again."
+): Promise<void> {
+  if (isSupabaseConfigured()) {
+    try {
+      const db = getSupabaseServerClient();
+      const windowSeconds = Math.max(1, Math.ceil(windowMs / 1_000));
+      const { data, error } = await db.rpc("geocache_consume_rate_limit", {
+        p_bucket_key: bucketKey,
+        p_limit: limit,
+        p_window_seconds: windowSeconds,
+      });
+      if (!error && data) {
+        const row = (Array.isArray(data) ? data[0] : data) as
+          | { allowed?: boolean; retry_after_seconds?: number }
+          | undefined;
+        if (row && typeof row.allowed === "boolean") {
+          if (!row.allowed) {
+            const retryAfter =
+              typeof row.retry_after_seconds === "number" && row.retry_after_seconds > 0
+                ? row.retry_after_seconds
+                : windowSeconds;
+            throw new ApiError(429, code, message, retryAfter);
+          }
+          return;
+        }
+      }
+      if (error && !isMissingRateLimitRpcError(error)) {
+        // Fall through to local limiter on transient DB hiccup rather than breaking availability.
+      }
+    } catch (err) {
+      if (err instanceof ApiError) throw err;
+    }
+  }
+
+  enforceRateLimit(bucketKey, limit, windowMs, code, message);
+}
+
+/**
+ * Acquires a concurrent-connection slot (for SSE streams and /inbox long-polls)
+ * and returns a release callback. Throws 429 when maxConcurrent is exceeded.
+ */
+export function acquireConcurrencySlot(
+  slotKey: string,
+  maxConcurrent: number,
+  code = "TOO_MANY_CONNECTIONS",
+  message = "Too many concurrent connections. Please try again shortly."
+): () => void {
+  const current = activeConcurrency.get(slotKey) ?? 0;
+  if (current >= maxConcurrent) {
+    throw new ApiError(429, code, message, 5);
+  }
+  activeConcurrency.set(slotKey, current + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const latest = activeConcurrency.get(slotKey) ?? 0;
+    if (latest <= 1) {
+      activeConcurrency.delete(slotKey);
+    } else {
+      activeConcurrency.set(slotKey, latest - 1);
+    }
+  };
 }
 
 /**
@@ -110,9 +251,55 @@ export function recordRateLimitFailure(
   }
 }
 
+async function checkDistributedPinBucketExhausted(
+  bucketKey: string,
+  limit: number,
+  code: string,
+  message: string
+): Promise<void> {
+  assertRateLimitNotExceeded(bucketKey, limit, code, message);
+  if (!isSupabaseConfigured()) return;
+  try {
+    const db = getSupabaseServerClient();
+    const { data, error } = await db
+      .from("geocache_rate_limits")
+      .select("count, reset_at")
+      .eq("bucket_key", bucketKey)
+      .maybeSingle();
+    if (error || !data) return;
+    const row = data as { count?: number; reset_at?: string };
+    const resetMs = row.reset_at ? Date.parse(row.reset_at) : 0;
+    const now = Date.now();
+    if (resetMs > now && typeof row.count === "number" && row.count >= limit) {
+      throw new ApiError(429, code, message, remainingRetryAfterSeconds(resetMs, now));
+    }
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+  }
+}
+
+async function recordDistributedPinFailure(
+  bucketKey: string,
+  limit: number,
+  windowMs: number,
+  code: string,
+  message: string
+): Promise<void> {
+  if (isSupabaseConfigured()) {
+    try {
+      await enforceDistributedRateLimit(bucketKey, limit, windowMs, code, message);
+      return;
+    } catch (err) {
+      if (err instanceof ApiError) throw err;
+    }
+  }
+  recordRateLimitFailure(bucketKey, limit, windowMs, code, message);
+}
+
 /**
  * Higher-order PIN attempt guard:
- * - Rejects immediately with 429 if this IP+slug has already exceeded failed PIN attempts.
+ * - Normalizes the slug canonically so punctuation/case variants share one budget.
+ * - Enforces both per-IP and room-wide failure budgets before running the handler.
  * - Charges the attempt budget ONLY when the supplied PIN is actually rejected (401 / pin_required).
  * - Valid PIN reads consume 0 attempts so classrooms/projectors polling behind one NAT never self-lock.
  */
@@ -124,32 +311,45 @@ export async function withPinAttemptGuard<T>(
   options?: {
     isRejectedResult?: (value: T) => boolean;
     limit?: number;
+    roomLimit?: number;
     windowMs?: number;
     enforceInTest?: boolean;
   }
 ): Promise<T> {
-  const active = Boolean(pin && (options?.enforceInTest || process.env.NODE_ENV !== "test"));
+  const active = Boolean(pin);
   if (!active) {
     return run();
   }
 
   const limit = options?.limit ?? 12;
+  const roomLimit = options?.roomLimit ?? Math.max(60, limit * 5);
   const windowMs = options?.windowMs ?? 60_000;
-  const bucketKey = `pin:${getClientIp(req)}:${slug.toLowerCase()}`;
+  const canonicalSlug = normalizeSlug(slug) || slug.trim().toLowerCase();
+  const ipBucketKey = `pin:ip:${getClientIp(req)}:${canonicalSlug}`;
+  const roomBucketKey = `pin:room:${canonicalSlug}`;
   const code = "PIN_RATE_LIMITED";
   const message = "Too many PIN attempts. Please wait a minute and try again.";
 
-  assertRateLimitNotExceeded(bucketKey, limit, code, message);
+  await Promise.all([
+    checkDistributedPinBucketExhausted(ipBucketKey, limit, code, message),
+    checkDistributedPinBucketExhausted(roomBucketKey, roomLimit, code, message),
+  ]);
 
   try {
     const value = await run();
     if (options?.isRejectedResult?.(value)) {
-      recordRateLimitFailure(bucketKey, limit, windowMs, code, message);
+      await Promise.all([
+        recordDistributedPinFailure(ipBucketKey, limit, windowMs, code, message),
+        recordDistributedPinFailure(roomBucketKey, roomLimit, windowMs, code, message),
+      ]);
     }
     return value;
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
-      recordRateLimitFailure(bucketKey, limit, windowMs, code, message);
+      await Promise.all([
+        recordDistributedPinFailure(ipBucketKey, limit, windowMs, code, message),
+        recordDistributedPinFailure(roomBucketKey, roomLimit, windowMs, code, message),
+      ]);
     }
     throw err;
   }
@@ -157,6 +357,67 @@ export async function withPinAttemptGuard<T>(
 
 export function resetRateLimitsForTests(): void {
   rateBuckets.clear();
+  activeConcurrency.clear();
+}
+
+function getAllowedBrowserOrigins(req: Request): Set<string> {
+  const allowed = new Set<string>();
+  try {
+    allowed.add(new URL(getSiteUrl()).origin);
+  } catch {
+    // ignore
+  }
+  if (process.env.NODE_ENV !== "production") {
+    try {
+      const reqUrl = new URL(req.url);
+      if (
+        reqUrl.hostname === "localhost" ||
+        reqUrl.hostname === "127.0.0.1" ||
+        process.env.NODE_ENV === "test"
+      ) {
+        allowed.add(reqUrl.origin);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return allowed;
+}
+
+/**
+ * Verifies same-origin browser metadata on cookie-authenticated mutations to prevent CSRF.
+ * Explicit token-authenticated API/agent calls (X-Author-Token, X-Host-Token, Authorization: Bearer)
+ * are unaffected.
+ */
+export function assertSameOriginForCookieMutation(
+  req: Request,
+  options?: { hasExplicitToken?: boolean; requireForCookieSession?: boolean }
+): void {
+  if (options?.hasExplicitToken && !options?.requireForCookieSession) {
+    return;
+  }
+
+  const secFetchSite = req.headers.get("sec-fetch-site")?.trim().toLowerCase();
+  if (secFetchSite === "cross-site") {
+    throw new ApiError(403, "CSRF_FORBIDDEN", "Cross-site state-changing requests are not allowed.");
+  }
+
+  const originHeader = req.headers.get("origin")?.trim();
+  if (!originHeader) {
+    return;
+  }
+
+  let parsedOrigin: string;
+  try {
+    parsedOrigin = new URL(originHeader).origin;
+  } catch {
+    throw new ApiError(403, "CSRF_FORBIDDEN", "Invalid request Origin header.");
+  }
+
+  const allowed = getAllowedBrowserOrigins(req);
+  if (!allowed.has(parsedOrigin)) {
+    throw new ApiError(403, "CSRF_FORBIDDEN", "Cross-origin state-changing requests are not allowed.");
+  }
 }
 
 export function extractAuthFromRequest(req: Request): AuthContext {
@@ -218,10 +479,66 @@ export async function resolveAuthenticatedIdentityDefaults(
   };
 }
 
-export async function parseJsonBody<T extends object>(req: Request): Promise<T> {
+const DEFAULT_MAX_JSON_BYTES = 64 * 1024;
+
+export async function readBoundedTextBody(
+  req: Request,
+  maxBytes: number = DEFAULT_MAX_JSON_BYTES
+): Promise<string> {
+  const contentLengthHeader = req.headers.get("content-length");
+  if (contentLengthHeader) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      throw new ApiError(413, "PAYLOAD_TOO_LARGE", `Request body exceeds the ${maxBytes}-byte limit.`);
+    }
+  }
+
+  if (!req.body) {
+    return "";
+  }
+
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new ApiError(
+          413,
+          "PAYLOAD_TOO_LARGE",
+          `Request body exceeds the ${maxBytes}-byte limit.`
+        );
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+export async function parseJsonBody<T extends object>(
+  req: Request,
+  options?: { maxBytes?: number }
+): Promise<T> {
+  const maxBytes = options?.maxBytes ?? DEFAULT_MAX_JSON_BYTES;
+  const raw = await readBoundedTextBody(req, maxBytes);
   let parsed: unknown;
   try {
-    parsed = await req.json();
+    parsed = JSON.parse(raw);
   } catch {
     throw new ApiError(400, "INVALID_JSON", "Request body must be valid JSON.");
   }

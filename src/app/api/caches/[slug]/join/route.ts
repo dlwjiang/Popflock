@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { scheduleCacheSync } from "@/lib/events";
 import {
+  assertSameOriginForCookieMutation,
+  enforceRateLimit,
+  getClientIp,
   handleApiError,
   parseJsonBody,
   resolveAuthenticatedIdentityDefaults,
@@ -8,6 +11,7 @@ import {
   withPinAttemptGuard,
 } from "@/lib/http";
 import { ApiError, joinCache, type JoinCacheInput } from "@/lib/store";
+import { normalizeSlug } from "@/lib/words";
 
 export const dynamic = "force-dynamic";
 
@@ -19,12 +23,33 @@ export async function POST(req: Request, { params }: RouteParams) {
   try {
     const { slug } = await params;
     const auth = await resolveRequestAuth(req);
+    assertSameOriginForCookieMutation(req, {
+      hasExplicitToken: Boolean(auth.authorToken || auth.hostToken),
+    });
+
+    if (process.env.NODE_ENV !== "test") {
+      const ip = getClientIp(req);
+      const canonical = normalizeSlug(slug) || slug.trim().toLowerCase();
+      enforceRateLimit(`join:ip:${ip}`, 60, 60_000);
+      enforceRateLimit(`join:room:${canonical}`, 120, 60_000);
+    }
 
     let body: JoinCacheInput & { name?: string } = {};
     try {
       body = await parseJsonBody<JoinCacheInput & { name?: string }>(req);
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 413) {
+        throw err;
+      }
       body = {};
+    }
+
+    if (
+      process.env.NODE_ENV !== "test" &&
+      typeof body.webhookUrl === "string" &&
+      body.webhookUrl.trim().length > 0
+    ) {
+      enforceRateLimit(`webhook-cfg:ip:${getClientIp(req)}`, 20, 60_000);
     }
 
     const rawDisplayName = body.displayName ?? body.name;

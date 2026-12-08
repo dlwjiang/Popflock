@@ -247,6 +247,10 @@ language plpgsql
 security definer
 as $$
 begin
+  -- Serialize concurrent poll votes for the same voter within a flock so parallel
+  -- initial-vote requests cannot both commit multiple sibling poll options.
+  perform pg_advisory_xact_lock(hashtext(p_cache_slug || ':' || p_new_voter_slot_id::text));
+
   if array_length(p_voter_slot_ids, 1) > 0 and array_length(p_remove_target_ids, 1) > 0 then
     delete from public.geocache_votes
     where cache_slug = p_cache_slug
@@ -366,3 +370,106 @@ values (
   array['image/webp', 'image/png', 'image/jpeg', 'image/gif']
 )
 on conflict (id) do nothing;
+
+-- =============================================================================
+-- 5. Security & Abuse Hardening (idempotent migration)
+-- =============================================================================
+
+-- 5a. Track the room pin_hash each author verified against, so rotating a room PIN
+-- immediately revokes previously issued non-host author tokens until they re-enter the new PIN.
+alter table public.geocache_slots
+  add column if not exists verified_pin_hash text;
+
+-- 5b. Media ownership & per-room storage quota tracking (prevents cross-user attachment
+-- hijacking, unjoined storage flooding, and unsafe deletion of shared references).
+create table if not exists public.geocache_media (
+  id text primary key,
+  cache_slug text not null references public.geocache_caches(slug) on delete cascade,
+  uploader_token_hash text not null,
+  mime text not null,
+  size_bytes integer not null check (size_bytes >= 0),
+  slot_id uuid references public.geocache_slots(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists geocache_media_slug_uploader_idx
+  on public.geocache_media(cache_slug, uploader_token_hash);
+
+create index if not exists geocache_media_slot_idx
+  on public.geocache_media(slot_id);
+
+alter table public.geocache_media enable row level security;
+
+-- 5c. Distributed serverless rate-limit buckets + atomic consume RPC
+-- (used for PIN brute-force protection, room creation, media uploads, and daily AI spend caps).
+create table if not exists public.geocache_rate_limits (
+  bucket_key text primary key,
+  count integer not null default 0,
+  reset_at timestamptz not null
+);
+
+create index if not exists geocache_rate_limits_reset_at_idx
+  on public.geocache_rate_limits(reset_at);
+
+alter table public.geocache_rate_limits enable row level security;
+
+create or replace function public.geocache_consume_rate_limit(
+  p_bucket_key text,
+  p_limit integer,
+  p_window_seconds integer
+)
+returns table(allowed boolean, count integer, retry_after_seconds integer)
+language plpgsql
+security definer
+as $$
+declare
+  v_now timestamptz := now();
+  v_reset_at timestamptz := v_now + make_interval(secs => greatest(1, p_window_seconds));
+  v_count integer;
+  v_existing_reset timestamptz;
+begin
+  insert into public.geocache_rate_limits (bucket_key, count, reset_at)
+  values (p_bucket_key, 1, v_reset_at)
+  on conflict (bucket_key) do update
+  set
+    count = case
+      when public.geocache_rate_limits.reset_at <= v_now then 1
+      else public.geocache_rate_limits.count + 1
+    end,
+    reset_at = case
+      when public.geocache_rate_limits.reset_at <= v_now then v_reset_at
+      else public.geocache_rate_limits.reset_at
+    end
+  returning public.geocache_rate_limits.count, public.geocache_rate_limits.reset_at
+  into v_count, v_existing_reset;
+
+  if v_count <= p_limit then
+    return query select true, v_count, 0;
+  else
+    return query select
+      false,
+      v_count,
+      greatest(1, ceil(extract(epoch from (v_existing_reset - v_now)))::integer);
+  end if;
+end;
+$$;
+
+revoke all on function public.geocache_consume_rate_limit(text, integer, integer) from public, anon, authenticated;
+grant execute on function public.geocache_consume_rate_limit(text, integer, integer) to service_role;
+
+-- 5d. Stripe webhook deduplication & monotonic event ordering
+create table if not exists public.stripe_webhook_events (
+  event_id text primary key,
+  customer_id text,
+  subscription_id text,
+  event_created bigint not null,
+  processed_at timestamptz not null default now()
+);
+
+create index if not exists stripe_webhook_events_customer_created_idx
+  on public.stripe_webhook_events(customer_id, event_created desc);
+
+create index if not exists stripe_webhook_events_sub_created_idx
+  on public.stripe_webhook_events(subscription_id, event_created desc);
+
+alter table public.stripe_webhook_events enable row level security;

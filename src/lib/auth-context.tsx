@@ -10,6 +10,7 @@ import React, {
   useState,
 } from "react";
 import {
+  clearAllStoredHostTokens,
   loadPreferredAvatar,
   loadPreferredName,
   savePreferredAvatar,
@@ -243,6 +244,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await supabase.auth.signOut();
       }
     }
+    clearAllStoredHostTokens();
     setUser(null);
     setProfile(null);
     setMyCaches([]);

@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { scheduleCacheSync } from "@/lib/events";
-import { handleApiError, resolveRequestAuth } from "@/lib/http";
+import {
+  assertSameOriginForCookieMutation,
+  handleApiError,
+  resolveRequestAuth,
+} from "@/lib/http";
 import { claimCacheHost } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
@@ -16,6 +20,7 @@ interface RouteParams {
  */
 export async function POST(req: Request, { params }: RouteParams) {
   try {
+    assertSameOriginForCookieMutation(req, { requireForCookieSession: true });
     const { slug } = await params;
     const auth = await resolveRequestAuth(req);
     const result = await claimCacheHost(slug, auth);

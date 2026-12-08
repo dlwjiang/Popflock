@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
-import { enforceRateLimit, getClientIp, handleApiError, parseJsonBody } from "@/lib/http";
+import {
+  assertSameOriginForCookieMutation,
+  enforceDistributedRateLimit,
+  getClientIp,
+  handleApiError,
+  parseJsonBody,
+} from "@/lib/http";
 import { ApiError, createCache, getUserProfile, type CreateCacheInput } from "@/lib/store";
 import { getAuthenticatedUser } from "@/lib/supabase-server";
 
@@ -7,8 +13,10 @@ export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
   try {
+    assertSameOriginForCookieMutation(req);
+
     if (process.env.NODE_ENV !== "test") {
-      enforceRateLimit(
+      await enforceDistributedRateLimit(
         `create:${getClientIp(req)}`,
         20,
         60_000,

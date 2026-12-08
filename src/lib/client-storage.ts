@@ -73,6 +73,39 @@ export function clearCacheCredentials(slug: string): void {
   }
 }
 
+export function clearAllStoredHostTokens(): void {
+  if (!hasStorage()) return;
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i);
+      if (key && key.startsWith(CRED_PREFIX)) {
+        keys.push(key);
+      }
+    }
+    for (const key of keys) {
+      const raw = window.localStorage.getItem(key);
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw) as StoredCacheCredentials;
+        if (!parsed || typeof parsed !== "object" || !("hostToken" in parsed)) {
+          continue;
+        }
+        delete parsed.hostToken;
+        if (Object.keys(parsed).length === 0) {
+          window.localStorage.removeItem(key);
+        } else {
+          window.localStorage.setItem(key, JSON.stringify(parsed));
+        }
+      } catch {
+        // ignore malformed entry
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function purgeLegacyRecentHistory(): void {
   if (!hasStorage()) return;
   try {

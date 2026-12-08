@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { scheduleCacheSync } from "@/lib/events";
 import {
+  assertSameOriginForCookieMutation,
   enforceRateLimit,
   getClientIp,
   handleApiError,
@@ -15,6 +16,7 @@ import {
   removeAgentWebhook,
 } from "@/lib/store";
 import type { AgentListenMode } from "@/lib/types";
+import { normalizeSlug } from "@/lib/words";
 
 export const dynamic = "force-dynamic";
 
@@ -50,9 +52,13 @@ async function handleUpsert(req: Request, { params }: RouteParams) {
   try {
     const { slug } = await params;
     const auth = await resolveRequestAuth(req);
+    assertSameOriginForCookieMutation(req, {
+      hasExplicitToken: Boolean(auth.authorToken || auth.hostToken),
+    });
     if (process.env.NODE_ENV !== "test") {
+      const canonical = normalizeSlug(slug) || slug.trim().toLowerCase();
       enforceRateLimit(
-        `webhook-config:${getClientIp(req)}:${slug.toLowerCase()}`,
+        `webhook-config:${getClientIp(req)}:${canonical}`,
         20,
         60_000,
         "WEBHOOK_RATE_LIMITED",
@@ -116,6 +122,9 @@ export async function DELETE(req: Request, { params }: RouteParams) {
   try {
     const { slug } = await params;
     const auth = await resolveRequestAuth(req);
+    assertSameOriginForCookieMutation(req, {
+      hasExplicitToken: Boolean(auth.authorToken || auth.hostToken),
+    });
     const result = await withPinAttemptGuard(req, slug, auth.pin, () =>
       removeAgentWebhook(slug, auth)
     );

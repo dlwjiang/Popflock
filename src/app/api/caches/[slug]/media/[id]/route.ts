@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { handleApiError, resolveRequestAuth } from "@/lib/http";
+import { handleApiError, resolveRequestAuth, withPinAttemptGuard } from "@/lib/http";
 import { isValidAttachmentId, readCacheMedia } from "@/lib/media-store";
 import { ApiError, resolveMediaAttachment } from "@/lib/store";
 
@@ -20,8 +20,12 @@ export async function GET(req: Request, { params }: RouteParams) {
     const url = new URL(req.url);
     const mediaToken = url.searchParams.get("mt");
 
-    const { slug: canonicalSlug, attachment, isPrivate } =
-      await resolveMediaAttachment(slug, id, auth, mediaToken);
+    const { slug: canonicalSlug, attachment, isPrivate } = await withPinAttemptGuard(
+      req,
+      slug,
+      auth.pin,
+      () => resolveMediaAttachment(slug, id, auth, mediaToken)
+    );
 
     const bytes = await readCacheMedia(canonicalSlug, attachment.id, attachment.mime);
     if (!bytes) {
@@ -36,7 +40,7 @@ export async function GET(req: Request, { params }: RouteParams) {
         "Content-Disposition": "inline",
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": isPrivate
-          ? "private, max-age=3600, stale-while-revalidate=600"
+          ? "private, no-store"
           : "public, max-age=3600, stale-while-revalidate=86400",
       },
     });

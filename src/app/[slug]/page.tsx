@@ -24,15 +24,12 @@ const ROOM_NOINDEX_ROBOTS: Metadata["robots"] = {
 };
 
 async function resolveOriginFromHeaders(): Promise<string> {
-  const hdrs = await headers();
-  const forwardedHost = hdrs.get("x-forwarded-host")?.split(",")[0]?.trim();
-  const host = forwardedHost || hdrs.get("host")?.trim();
-  const forwardedProto = hdrs.get("x-forwarded-proto")?.split(",")[0]?.trim();
-  if (host) {
-    const proto =
-      forwardedProto ||
-      (host.startsWith("localhost") || host.startsWith("127.0.0.1") ? "http" : "https");
-    return `${proto}://${host}`;
+  if (process.env.NODE_ENV !== "production") {
+    const hdrs = await headers();
+    const host = hdrs.get("host")?.trim();
+    if (host && /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host)) {
+      return `http://${host}`;
+    }
   }
   return getSiteUrl();
 }

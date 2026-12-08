@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
+import { hashSecret } from "@/lib/crypto";
 import { scheduleCacheSync } from "@/lib/events";
 import {
+  assertSameOriginForCookieMutation,
   enforceRateLimit,
+  getClientIp,
   handleApiError,
   parseJsonBody,
   resolveRequestAuth,
@@ -9,6 +12,7 @@ import {
 } from "@/lib/http";
 import { ApiError, updateAgentStatus } from "@/lib/store";
 import type { AgentListenMode } from "@/lib/types";
+import { normalizeSlug } from "@/lib/words";
 
 export const dynamic = "force-dynamic";
 
@@ -27,10 +31,15 @@ export async function POST(req: Request, { params }: RouteParams) {
   try {
     const { slug } = await params;
     const auth = await resolveRequestAuth(req);
+    assertSameOriginForCookieMutation(req, {
+      hasExplicitToken: Boolean(auth.authorToken || auth.hostToken),
+    });
     if (process.env.NODE_ENV !== "test") {
+      const canonical = normalizeSlug(slug) || slug.trim().toLowerCase();
+      enforceRateLimit(`agent-status:ip:${getClientIp(req)}`, 120, 60_000, "STATUS_RATE_LIMITED");
       if (auth.authorToken) {
         enforceRateLimit(
-          `agent-status:${slug.toLowerCase()}:${auth.authorToken.slice(0, 12)}`,
+          `agent-status:${canonical}:${hashSecret(auth.authorToken).slice(0, 16)}`,
           60,
           60_000,
           "STATUS_RATE_LIMITED",

@@ -426,8 +426,14 @@ describe("host controls and store lifecycle", () => {
       status: 403, code: "HOST_REQUIRED",
     });
 
-    // Host can permanently delete, freeing the slug for reuse
-    await expect(deleteCache(slug, hostAuth)).resolves.toEqual({ slug });
+    // Previous anonymous host token was rotated on claim, so it can no longer delete the flock
+    await expect(deleteCache(slug, hostAuth)).rejects.toMatchObject({
+      status: 403,
+      code: "HOST_REQUIRED",
+    });
+
+    // Claiming host can permanently delete, freeing the slug for reuse
+    await expect(deleteCache(slug, proAuth)).resolves.toEqual({ slug });
     expect(await getCacheView(slug, {})).toEqual({ status: "not_found" });
 
     const replacement = await createCache({ slug, prompt: "New flock" });

@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
-import { handleApiError, parseJsonBody } from "@/lib/http";
+import {
+  assertSameOriginForCookieMutation,
+  handleApiError,
+  parseJsonBody,
+} from "@/lib/http";
 import { isProfilePro } from "@/lib/plans";
 import {
   ApiError,
@@ -86,6 +90,7 @@ export async function GET() {
 
 export async function PATCH(req: Request) {
   try {
+    assertSameOriginForCookieMutation(req, { requireForCookieSession: true });
     const user = await getAuthenticatedUser();
     if (!user) {
       throw new ApiError(401, "AUTH_REQUIRED", "Sign in to update your profile.");

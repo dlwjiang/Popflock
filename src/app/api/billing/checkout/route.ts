@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
-import { handleApiError, parseJsonBody } from "@/lib/http";
+import {
+  assertSameOriginForCookieMutation,
+  enforceRateLimit,
+  handleApiError,
+  parseJsonBody,
+} from "@/lib/http";
 import { isProfilePro } from "@/lib/plans";
 import { ApiError, getUserProfile } from "@/lib/store";
 import {
@@ -35,6 +40,7 @@ function appendQueryParam(baseUrl: string, key: string, value: string): string {
 
 export async function POST(req: Request) {
   try {
+    assertSameOriginForCookieMutation(req, { requireForCookieSession: true });
     if (!isStripeConfigured()) {
       throw new ApiError(
         503,
@@ -46,6 +52,16 @@ export async function POST(req: Request) {
     const user = await getAuthenticatedUser();
     if (!user) {
       throw new ApiError(401, "AUTH_REQUIRED", "Sign in to upgrade to Popflock Pro.");
+    }
+
+    if (process.env.NODE_ENV !== "test") {
+      enforceRateLimit(
+        `billing-checkout:${user.id}`,
+        10,
+        60_000,
+        "RATE_LIMITED",
+        "Too many checkout requests. Please wait a moment and try again."
+      );
     }
 
     const body = await parseJsonBody<{ returnPath?: unknown }>(req).catch(() => ({
@@ -71,12 +87,14 @@ export async function POST(req: Request) {
       );
     }
 
+    const minuteBucket = Math.floor(Date.now() / 60_000);
     const session = await createCheckoutSession({
       userId: user.id,
       email: user.email,
       stripeCustomerId: profile?.stripeCustomerId ?? null,
       successUrl: appendQueryParam(baseReturnUrl, "billing", "success"),
       cancelUrl: appendQueryParam(baseReturnUrl, "billing", "canceled"),
+      idempotencyKey: `popflock-checkout:${user.id}:${minuteBucket}`,
     });
 
     if (!session.url) {

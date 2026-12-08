@@ -20,7 +20,7 @@ const MIME_TO_EXT: Record<AllowedImageMime, string> = {
 };
 
 export function isAllowedImageMime(mime: string): mime is AllowedImageMime {
-  return mime in MIME_TO_EXT;
+  return Object.hasOwn(MIME_TO_EXT, mime);
 }
 
 export function extensionForMime(mime: AllowedImageMime): string {
@@ -292,15 +292,30 @@ export async function deleteCacheMediaFolder(slug: string): Promise<void> {
   try {
     if (isSupabaseConfigured()) {
       const client = getSupabaseStorageClient();
-      const { data, error } = await client.storage.from(MEDIA_BUCKET).list(slug, {
-        limit: 1000,
-      });
-      if (error || !data || data.length === 0) return;
-      const paths = data
-        .filter((entry) => entry.name)
-        .map((entry) => `${slug}/${entry.name}`);
-      if (paths.length > 0) {
-        await client.storage.from(MEDIA_BUCKET).remove(paths);
+      const pageSize = 1000;
+      const allPaths: string[] = [];
+      let offset = 0;
+
+      while (true) {
+        const { data, error } = await client.storage.from(MEDIA_BUCKET).list(slug, {
+          limit: pageSize,
+          offset,
+        });
+        if (error || !data || data.length === 0) break;
+        for (const entry of data) {
+          if (entry.name) {
+            allPaths.push(`${slug}/${entry.name}`);
+          }
+        }
+        if (data.length < pageSize) break;
+        offset += data.length;
+      }
+
+      for (let i = 0; i < allPaths.length; i += 500) {
+        const chunk = allPaths.slice(i, i + 500);
+        if (chunk.length > 0) {
+          await client.storage.from(MEDIA_BUCKET).remove(chunk);
+        }
       }
       return;
     }

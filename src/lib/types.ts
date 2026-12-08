@@ -126,6 +126,7 @@ export interface SlotRecord {
   cacheSlug: string;
   authorTokenHash: string;
   userId?: string | null;
+  verifiedPinHash?: string | null;
   displayName: string;
   colorId: AuthorColorId;
   avatarId?: string | null;
@@ -139,6 +140,16 @@ export interface SlotRecord {
   isHidden: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface MediaRecord {
+  id: string;
+  cacheSlug: string;
+  uploaderTokenHash: string;
+  mime: AllowedImageMime;
+  sizeBytes: number;
+  slotId: string | null;
+  createdAt: string;
 }
 
 export interface VoteRecord {

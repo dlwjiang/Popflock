@@ -1182,12 +1182,20 @@ function useCacheRealtime(
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
     let lastVisibleRefreshAt = 0;
 
+    let lastSyncBroadcastAt = 0;
+
     const scheduleRefresh = () => {
       if (disposed || refreshTimer) return;
       refreshTimer = setTimeout(() => {
         refreshTimer = null;
         if (!disposed) refresh();
       }, 140);
+    };
+    const scheduleSyncBroadcastRefresh = () => {
+      const now = Date.now();
+      if (now - lastSyncBroadcastAt < 1_000) return;
+      lastSyncBroadcastAt = now;
+      scheduleRefresh();
     };
     const refreshWhenVisible = () => {
       if (document.visibilityState !== "visible") return;
@@ -1203,7 +1211,7 @@ function useCacheRealtime(
     let lastPollAt = Date.now();
     let cleanupSupabase: (() => void) | null = null;
 
-    if (storageMode === "supabase") {
+    if (storageMode === "supabase" && !hasPin) {
       void import("@/lib/supabase-browser").then(({ getSupabaseBrowserClient }) => {
         if (disposed) return;
         const supabase = getSupabaseBrowserClient();
@@ -1212,7 +1220,7 @@ function useCacheRealtime(
           config: { broadcast: { self: false } },
         });
         channel
-          .on("broadcast", { event: "sync" }, scheduleRefresh)
+          .on("broadcast", { event: "sync" }, scheduleSyncBroadcastRefresh)
           .on("broadcast", { event: "typing" }, (msg: { payload?: unknown }) => {
             if (isTypingBroadcastPayload(msg?.payload)) {
               onTypingRef.current?.(msg.payload);
@@ -1404,6 +1412,7 @@ function CacheRoomContent({
   const [backupLinkCopied, setBackupLinkCopied] = useState(false);
   const [claimingHost, setClaimingHost] = useState(false);
   const claimedAttemptKeyRef = useRef<string | null>(null);
+  const importedHostTokenSlugRef = useRef<string | null>(null);
   const [toast, setToast] = useState<{ message: Message; id: number } | null>(null);
   const toastIdRef = useRef(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -2137,6 +2146,7 @@ function CacheRoomContent({
         // Verify candidate #host=<token> from URL hash before persisting or clearing anything.
         if (opts?.candidateHostToken) {
           if (data.isHost) {
+            importedHostTokenSlugRef.current = slug;
             saveCacheCredentials(slug, { hostToken: opts.candidateHostToken });
             showToast(["Host access restored on this browser.", "已在此浏览器恢复主持人权限。"]);
           } else {
@@ -2394,10 +2404,14 @@ function CacheRoomContent({
         }
         return;
       }
+      if (typeof data.hostToken === "string" && data.hostToken.trim()) {
+        saveCacheCredentials(slug, { hostToken: data.hostToken.trim() });
+      }
       if (data.view) {
         confirmRoomView(data.view as PublicCacheView, true);
       }
       if (data.claimed) {
+        importedHostTokenSlugRef.current = null;
         showToast([
           "Host access saved to your account.",
           "主持人权限已永久绑定到你的账号。",
@@ -2414,8 +2428,11 @@ function CacheRoomContent({
   }, [slug, buildAuthHeaders, confirmRoomView, showToast, auth]);
 
   // Automatically link an anonymous host's flock as soon as they sign in.
+  // Skip auto-claim if the host token arrived from a #host= backup link so clicking a shared
+  // backup link while signed in never silently transfers ownership without explicit action.
   useEffect(() => {
     if (!auth.user || !view?.isHost || view.hasOwner) return;
+    if (importedHostTokenSlugRef.current === slug) return;
     const creds = loadCacheCredentials(slug);
     if (!creds.hostToken) return;
     const attemptKey = `${slug}:${auth.user.id}`;
@@ -2615,6 +2632,13 @@ function CacheRoomContent({
       if (items.length === 0) return [];
       const fallback: Message = ["Could not upload screenshot.", "未能上传截图。"];
       try {
+        if (!loadCacheCredentials(slug).authorToken) {
+          const joined = await ensureJoined();
+          if (!joined && !loadCacheCredentials(slug).authorToken) {
+            showToast(fallback);
+            return null;
+          }
+        }
         const uploaded = await Promise.all(
           items.map(async (item) => {
             const form = new FormData();
@@ -2650,7 +2674,7 @@ function CacheRoomContent({
         return null;
       }
     },
-    [slug, buildAuthHeaders, showToast]
+    [slug, buildAuthHeaders, ensureJoined, showToast]
   );
 
   const handleCreatePost = useCallback(

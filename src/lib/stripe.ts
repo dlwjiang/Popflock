@@ -75,6 +75,7 @@ export interface ProPriceDisplay {
 export interface StripeWebhookEvent {
   id: string;
   type: string;
+  created?: number;
   data: {
     object: Record<string, unknown>;
   };
@@ -135,7 +136,8 @@ export function getSubscriptionPeriodEndIso(sub: StripeSubscription): string | n
 async function stripeRequest<T>(
   method: "GET" | "POST" | "DELETE",
   path: string,
-  params?: URLSearchParams
+  params?: URLSearchParams,
+  options?: { idempotencyKey?: string }
 ): Promise<T> {
   const apiKey = getStripeApiKey();
   if (!apiKey) {
@@ -154,9 +156,11 @@ async function stripeRequest<T>(
       ...(method === "POST"
         ? { "Content-Type": "application/x-www-form-urlencoded" }
         : {}),
+      ...(options?.idempotencyKey ? { "Idempotency-Key": options.idempotencyKey } : {}),
     },
     body: method === "POST" && params ? params.toString() : undefined,
     cache: "no-store",
+    signal: AbortSignal.timeout(15_000),
   });
 
   const json = (await res.json().catch(() => ({}))) as {
@@ -177,6 +181,7 @@ export async function createCheckoutSession(input: {
   stripeCustomerId?: string | null;
   successUrl: string;
   cancelUrl: string;
+  idempotencyKey?: string;
 }): Promise<StripeCheckoutSession> {
   const priceId = getStripeProPriceId();
   if (!priceId) {
@@ -217,7 +222,12 @@ export async function createCheckoutSession(input: {
 
   // Note: payment_method_types is intentionally omitted so Stripe dynamically
   // enables the best payment methods configured in the Dashboard.
-  return stripeRequest<StripeCheckoutSession>("POST", "/checkout/sessions", params);
+  return stripeRequest<StripeCheckoutSession>(
+    "POST",
+    "/checkout/sessions",
+    params,
+    input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : undefined
+  );
 }
 
 export async function createBillingPortalSession(input: {
@@ -241,6 +251,23 @@ export async function retrieveSubscription(subscriptionId: string): Promise<Stri
   );
 }
 
+export async function listCustomerSubscriptions(
+  customerId: string
+): Promise<StripeSubscription[]> {
+  const trimmed = customerId.trim();
+  if (!trimmed || !getStripeApiKey()) return [];
+  const query = new URLSearchParams({
+    customer: trimmed,
+    status: "all",
+    limit: "25",
+  });
+  const res = await stripeRequest<{ data?: StripeSubscription[] }>(
+    "GET",
+    `/subscriptions?${query.toString()}`
+  );
+  return Array.isArray(res.data) ? res.data : [];
+}
+
 /**
  * Cancels a Stripe subscription immediately (used during GDPR account erasure).
  * Treats already-canceled or missing subscriptions as already resolved.
@@ -261,6 +288,7 @@ export async function cancelSubscription(subscriptionId: string): Promise<boolea
         "Stripe-Version": STRIPE_API_VERSION,
       },
       cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
     }
   );
 

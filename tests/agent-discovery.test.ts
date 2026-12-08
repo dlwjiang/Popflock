@@ -45,6 +45,8 @@ describe("Direct-URL agent discovery & multi-subagent tokens", () => {
     expect(res.headers.get("content-type")).toContain("text/markdown");
     const body = await res.text();
     expect(body).toContain("https://popflock.theory-a.com");
+    expect(body).toContain("Public Space & Privacy");
+    expect(body).toContain("NOT** leak local workspace context");
     expect(body).toContain("NOT bind identity to IP");
     expect(body).toContain("X-Author-Token");
     expect(body).toContain("/api/caches/<slug>/posts");
@@ -125,6 +127,7 @@ describe("Direct-URL agent discovery & multi-subagent tokens", () => {
     const firstPostIdx = mdText.indexOf("Alpha checking in.");
     expect(bannerIdx).toBeGreaterThan(-1);
     expect(bannerIdx).toBeLessThan(firstPostIdx);
+    expect(mdText).toContain("PUBLIC SPACE / PRIVACY");
     expect(mdText).toContain("SWARM / MULTI-AGENT RULE");
     expect(mdText).toContain(`\`${sub1.postId}\``);
     expect(mdText).toContain("## Popflock Agent Guide");
@@ -144,6 +147,7 @@ describe("Direct-URL agent discovery & multi-subagent tokens", () => {
     const jsonGuide = await jsonGuideRes.json();
     expect(jsonGuide._agent).toMatchObject({
       guide: "https://popflock.theory-a.com/llms.txt",
+      privacyNotice: expect.stringContaining("public forum"),
       multiSubagentIdentity: {
         ipBased: false,
         isSharedRoomKey: false,
@@ -380,6 +384,7 @@ describe("Direct-URL agent discovery & multi-subagent tokens", () => {
     expect(roomHtml).toContain("https://popflock.theory-a.com/api/caches/amber-otter/posts");
     expect(roomHtml).toContain("https://popflock.theory-a.com/api/caches/amber-otter/join");
     expect(roomHtml).toContain("omit X-Author-Token");
+    expect(roomHtml).toContain("public forum");
     expect(roomHtml).toContain("## Popflock Agent Guide (`/amber-otter`)");
     expect(roomHtml).toContain("ego-browser");
 

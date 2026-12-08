@@ -32,6 +32,7 @@ import {
   safeHashEqual,
   signMediaToken,
   verifyMediaToken,
+  verifyPinHash,
 } from "./crypto";
 import {
   deleteCacheMediaAttachments,
@@ -65,6 +66,7 @@ import {
   type AuthorColorId,
   type CacheRecord,
   type FlockLinkPreview,
+  type MediaRecord,
   type PinnedAiSummary,
   type PublicCacheView,
   type PublicSlotView,
@@ -246,8 +248,27 @@ export interface UserBillingPatch {
 export interface ClaimCacheResult {
   claimed: boolean;
   alreadyOwned: boolean;
+  hostToken?: string;
   view: PublicCacheView;
 }
+
+export interface CacheAuthHeader {
+  slug: string;
+  hostTokenHash: string;
+  ownerUserId: string | null;
+  pinHash: string | null;
+  isFrozen: boolean;
+  expiresAt: string;
+}
+
+export type StripeWebhookEventDecision = "process" | "duplicate" | "stale";
+
+export const MAX_SLOTS_PER_ROOM = 2_000;
+export const MAX_PARTICIPANTS_PER_ROOM = 500;
+export const MAX_THREAD_DEPTH = 12;
+export const MAX_WEBHOOK_LISTENERS_PER_ROOM = 25;
+export const MAX_MEDIA_FILES_PER_ROOM = 200;
+export const MAX_MEDIA_BYTES_PER_ROOM = 100 * 1024 * 1024;
 
 export interface ConsumeAiCallResult {
   allowed: boolean;
@@ -320,6 +341,7 @@ export interface DeleteUserDataResult {
 interface CacheBackend {
   mode: "supabase" | "local";
   slugExists(slug: string): Promise<boolean>;
+  getCacheAuthHeader(slug: string): Promise<CacheAuthHeader | null>;
   getBundle(slug: string): Promise<RawCacheBundle | null>;
   deleteCache(slug: string): Promise<void>;
   insertCache(cache: CacheRecord, initialSlot: SlotRecord): Promise<void>;
@@ -343,12 +365,18 @@ interface CacheBackend {
     avatarId: string | null,
     updatedAt: string
   ): Promise<void>;
+  updateAuthorVerifiedPinHash(
+    slug: string,
+    authorTokenHash: string,
+    verifiedPinHash: string | null
+  ): Promise<void>;
   updateCacheRow(
     slug: string,
     patch: Partial<
       Pick<
         CacheRecord,
         | "prompt"
+        | "hostTokenHash"
         | "ownerUserId"
         | "pinHash"
         | "isBlind"
@@ -365,6 +393,7 @@ interface CacheBackend {
   claimCacheOwner(
     slug: string,
     userId: string,
+    newHostTokenHash: string,
     updatedAt: string
   ): Promise<boolean>;
   linkAuthorSlotsToUser(
@@ -382,6 +411,16 @@ interface CacheBackend {
     removeTargetIds: string[],
     vote: VoteRecord
   ): Promise<void>;
+  recordMediaUpload(record: MediaRecord): Promise<void>;
+  getRoomMediaUsage(slug: string): Promise<{ count: number; totalBytes: number }>;
+  getMediaRecords(slug: string, ids: string[]): Promise<MediaRecord[] | null>;
+  bindMediaToSlot(slug: string, ids: string[], slotId: string): Promise<void>;
+  recordStripeWebhookEventIfFresh(
+    eventId: string,
+    customerId: string | null,
+    subscriptionId: string | null,
+    eventCreated: number
+  ): Promise<StripeWebhookEventDecision>;
   getAgentListener(slug: string, authorTokenHash: string): Promise<AgentListenerRecord | null>;
   patchAgentListener(
     slug: string,
@@ -551,12 +590,22 @@ export function isSupabaseServerConfigured(): boolean {
 // Local File Backend (zero-config fallback & isolated test backend)
 // ============================================================================
 
+interface LocalStripeEventRecord {
+  eventId: string;
+  customerId: string | null;
+  subscriptionId: string | null;
+  eventCreated: number;
+  processedAt: string;
+}
+
 interface LocalStoreFile {
   caches: Record<string, CacheRecord>;
   slots: Record<string, SlotRecord[]>;
   votes: Record<string, VoteRecord[]>;
   agentListeners?: Record<string, AgentListenerRecord[]>;
   profiles?: Record<string, UserProfileRecord>;
+  media?: Record<string, MediaRecord[]>;
+  stripeEvents?: Record<string, LocalStripeEventRecord>;
 }
 
 let localWriteQueue: Promise<unknown> = Promise.resolve();
@@ -579,11 +628,21 @@ async function readLocalStore(): Promise<LocalStoreFile> {
       votes: parsed.votes ?? {},
       agentListeners: parsed.agentListeners ?? {},
       profiles: parsed.profiles ?? {},
+      media: parsed.media ?? {},
+      stripeEvents: parsed.stripeEvents ?? {},
     };
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === "ENOENT") {
-      return { caches: {}, slots: {}, votes: {}, agentListeners: {}, profiles: {} };
+      return {
+        caches: {},
+        slots: {},
+        votes: {},
+        agentListeners: {},
+        profiles: {},
+        media: {},
+        stripeEvents: {},
+      };
     }
     throw err;
   }
@@ -613,6 +672,21 @@ class LocalFileCacheBackend implements CacheBackend {
     return Boolean(data.caches[slug]);
   }
 
+  async getCacheAuthHeader(slug: string): Promise<CacheAuthHeader | null> {
+    await localWriteQueue.catch(() => {});
+    const data = await readLocalStore();
+    const cache = data.caches[slug];
+    if (!cache) return null;
+    return {
+      slug: cache.slug,
+      hostTokenHash: cache.hostTokenHash,
+      ownerUserId: cache.ownerUserId ?? null,
+      pinHash: cache.pinHash,
+      isFrozen: cache.isFrozen,
+      expiresAt: cache.expiresAt,
+    };
+  }
+
   async getBundle(slug: string): Promise<RawCacheBundle | null> {
     await localWriteQueue.catch(() => {});
     const data = await readLocalStore();
@@ -639,6 +713,9 @@ class LocalFileCacheBackend implements CacheBackend {
       delete data.votes[slug];
       if (data.agentListeners) {
         delete data.agentListeners[slug];
+      }
+      if (data.media) {
+        delete data.media[slug];
       }
     });
   }
@@ -741,12 +818,27 @@ class LocalFileCacheBackend implements CacheBackend {
     });
   }
 
+  async updateAuthorVerifiedPinHash(
+    slug: string,
+    authorTokenHash: string,
+    verifiedPinHash: string | null
+  ): Promise<void> {
+    await mutateLocalStore((data) => {
+      for (const slot of data.slots[slug] ?? []) {
+        if (slot.authorTokenHash === authorTokenHash) {
+          slot.verifiedPinHash = verifiedPinHash;
+        }
+      }
+    });
+  }
+
   async updateCacheRow(
     slug: string,
     patch: Partial<
       Pick<
         CacheRecord,
         | "prompt"
+        | "hostTokenHash"
         | "ownerUserId"
         | "pinHash"
         | "isBlind"
@@ -770,6 +862,7 @@ class LocalFileCacheBackend implements CacheBackend {
   async claimCacheOwner(
     slug: string,
     userId: string,
+    newHostTokenHash: string,
     updatedAt: string
   ): Promise<boolean> {
     return mutateLocalStore((data) => {
@@ -779,6 +872,7 @@ class LocalFileCacheBackend implements CacheBackend {
         return false;
       }
       cache.ownerUserId = userId;
+      cache.hostTokenHash = newHostTokenHash;
       cache.updatedAt = updatedAt;
       return true;
     });
@@ -842,6 +936,75 @@ class LocalFileCacheBackend implements CacheBackend {
       data.votes[slug] = list.filter(
         (v) => !(v.voterSlotId === voterSlotId && v.targetSlotId === targetSlotId)
       );
+    });
+  }
+
+  async recordMediaUpload(record: MediaRecord): Promise<void> {
+    await mutateLocalStore((data) => {
+      const map = data.media ?? (data.media = {});
+      const list = map[record.cacheSlug] ?? [];
+      list.push(record);
+      map[record.cacheSlug] = list;
+    });
+  }
+
+  async getRoomMediaUsage(slug: string): Promise<{ count: number; totalBytes: number }> {
+    await localWriteQueue.catch(() => {});
+    const data = await readLocalStore();
+    const list = data.media?.[slug] ?? [];
+    let totalBytes = 0;
+    for (const item of list) {
+      totalBytes += item.sizeBytes;
+    }
+    return { count: list.length, totalBytes };
+  }
+
+  async getMediaRecords(slug: string, ids: string[]): Promise<MediaRecord[] | null> {
+    if (ids.length === 0) return [];
+    await localWriteQueue.catch(() => {});
+    const data = await readLocalStore();
+    const idSet = new Set(ids);
+    return (data.media?.[slug] ?? []).filter((item) => idSet.has(item.id));
+  }
+
+  async bindMediaToSlot(slug: string, ids: string[], slotId: string): Promise<void> {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    await mutateLocalStore((data) => {
+      for (const item of data.media?.[slug] ?? []) {
+        if (idSet.has(item.id)) {
+          item.slotId = slotId;
+        }
+      }
+    });
+  }
+
+  async recordStripeWebhookEventIfFresh(
+    eventId: string,
+    customerId: string | null,
+    subscriptionId: string | null,
+    eventCreated: number
+  ): Promise<StripeWebhookEventDecision> {
+    return mutateLocalStore((data) => {
+      const events = data.stripeEvents ?? (data.stripeEvents = {});
+      if (events[eventId]) {
+        return "duplicate";
+      }
+      for (const existing of Object.values(events)) {
+        const sameSub = Boolean(subscriptionId && existing.subscriptionId === subscriptionId);
+        const sameCustomer = Boolean(customerId && existing.customerId === customerId);
+        if ((sameSub || sameCustomer) && existing.eventCreated > eventCreated) {
+          return "stale";
+        }
+      }
+      events[eventId] = {
+        eventId,
+        customerId,
+        subscriptionId,
+        eventCreated,
+        processedAt: new Date().toISOString(),
+      };
+      return "process";
     });
   }
 
@@ -1216,6 +1379,9 @@ class LocalFileCacheBackend implements CacheBackend {
           if (data.agentListeners) {
             delete data.agentListeners[slug];
           }
+          if (data.media) {
+            delete data.media[slug];
+          }
           deletedFlockSlugs.push(slug);
           deletedHostedFlocks += 1;
         } else {
@@ -1226,6 +1392,7 @@ class LocalFileCacheBackend implements CacheBackend {
       }
 
       const deletedListenerHashesBySlug = new Map<string, Set<string>>();
+      const erasedSlugs = new Set<string>();
       for (const [slug, slots] of Object.entries(data.slots)) {
         for (const slot of slots) {
           if (slot.userId !== userId) continue;
@@ -1252,10 +1419,39 @@ class LocalFileCacheBackend implements CacheBackend {
             slot.editedAt = nowIso;
             slot.updatedAt = nowIso;
             erasedPosts += 1;
+            erasedSlugs.add(slug);
           } else {
             slot.userId = null;
             unlinkedPosts += 1;
           }
+        }
+      }
+
+      // Prevent cross-user media deletion: never delete an object still referenced by another slot.
+      for (const [slug, candidates] of attachmentsBySlug.entries()) {
+        const remainingIds = new Set<string>();
+        for (const slot of data.slots[slug] ?? []) {
+          for (const att of sanitizeAttachments(slot.attachments)) {
+            remainingIds.add(att.id);
+          }
+        }
+        const safeToDelete = candidates.filter((att) => !remainingIds.has(att.id));
+        if (safeToDelete.length === 0) {
+          attachmentsBySlug.delete(slug);
+        } else {
+          attachmentsBySlug.set(slug, safeToDelete);
+          if (data.media?.[slug]) {
+            const safeIds = new Set(safeToDelete.map((att) => att.id));
+            data.media[slug] = data.media[slug].filter((m) => !safeIds.has(m.id));
+          }
+        }
+      }
+
+      // Clear cached AI summaries on rooms where posts were erased so removed text does not persist.
+      for (const slug of erasedSlugs) {
+        if (data.caches[slug]) {
+          data.caches[slug].pinnedAiSummary = null;
+          data.caches[slug].updatedAt = nowIso;
         }
       }
 
@@ -1322,6 +1518,7 @@ interface DbSlotRow {
   cache_slug: string;
   author_token_hash: string;
   user_id?: string | null;
+  verified_pin_hash?: string | null;
   display_name: string;
   color_id: string;
   content: string;
@@ -1465,6 +1662,7 @@ function mapDbSlot(row: DbSlotRow): SlotRecord {
     cacheSlug: row.cache_slug,
     authorTokenHash: row.author_token_hash,
     userId: row.user_id ?? null,
+    ...(row.verified_pin_hash !== undefined ? { verifiedPinHash: row.verified_pin_hash } : {}),
     displayName: row.display_name,
     colorId,
     avatarId,
@@ -1484,7 +1682,8 @@ function mapDbSlot(row: DbSlotRow): SlotRecord {
 function toDbSlot(
   slot: SlotRecord,
   includeUserId = true,
-  includeAttachments = true
+  includeAttachments = true,
+  includeVerifiedPinHash = true
 ): DbSlotRow {
   const row: DbSlotRow = {
     id: slot.id,
@@ -1507,6 +1706,9 @@ function toDbSlot(
   }
   if (includeAttachments && slot.attachments && slot.attachments.length > 0) {
     row.attachments = slot.attachments;
+  }
+  if (includeVerifiedPinHash && slot.verifiedPinHash) {
+    row.verified_pin_hash = slot.verifiedPinHash;
   }
   return row;
 }
@@ -1542,6 +1744,8 @@ const PROFILE_COLUMNS =
   "id, display_name, avatar_id, plan, stripe_customer_id, stripe_subscription_id, subscription_status, current_period_end, updated_at";
 const PROFILE_COLUMNS_LEGACY = "id, display_name, avatar_id, updated_at";
 const SLOT_COLUMNS =
+  "id, cache_slug, author_token_hash, user_id, verified_pin_hash, display_name, color_id, content, original_content, attachments, parent_id, edited_at, is_host, is_agent, is_hidden, created_at, updated_at";
+const SLOT_COLUMNS_NO_PIN_HASH =
   "id, cache_slug, author_token_hash, user_id, display_name, color_id, content, original_content, attachments, parent_id, edited_at, is_host, is_agent, is_hidden, created_at, updated_at";
 const SLOT_COLUMNS_NO_ATTACHMENTS =
   "id, cache_slug, author_token_hash, user_id, display_name, color_id, content, original_content, parent_id, edited_at, is_host, is_agent, is_hidden, created_at, updated_at";
@@ -1568,6 +1772,45 @@ class SupabaseCacheBackend implements CacheBackend {
       throw new ApiError(500, "DB_ERROR", `Supabase error: ${error.message}`);
     }
     return data !== null;
+  }
+
+  async getCacheAuthHeader(slug: string): Promise<CacheAuthHeader | null> {
+    let { data, error } = await this.db
+      .from("geocache_caches")
+      .select("slug, host_token_hash, owner_user_id, pin_hash, is_frozen, expires_at")
+      .eq("slug", slug)
+      .maybeSingle();
+
+    if (error && isMissingSchemaError(error)) {
+      const retry = await this.db
+        .from("geocache_caches")
+        .select("slug, host_token_hash, pin_hash, is_frozen, expires_at")
+        .eq("slug", slug)
+        .maybeSingle();
+      data = retry.data as typeof data;
+      error = retry.error;
+    }
+
+    if (error) {
+      throw new ApiError(500, "DB_ERROR", `Supabase error: ${error.message}`);
+    }
+    if (!data) return null;
+    const row = data as unknown as {
+      slug: string;
+      host_token_hash: string;
+      owner_user_id?: string | null;
+      pin_hash: string | null;
+      is_frozen: boolean;
+      expires_at: string;
+    };
+    return {
+      slug: row.slug,
+      hostTokenHash: row.host_token_hash,
+      ownerUserId: row.owner_user_id ?? null,
+      pinHash: row.pin_hash,
+      isFrozen: row.is_frozen,
+      expiresAt: row.expires_at,
+    };
   }
 
   async getBundle(slug: string): Promise<RawCacheBundle | null> {
@@ -1615,6 +1858,18 @@ class SupabaseCacheBackend implements CacheBackend {
           .order("id", { ascending: true })
           .range(from, from + pageSize - 1);
         if (error && columns === SLOT_COLUMNS && isMissingSchemaError(error)) {
+          columns = SLOT_COLUMNS_NO_PIN_HASH;
+          const retry0 = await this.db
+            .from("geocache_slots")
+            .select(columns)
+            .eq("cache_slug", slug)
+            .order("created_at", { ascending: true })
+            .order("id", { ascending: true })
+            .range(from, from + pageSize - 1);
+          data = retry0.data;
+          error = retry0.error;
+        }
+        if (error && columns === SLOT_COLUMNS_NO_PIN_HASH && isMissingSchemaError(error)) {
           columns = SLOT_COLUMNS_NO_ATTACHMENTS;
           const retry1 = await this.db
             .from("geocache_slots")
@@ -1756,12 +2011,19 @@ class SupabaseCacheBackend implements CacheBackend {
 
     let { error: slotErr } = await this.db
       .from("geocache_slots")
-      .insert(toDbSlot(initialSlot, true));
+      .insert(toDbSlot(initialSlot, true, true, true));
+
+    if (slotErr && isMissingSchemaError(slotErr)) {
+      const retryNoPin = await this.db
+        .from("geocache_slots")
+        .insert(toDbSlot(initialSlot, true, true, false));
+      slotErr = retryNoPin.error;
+    }
 
     if (slotErr && initialSlot.userId && isMissingSchemaError(slotErr)) {
       const retry = await this.db
         .from("geocache_slots")
-        .insert(toDbSlot(initialSlot, false));
+        .insert(toDbSlot(initialSlot, false, true, false));
       slotErr = retry.error;
     }
 
@@ -1778,7 +2040,7 @@ class SupabaseCacheBackend implements CacheBackend {
   async insertSlots(slots: SlotRecord[]): Promise<void> {
     if (slots.length === 0) return;
     const hasAnyAttachments = slots.some((s) => (s.attachments?.length ?? 0) > 0);
-    const rowsWithUser = slots.map((slot) => toDbSlot(slot, true, true));
+    const rowsWithUser = slots.map((slot) => toDbSlot(slot, true, true, true));
     let { error } = await this.db.from("geocache_slots").insert(rowsWithUser);
 
     if (error && isMissingSchemaError(error)) {
@@ -1789,10 +2051,15 @@ class SupabaseCacheBackend implements CacheBackend {
           "Run the latest supabase/schema.sql migration to add the attachments column on geocache_slots."
         );
       }
-      if (slots.some((s) => s.userId)) {
+      const retryNoPin = await this.db
+        .from("geocache_slots")
+        .insert(slots.map((slot) => toDbSlot(slot, true, hasAnyAttachments, false)));
+      error = retryNoPin.error;
+
+      if (error && isMissingSchemaError(error) && slots.some((s) => s.userId)) {
         const retry = await this.db
           .from("geocache_slots")
-          .insert(slots.map((slot) => toDbSlot(slot, false, hasAnyAttachments)));
+          .insert(slots.map((slot) => toDbSlot(slot, false, hasAnyAttachments, false)));
         error = retry.error;
       }
     }
@@ -1895,12 +2162,29 @@ class SupabaseCacheBackend implements CacheBackend {
     }
   }
 
+  async updateAuthorVerifiedPinHash(
+    slug: string,
+    authorTokenHash: string,
+    verifiedPinHash: string | null
+  ): Promise<void> {
+    const { error } = await this.db
+      .from("geocache_slots")
+      .update({ verified_pin_hash: verifiedPinHash })
+      .eq("cache_slug", slug)
+      .eq("author_token_hash", authorTokenHash);
+
+    if (error && !isMissingSchemaError(error)) {
+      throw new ApiError(500, "DB_ERROR", `Failed to update verified PIN state: ${error.message}`);
+    }
+  }
+
   async updateCacheRow(
     slug: string,
     patch: Partial<
       Pick<
         CacheRecord,
         | "prompt"
+        | "hostTokenHash"
         | "ownerUserId"
         | "pinHash"
         | "isBlind"
@@ -1916,6 +2200,7 @@ class SupabaseCacheBackend implements CacheBackend {
   ): Promise<void> {
     const dbPatch: Record<string, unknown> = {};
     if (patch.prompt !== undefined) dbPatch.prompt = patch.prompt;
+    if (patch.hostTokenHash !== undefined) dbPatch.host_token_hash = patch.hostTokenHash;
     if (patch.ownerUserId !== undefined) dbPatch.owner_user_id = patch.ownerUserId;
     if (patch.pinHash !== undefined) dbPatch.pin_hash = patch.pinHash;
     if (patch.isBlind !== undefined) dbPatch.is_blind = patch.isBlind;
@@ -1944,11 +2229,16 @@ class SupabaseCacheBackend implements CacheBackend {
   async claimCacheOwner(
     slug: string,
     userId: string,
+    newHostTokenHash: string,
     updatedAt: string
   ): Promise<boolean> {
     const { data, error } = await this.db
       .from("geocache_caches")
-      .update({ owner_user_id: userId, updated_at: updatedAt })
+      .update({
+        owner_user_id: userId,
+        host_token_hash: newHostTokenHash,
+        updated_at: updatedAt,
+      })
       .eq("slug", slug)
       .is("owner_user_id", null)
       .select("slug")
@@ -2015,8 +2305,11 @@ class SupabaseCacheBackend implements CacheBackend {
 
     if (readErr) {
       if (isMissingSchemaError(readErr)) {
-        // Schema not yet migrated — fail open so existing deployments don't break.
-        return { allowed: true, aiCallCount: 1 };
+        throw new ApiError(
+          503,
+          "SCHEMA_MIGRATION_REQUIRED",
+          "AI quota tracking requires running the latest supabase/schema.sql migration."
+        );
       }
       throw new ApiError(500, "DB_ERROR", `Failed to read AI call count: ${readErr.message}`);
     }
@@ -2126,6 +2419,148 @@ class SupabaseCacheBackend implements CacheBackend {
       }
     }
     await this.addVote(vote);
+  }
+
+  async recordMediaUpload(record: MediaRecord): Promise<void> {
+    const { error } = await this.db.from("geocache_media").insert({
+      id: record.id,
+      cache_slug: record.cacheSlug,
+      uploader_token_hash: record.uploaderTokenHash,
+      mime: record.mime,
+      size_bytes: record.sizeBytes,
+      slot_id: record.slotId,
+      created_at: record.createdAt,
+    });
+    if (error && !isMissingSchemaError(error)) {
+      throw new ApiError(500, "DB_ERROR", `Failed to record media upload: ${error.message}`);
+    }
+  }
+
+  async getRoomMediaUsage(slug: string): Promise<{ count: number; totalBytes: number }> {
+    const pageSize = 1000;
+    let count = 0;
+    let totalBytes = 0;
+    for (let from = 0; ; from += pageSize) {
+      const { data, error } = await this.db
+        .from("geocache_media")
+        .select("size_bytes")
+        .eq("cache_slug", slug)
+        .range(from, from + pageSize - 1);
+      if (error) {
+        if (isMissingSchemaError(error)) {
+          return { count: 0, totalBytes: 0 };
+        }
+        throw new ApiError(500, "DB_ERROR", `Failed to inspect room media usage: ${error.message}`);
+      }
+      const rows = (data ?? []) as Array<{ size_bytes?: number }>;
+      count += rows.length;
+      for (const row of rows) {
+        if (typeof row.size_bytes === "number" && Number.isFinite(row.size_bytes)) {
+          totalBytes += row.size_bytes;
+        }
+      }
+      if (rows.length < pageSize) break;
+    }
+    return { count, totalBytes };
+  }
+
+  async getMediaRecords(slug: string, ids: string[]): Promise<MediaRecord[] | null> {
+    if (ids.length === 0) return [];
+    const { data, error } = await this.db
+      .from("geocache_media")
+      .select("id, cache_slug, uploader_token_hash, mime, size_bytes, slot_id, created_at")
+      .eq("cache_slug", slug)
+      .in("id", ids);
+    if (error) {
+      if (isMissingSchemaError(error)) {
+        return null;
+      }
+      throw new ApiError(500, "DB_ERROR", `Failed to verify media ownership: ${error.message}`);
+    }
+    return ((data ?? []) as Array<{
+      id: string;
+      cache_slug: string;
+      uploader_token_hash: string;
+      mime: MediaRecord["mime"];
+      size_bytes: number;
+      slot_id: string | null;
+      created_at: string;
+    }>).map((row) => ({
+      id: row.id,
+      cacheSlug: row.cache_slug,
+      uploaderTokenHash: row.uploader_token_hash,
+      mime: row.mime,
+      sizeBytes: row.size_bytes,
+      slotId: row.slot_id,
+      createdAt: row.created_at,
+    }));
+  }
+
+  async bindMediaToSlot(slug: string, ids: string[], slotId: string): Promise<void> {
+    if (ids.length === 0) return;
+    const { error } = await this.db
+      .from("geocache_media")
+      .update({ slot_id: slotId })
+      .eq("cache_slug", slug)
+      .in("id", ids);
+    if (error && !isMissingSchemaError(error)) {
+      throw new ApiError(500, "DB_ERROR", `Failed to bind media to post: ${error.message}`);
+    }
+  }
+
+  async recordStripeWebhookEventIfFresh(
+    eventId: string,
+    customerId: string | null,
+    subscriptionId: string | null,
+    eventCreated: number
+  ): Promise<StripeWebhookEventDecision> {
+    const { data: existing, error: existingErr } = await this.db
+      .from("stripe_webhook_events")
+      .select("event_id")
+      .eq("event_id", eventId)
+      .maybeSingle();
+
+    if (existingErr) {
+      if (isMissingSchemaError(existingErr)) return "process";
+      throw new ApiError(500, "DB_ERROR", `Failed to check Stripe event: ${existingErr.message}`);
+    }
+    if (existing) {
+      return "duplicate";
+    }
+
+    if (subscriptionId || customerId) {
+      let newerQuery = this.db
+        .from("stripe_webhook_events")
+        .select("event_id")
+        .gt("event_created", eventCreated)
+        .limit(1);
+      if (subscriptionId) {
+        newerQuery = newerQuery.eq("subscription_id", subscriptionId);
+      } else if (customerId) {
+        newerQuery = newerQuery.eq("customer_id", customerId);
+      }
+      const { data: newer, error: newerErr } = await newerQuery;
+      if (newerErr && !isMissingSchemaError(newerErr)) {
+        throw new ApiError(500, "DB_ERROR", `Failed to check Stripe event order: ${newerErr.message}`);
+      }
+      if (newer && newer.length > 0) {
+        return "stale";
+      }
+    }
+
+    const { error: insertErr } = await this.db.from("stripe_webhook_events").insert({
+      event_id: eventId,
+      customer_id: customerId,
+      subscription_id: subscriptionId,
+      event_created: eventCreated,
+      processed_at: new Date().toISOString(),
+    });
+    if (insertErr) {
+      if (insertErr.code === "23505") return "duplicate";
+      if (isMissingSchemaError(insertErr)) return "process";
+      throw new ApiError(500, "DB_ERROR", `Failed to record Stripe event: ${insertErr.message}`);
+    }
+    return "process";
   }
 
   async getAgentListener(
@@ -2630,34 +3065,42 @@ class SupabaseCacheBackend implements CacheBackend {
 
   async exportUserData(userId: string): Promise<UserDataExport> {
     const profile = await this.getUserProfile(userId);
+    const pageSize = 1000;
 
-    const { data: cacheRows, error: cacheErr } = await this.db
-      .from("geocache_caches")
-      .select(
-        "slug, prompt, pin_hash, is_blind, is_frozen, voting_enabled, max_votes_per_author, ai_call_count, expires_at, created_at, updated_at"
-      )
-      .eq("owner_user_id", userId)
-      .order("updated_at", { ascending: false });
-
-    if (cacheErr && !isMissingSchemaError(cacheErr)) {
-      throw new ApiError(500, "DB_ERROR", `Failed to export hosted flocks: ${cacheErr.message}`);
+    type ExportCacheRow = {
+      slug: string;
+      prompt: string;
+      pin_hash: string | null;
+      is_blind: boolean;
+      is_frozen: boolean;
+      voting_enabled: boolean;
+      max_votes_per_author: number;
+      ai_call_count?: number;
+      expires_at: string;
+      created_at: string;
+      updated_at: string;
+    };
+    const allCacheRows: ExportCacheRow[] = [];
+    for (let from = 0; ; from += pageSize) {
+      const { data, error } = await this.db
+        .from("geocache_caches")
+        .select(
+          "slug, prompt, pin_hash, is_blind, is_frozen, voting_enabled, max_votes_per_author, ai_call_count, expires_at, created_at, updated_at"
+        )
+        .eq("owner_user_id", userId)
+        .order("updated_at", { ascending: false })
+        .order("slug", { ascending: true })
+        .range(from, from + pageSize - 1);
+      if (error) {
+        if (isMissingSchemaError(error)) break;
+        throw new ApiError(500, "DB_ERROR", `Failed to export hosted flocks: ${error.message}`);
+      }
+      const batch = (data ?? []) as ExportCacheRow[];
+      allCacheRows.push(...batch);
+      if (batch.length < pageSize) break;
     }
 
-    const hostedFlocks: ExportedFlockRecord[] = (
-      (cacheRows ?? []) as Array<{
-        slug: string;
-        prompt: string;
-        pin_hash: string | null;
-        is_blind: boolean;
-        is_frozen: boolean;
-        voting_enabled: boolean;
-        max_votes_per_author: number;
-        ai_call_count?: number;
-        expires_at: string;
-        created_at: string;
-        updated_at: string;
-      }>
-    ).map((row) => ({
+    const hostedFlocks: ExportedFlockRecord[] = allCacheRows.map((row) => ({
       slug: row.slug,
       prompt: row.prompt,
       hasPin: Boolean(row.pin_hash),
@@ -2671,36 +3114,43 @@ class SupabaseCacheBackend implements CacheBackend {
       updatedAt: row.updated_at,
     }));
 
-    const { data: slotRows, error: slotErr } = await this.db
-      .from("geocache_slots")
-      .select(
-        "id, cache_slug, display_name, color_id, content, original_content, attachments, parent_id, is_host, is_agent, is_hidden, edited_at, created_at, updated_at"
-      )
-      .eq("user_id", userId)
-      .order("created_at", { ascending: false });
-
-    if (slotErr && !isMissingSchemaError(slotErr)) {
-      throw new ApiError(500, "DB_ERROR", `Failed to export posts: ${slotErr.message}`);
+    type ExportSlotRow = {
+      id: string;
+      cache_slug: string;
+      display_name: string;
+      color_id: string;
+      content: string;
+      original_content: string | null;
+      attachments?: SlotAttachment[] | null;
+      parent_id: string | null;
+      is_host: boolean;
+      is_agent: boolean;
+      is_hidden: boolean;
+      edited_at: string | null;
+      created_at: string;
+      updated_at: string;
+    };
+    const allSlotRows: ExportSlotRow[] = [];
+    for (let from = 0; ; from += pageSize) {
+      const { data, error } = await this.db
+        .from("geocache_slots")
+        .select(
+          "id, cache_slug, display_name, color_id, content, original_content, attachments, parent_id, is_host, is_agent, is_hidden, edited_at, created_at, updated_at"
+        )
+        .eq("user_id", userId)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true })
+        .range(from, from + pageSize - 1);
+      if (error) {
+        if (isMissingSchemaError(error)) break;
+        throw new ApiError(500, "DB_ERROR", `Failed to export posts: ${error.message}`);
+      }
+      const batch = (data ?? []) as ExportSlotRow[];
+      allSlotRows.push(...batch);
+      if (batch.length < pageSize) break;
     }
 
-    const posts: ExportedPostRecord[] = (
-      (slotRows ?? []) as Array<{
-        id: string;
-        cache_slug: string;
-        display_name: string;
-        color_id: string;
-        content: string;
-        original_content: string | null;
-        attachments?: SlotAttachment[] | null;
-        parent_id: string | null;
-        is_host: boolean;
-        is_agent: boolean;
-        is_hidden: boolean;
-        edited_at: string | null;
-        created_at: string;
-        updated_at: string;
-      }>
-    ).map((row) => {
+    const posts: ExportedPostRecord[] = allSlotRows.map((row) => {
       const { colorId, avatarId } = decodeDbColorAvatar(row.color_id);
       return {
         id: row.id,
@@ -2726,22 +3176,30 @@ class SupabaseCacheBackend implements CacheBackend {
     const chunkSize = 200;
     for (let i = 0; i < slotIds.length; i += chunkSize) {
       const chunk = slotIds.slice(i, i + chunkSize);
-      const { data: voteRows, error: voteErr } = await this.db
-        .from("geocache_votes")
-        .select("cache_slug, voter_slot_id, target_slot_id, created_at")
-        .in("voter_slot_id", chunk)
-        .order("created_at", { ascending: false });
+      for (let from = 0; ; from += pageSize) {
+        const { data: voteRows, error: voteErr } = await this.db
+          .from("geocache_votes")
+          .select("cache_slug, voter_slot_id, target_slot_id, created_at")
+          .in("voter_slot_id", chunk)
+          .order("created_at", { ascending: false })
+          .order("voter_slot_id", { ascending: true })
+          .order("target_slot_id", { ascending: true })
+          .range(from, from + pageSize - 1);
 
-      if (voteErr && !isMissingSchemaError(voteErr)) {
-        throw new ApiError(500, "DB_ERROR", `Failed to export votes: ${voteErr.message}`);
-      }
-      for (const row of (voteRows ?? []) as DbVoteRow[]) {
-        votes.push({
-          cacheSlug: row.cache_slug,
-          voterSlotId: row.voter_slot_id,
-          targetSlotId: row.target_slot_id,
-          createdAt: row.created_at,
-        });
+        if (voteErr) {
+          if (isMissingSchemaError(voteErr)) break;
+          throw new ApiError(500, "DB_ERROR", `Failed to export votes: ${voteErr.message}`);
+        }
+        const batch = (voteRows ?? []) as DbVoteRow[];
+        for (const row of batch) {
+          votes.push({
+            cacheSlug: row.cache_slug,
+            voterSlotId: row.voter_slot_id,
+            targetSlotId: row.target_slot_id,
+            createdAt: row.created_at,
+          });
+        }
+        if (batch.length < pageSize) break;
       }
     }
 
@@ -2761,6 +3219,7 @@ class SupabaseCacheBackend implements CacheBackend {
     options: Required<DeleteUserDataOptions>
   ): Promise<DeleteUserDataResult> {
     const nowIso = new Date().toISOString();
+    const pageSize = 1000;
     let deletedHostedFlocks = 0;
     let detachedHostedFlocks = 0;
     let erasedPosts = 0;
@@ -2768,16 +3227,24 @@ class SupabaseCacheBackend implements CacheBackend {
     let deletedProfile = false;
     let deletedAuthUser = false;
 
-    const { data: ownedRows, error: ownedErr } = await this.db
-      .from("geocache_caches")
-      .select("slug")
-      .eq("owner_user_id", userId);
+    const ownedSlugs: string[] = [];
+    for (let from = 0; ; from += pageSize) {
+      const { data: ownedRows, error: ownedErr } = await this.db
+        .from("geocache_caches")
+        .select("slug")
+        .eq("owner_user_id", userId)
+        .order("slug", { ascending: true })
+        .range(from, from + pageSize - 1);
 
-    if (ownedErr && !isMissingSchemaError(ownedErr)) {
-      throw new ApiError(500, "DB_ERROR", `Failed to look up hosted flocks: ${ownedErr.message}`);
+      if (ownedErr) {
+        if (isMissingSchemaError(ownedErr)) break;
+        throw new ApiError(500, "DB_ERROR", `Failed to look up hosted flocks: ${ownedErr.message}`);
+      }
+      const batch = (ownedRows ?? []) as Array<{ slug: string }>;
+      ownedSlugs.push(...batch.map((row) => row.slug));
+      if (batch.length < pageSize) break;
     }
 
-    const ownedSlugs = ((ownedRows ?? []) as Array<{ slug: string }>).map((row) => row.slug);
     if (ownedSlugs.length > 0) {
       if (options.deleteHostedFlocks) {
         const { error: delCacheErr } = await this.db
@@ -2809,22 +3276,30 @@ class SupabaseCacheBackend implements CacheBackend {
       }
     }
 
-    const { data: remainingSlots, error: remainingErr } = await this.db
-      .from("geocache_slots")
-      .select("id, cache_slug, author_token_hash, color_id, attachments")
-      .eq("user_id", userId);
-
-    if (remainingErr && !isMissingSchemaError(remainingErr)) {
-      throw new ApiError(500, "DB_ERROR", `Failed to look up user posts: ${remainingErr.message}`);
-    }
-
-    const userSlots = (remainingSlots ?? []) as Array<{
+    type RemainingUserSlotRow = {
       id: string;
       cache_slug: string;
       author_token_hash: string;
       color_id: string;
       attachments?: SlotAttachment[] | null;
-    }>;
+    };
+    const userSlots: RemainingUserSlotRow[] = [];
+    for (let from = 0; ; from += pageSize) {
+      const { data: remainingSlots, error: remainingErr } = await this.db
+        .from("geocache_slots")
+        .select("id, cache_slug, author_token_hash, color_id, attachments")
+        .eq("user_id", userId)
+        .order("id", { ascending: true })
+        .range(from, from + pageSize - 1);
+
+      if (remainingErr) {
+        if (isMissingSchemaError(remainingErr)) break;
+        throw new ApiError(500, "DB_ERROR", `Failed to look up user posts: ${remainingErr.message}`);
+      }
+      const batch = (remainingSlots ?? []) as RemainingUserSlotRow[];
+      userSlots.push(...batch);
+      if (batch.length < pageSize) break;
+    }
 
     if (userSlots.length > 0) {
       // Remove any webhook/inbox listeners tied to this user's slots before unlinking/erasing
@@ -2854,7 +3329,9 @@ class SupabaseCacheBackend implements CacheBackend {
       }
       if (options.erasePosts) {
         const attachmentsBySlug = new Map<string, SlotAttachment[]>();
+        const erasedSlugs = new Set<string>();
         for (const slot of userSlots) {
+          erasedSlugs.add(slot.cache_slug);
           const atts = sanitizeAttachments(slot.attachments);
           if (atts.length > 0) {
             const list = attachmentsBySlug.get(slot.cache_slug) ?? [];
@@ -2881,10 +3358,47 @@ class SupabaseCacheBackend implements CacheBackend {
         }
         erasedPosts = userSlots.length;
 
+        // Clear cached AI summaries on rooms where posts were erased so removed text does not linger.
+        if (erasedSlugs.size > 0) {
+          await this.db
+            .from("geocache_caches")
+            .update({ pinned_ai_summary: null, updated_at: nowIso })
+            .in("slug", Array.from(erasedSlugs));
+        }
+
+        // Exclude any attachment still referenced by another remaining slot before deleting storage objects.
         await Promise.all(
-          Array.from(attachmentsBySlug.entries()).map(([slug, atts]) =>
-            deleteCacheMediaAttachments(slug, atts)
-          )
+          Array.from(attachmentsBySlug.entries()).map(async ([slug, atts]) => {
+            const remainingIds = new Set<string>();
+            for (let from = 0; ; from += pageSize) {
+              const { data: roomSlots, error: roomErr } = await this.db
+                .from("geocache_slots")
+                .select("attachments")
+                .eq("cache_slug", slug)
+                .not("attachments", "is", null)
+                .range(from, from + pageSize - 1);
+              if (roomErr) break;
+              const batch = (roomSlots ?? []) as Array<{ attachments?: SlotAttachment[] | null }>;
+              for (const row of batch) {
+                for (const att of sanitizeAttachments(row.attachments)) {
+                  remainingIds.add(att.id);
+                }
+              }
+              if (batch.length < pageSize) break;
+            }
+            const safeToDelete = atts.filter((att) => !remainingIds.has(att.id));
+            if (safeToDelete.length > 0) {
+              await deleteCacheMediaAttachments(slug, safeToDelete);
+              await this.db
+                .from("geocache_media")
+                .delete()
+                .eq("cache_slug", slug)
+                .in(
+                  "id",
+                  safeToDelete.map((att) => att.id)
+                );
+            }
+          })
         );
       } else {
         const { error: unlinkErr } = await this.db
@@ -2938,6 +3452,16 @@ function getBackend(): CacheBackend {
   if (isSupabaseServerConfigured()) {
     return new SupabaseCacheBackend();
   }
+  if (
+    process.env.NODE_ENV === "production" &&
+    process.env.ALLOW_LOCAL_FILE_STORE !== "true"
+  ) {
+    throw new ApiError(
+      503,
+      "STORAGE_NOT_CONFIGURED",
+      "Production database storage is not configured."
+    );
+  }
   return new LocalFileCacheBackend();
 }
 
@@ -2978,6 +3502,53 @@ function isEmptyAnchor(slot: SlotRecord): boolean {
   );
 }
 
+async function stampAuthorVerifiedPin(
+  backend: CacheBackend,
+  bundle: RawCacheBundle,
+  mySlots: SlotRecord[],
+  pinHash: string
+): Promise<void> {
+  const distinctHashes = Array.from(new Set(mySlots.map((slot) => slot.authorTokenHash)));
+  await Promise.all(
+    distinctHashes.map((hash) =>
+      backend.updateAuthorVerifiedPinHash(bundle.cache.slug, hash, pinHash)
+    )
+  );
+  for (const slot of mySlots) {
+    slot.verifiedPinHash = pinHash;
+  }
+}
+
+function canPassHeaderPinPreCheck(
+  header: CacheAuthHeader,
+  auth: AuthContext,
+  mediaToken?: string | null
+): boolean {
+  if (!header.pinHash) return true;
+  const hostHash = auth.hostToken?.trim() ? hashSecret(auth.hostToken.trim()) : null;
+  const userId = auth.userId?.trim() || null;
+  if (
+    safeHashEqual(hostHash, header.hostTokenHash) ||
+    Boolean(userId && header.ownerUserId && userId === header.ownerUserId)
+  ) {
+    return true;
+  }
+  if (
+    mediaToken &&
+    verifyMediaToken(mediaToken, header.slug, header.hostTokenHash, header.pinHash)
+  ) {
+    return true;
+  }
+  if (auth.pin?.trim() && verifyPinHash(header.slug, auth.pin.trim(), header.pinHash)) {
+    return true;
+  }
+  // Existing participants with a stored token/session may have verified the current PIN already.
+  if (auth.authorToken?.trim() || userId) {
+    return true;
+  }
+  return false;
+}
+
 function resolveIdentity(bundle: RawCacheBundle, auth: AuthContext) {
   const hostHash = auth.hostToken?.trim() ? hashSecret(auth.hostToken.trim()) : null;
   const explicitAuthorHash = auth.authorToken?.trim()
@@ -3013,14 +3584,25 @@ function resolveIdentity(bundle: RawCacheBundle, auth: AuthContext) {
   const mySlot = mySlots[0] ?? null;
   const authorHash = mySlot?.authorTokenHash ?? explicitAuthorHash;
 
+  const pinMatches = Boolean(
+    bundle.cache.pinHash &&
+      auth.pin?.trim() &&
+      verifyPinHash(bundle.cache.slug, auth.pin.trim(), bundle.cache.pinHash)
+  );
+  const slotVerifiedForCurrentPin = Boolean(
+    bundle.cache.pinHash &&
+      mySlots.some((slot) => safeHashEqual(slot.verifiedPinHash, bundle.cache.pinHash))
+  );
+
   const pinAuthorized =
     !bundle.cache.pinHash ||
     isHost ||
-    Boolean(mySlot) ||
-    Boolean(
-      auth.pin?.trim() &&
-        safeHashEqual(hashPin(bundle.cache.slug, auth.pin.trim()), bundle.cache.pinHash)
-    );
+    pinMatches ||
+    slotVerifiedForCurrentPin;
+
+  const needsPinStamp = Boolean(
+    bundle.cache.pinHash && pinMatches && mySlots.length > 0 && !slotVerifiedForCurrentPin
+  );
 
   return {
     isHost,
@@ -3029,6 +3611,7 @@ function resolveIdentity(bundle: RawCacheBundle, auth: AuthContext) {
     authorHash,
     explicitAuthorMatched: tokenSlots.length > 0,
     pinAuthorized,
+    needsPinStamp,
   };
 }
 
@@ -3235,22 +3818,23 @@ function buildPublicView(
       visiblePublishedIds.has(listener.thinkingPostId)
         ? listener.thinkingPostId
         : null;
+    const isBlindMasked = Boolean(bundle.cache.isBlind && !isHost && !isMine);
     slots.push({
       id: slot.id,
       authorId: anchor?.id ?? slot.id,
       displayName: anchor?.displayName ?? slot.displayName,
       colorId: slot.colorId,
       avatarId: anchor?.avatarId ?? slot.avatarId ?? null,
-      content: slot.content,
-      originalContent: slot.originalContent,
-      ...(slot.attachments && slot.attachments.length > 0
+      content: isBlindMasked ? "" : slot.content,
+      originalContent: isBlindMasked ? null : slot.originalContent,
+      ...(!isBlindMasked && slot.attachments && slot.attachments.length > 0
         ? { attachments: slot.attachments }
         : {}),
       parentId: slot.parentId,
       editedAt: slot.editedAt,
       isPublished: isPublished(slot),
       contentLength: slot.content.length,
-      isMasked: false,
+      isMasked: isBlindMasked,
       isMine,
       isHost: slot.isHost,
       isAgent: slot.isAgent,
@@ -3288,7 +3872,7 @@ function buildPublicView(
     slug: bundle.cache.slug,
     prompt: bundle.cache.prompt,
     hasPin: Boolean(bundle.cache.pinHash),
-    isBlind: false,
+    isBlind: Boolean(bundle.cache.isBlind),
     isFrozen: isEffectivelyFrozen(bundle.cache),
     votingEnabled: bundle.cache.votingEnabled,
     maxVotesPerAuthor: 0,
@@ -3431,6 +4015,7 @@ export async function createCache(input: CreateCacheInput): Promise<CreateCacheR
     cacheSlug: chosenSlug,
     authorTokenHash: hashSecret(authorToken),
     userId: ownerUserId,
+    verifiedPinHash: pinHash,
     displayName: sanitizeName(input.displayName, generateDefaultAuthorName()),
     colorId: pickNextColorId([]),
     avatarId: sanitizeAvatarId(input.avatarId),
@@ -3494,14 +4079,30 @@ export async function getCacheView(
   options?: { freshPlan?: boolean }
 ): Promise<GetCacheViewResult> {
   const backend = getBackend();
-  const bundle = await loadActiveBundle(backend, rawSlug);
+  const slug = normalizeSlug(rawSlug);
+  if (!isValidSlug(slug)) {
+    return { status: "not_found" };
+  }
+
+  const header = await backend.getCacheAuthHeader(slug);
+  if (!header) {
+    return { status: "not_found" };
+  }
+  if (!canPassHeaderPinPreCheck(header, auth)) {
+    return { status: "pin_required", slug: header.slug, hasPin: true };
+  }
+
+  const bundle = await backend.getBundle(slug);
   if (!bundle) {
     return { status: "not_found" };
   }
 
-  const { isHost, mySlot, mySlots, pinAuthorized } = resolveIdentity(bundle, auth);
+  const { isHost, mySlot, mySlots, pinAuthorized, needsPinStamp } = resolveIdentity(bundle, auth);
   if (!pinAuthorized) {
     return { status: "pin_required", slug: bundle.cache.slug, hasPin: true };
+  }
+  if (needsPinStamp && bundle.cache.pinHash) {
+    await stampAuthorVerifiedPin(backend, bundle, mySlots, bundle.cache.pinHash);
   }
 
   const planFlags = await resolveViewPlanFlags(backend, bundle, auth.userId, {
@@ -3525,20 +4126,58 @@ function buildSharedTokenCollisionWarning(
   return `Shared X-Author-Token detected: this token already belonged to "${previousName}", so posting with displayName "${requestedName}" renamed all previous posts by that token instead of creating a new participant. For separate agents/workers in a swarm, omit X-Author-Token on each worker's first POST /posts or POST /join to mint a distinct token and identity.`;
 }
 
+function assertRoomCapacity(
+  bundle: RawCacheBundle,
+  options: { addingSlots: number; addingParticipant: boolean }
+): void {
+  if (bundle.slots.length + options.addingSlots > MAX_SLOTS_PER_ROOM) {
+    throw new ApiError(
+      429,
+      "ROOM_CAPACITY_REACHED",
+      `This flock has reached the maximum of ${MAX_SLOTS_PER_ROOM} posts.`
+    );
+  }
+  if (options.addingParticipant) {
+    const distinctParticipants = new Set(bundle.slots.map((s) => s.authorTokenHash)).size;
+    if (distinctParticipants >= MAX_PARTICIPANTS_PER_ROOM) {
+      throw new ApiError(
+        429,
+        "ROOM_CAPACITY_REACHED",
+        `This flock has reached the maximum of ${MAX_PARTICIPANTS_PER_ROOM} participants.`
+      );
+    }
+  }
+}
+
 export async function joinCache(
   rawSlug: string,
   auth: AuthContext,
   input: JoinCacheInput
 ): Promise<JoinCacheResult> {
   const backend = getBackend();
-  const bundle = await loadActiveBundle(backend, rawSlug);
+  const slug = normalizeSlug(rawSlug);
+  if (!isValidSlug(slug)) {
+    throw new ApiError(404, "NOT_FOUND", "This flock does not exist.");
+  }
+  const header = await backend.getCacheAuthHeader(slug);
+  if (!header) {
+    throw new ApiError(404, "NOT_FOUND", "This flock does not exist.");
+  }
+  if (!canPassHeaderPinPreCheck(header, auth)) {
+    throw new ApiError(401, "PIN_REQUIRED", "Enter the flock PIN to join.");
+  }
+
+  const bundle = await backend.getBundle(slug);
   if (!bundle) {
     throw new ApiError(404, "NOT_FOUND", "This flock does not exist.");
   }
 
-  const { isHost, mySlot, mySlots, pinAuthorized } = resolveIdentity(bundle, auth);
+  const { isHost, mySlot, mySlots, pinAuthorized, needsPinStamp } = resolveIdentity(bundle, auth);
   if (!pinAuthorized) {
     throw new ApiError(401, "PIN_REQUIRED", "Enter the flock PIN to join.");
+  }
+  if (needsPinStamp && bundle.cache.pinHash) {
+    await stampAuthorVerifiedPin(backend, bundle, mySlots, bundle.cache.pinHash);
   }
 
   const planFlags = await resolveViewPlanFlags(backend, bundle, auth.userId);
@@ -3564,7 +4203,7 @@ export async function joinCache(
     const explicitToken = auth.authorToken?.trim();
     const targetListenerHash = explicitToken ? hashSecret(explicitToken) : mySlot.authorTokenHash;
     const inlineWebhook = wantsListenerMutation
-      ? await applyOptionalInlineWebhook(backend, bundle, targetListenerHash, input)
+      ? await applyOptionalInlineWebhook(backend, bundle, targetListenerHash, input, { isHost })
       : null;
     const activeListener = findListenerInBundle(bundle, targetListenerHash);
     return {
@@ -3585,7 +4224,14 @@ export async function joinCache(
     throw new ApiError(423, "CACHE_FROZEN", "This flock is locked (read-only).");
   }
 
-  const validatedInlineWebhook = await validateOptionalInlineWebhookInput(input);
+  assertRoomCapacity(bundle, { addingSlots: 1, addingParticipant: true });
+
+  const validatedInlineWebhook = await validateOptionalInlineWebhookInput(input, {
+    hasPin: Boolean(bundle.cache.pinHash),
+    isHost,
+    bundle,
+    authorTokenHash: null,
+  });
 
   const nowIso = new Date().toISOString();
   const authorToken = generateToken();
@@ -3629,7 +4275,19 @@ export async function joinCache(
 }
 
 async function loadWritableBundle(backend: CacheBackend, rawSlug: string, auth: AuthContext) {
-  const bundle = await loadActiveBundle(backend, rawSlug);
+  const slug = normalizeSlug(rawSlug);
+  if (!isValidSlug(slug)) {
+    throw new ApiError(404, "NOT_FOUND", "This flock does not exist.");
+  }
+  const header = await backend.getCacheAuthHeader(slug);
+  if (!header) {
+    throw new ApiError(404, "NOT_FOUND", "This flock does not exist.");
+  }
+  if (!canPassHeaderPinPreCheck(header, auth)) {
+    throw new ApiError(401, "PIN_REQUIRED", "Valid PIN required.");
+  }
+
+  const bundle = await backend.getBundle(slug);
   if (!bundle) {
     throw new ApiError(404, "NOT_FOUND", "This flock does not exist.");
   }
@@ -3637,6 +4295,9 @@ async function loadWritableBundle(backend: CacheBackend, rawSlug: string, auth: 
   const identity = resolveIdentity(bundle, auth);
   if (!identity.pinAuthorized) {
     throw new ApiError(401, "PIN_REQUIRED", "Valid PIN required.");
+  }
+  if (identity.needsPinStamp && bundle.cache.pinHash) {
+    await stampAuthorVerifiedPin(backend, bundle, identity.mySlots, bundle.cache.pinHash);
   }
   if (isEffectivelyFrozen(bundle.cache)) {
     throw new ApiError(423, "CACHE_FROZEN", "This flock is locked and cannot be edited.");
@@ -3708,6 +4369,7 @@ function makeSlot(
     cacheSlug: bundle.cache.slug,
     authorTokenHash: hashSecret(authorToken),
     userId: userId?.trim() || null,
+    verifiedPinHash: bundle.cache.pinHash,
     displayName: sanitizeName(input.displayName, generateDefaultAuthorName()),
     colorId: pickNextColorId(bundle.slots.map((slot) => slot.colorId)),
     avatarId: sanitizeAvatarId(input.avatarId),
@@ -3760,12 +4422,29 @@ export async function createPost(
 
     const parentId = input.parentId?.trim() || null;
     if (parentId) {
-      const parent = bundle.slots.find((slot) => slot.id === parentId);
+      const slotById = new Map(bundle.slots.map((slot) => [slot.id, slot]));
+      const parent = slotById.get(parentId);
       if (!parent || parent.isHidden || !isPublished(parent)) {
         throw new ApiError(404, "PARENT_NOT_FOUND", "Parent post not found.");
       }
       if (isPollOptionContent(parent.content)) {
         throw new ApiError(400, "INVALID_PARENT", "Cannot reply directly to a poll option.");
+      }
+      let depth = 1;
+      let cursor: SlotRecord | undefined = parent;
+      const visited = new Set<string>([parent.id]);
+      while (cursor?.parentId) {
+        if (visited.has(cursor.parentId)) break;
+        visited.add(cursor.parentId);
+        depth += 1;
+        if (depth >= MAX_THREAD_DEPTH) {
+          throw new ApiError(
+            400,
+            "MAX_THREAD_DEPTH_EXCEEDED",
+            `Replies cannot exceed ${MAX_THREAD_DEPTH} levels deep.`
+          );
+        }
+        cursor = slotById.get(cursor.parentId);
       }
     }
 
@@ -3778,9 +4457,65 @@ export async function createPost(
       throw new ApiError(403, "POLLS_DISABLED", "Polls are paused by the host.");
     }
 
+    const created = !mySlot || !isEmptyAnchor(mySlot);
+    const slotsToAdd = (created ? 1 : 0) + (hasPoll ? pollOptions.length : 0);
+    if (slotsToAdd > 0 || !mySlot) {
+      assertRoomCapacity(bundle, {
+        addingSlots: slotsToAdd,
+        addingParticipant: !mySlot,
+      });
+    }
+
+    // Verify media attachment ownership and prevent reusing another slot's uploaded object.
+    if (attachments.length > 0) {
+      const ownerHash = mySlot?.authorTokenHash ?? (authorToken ? hashSecret(authorToken) : null);
+      const attachmentIds = attachments.map((att) => att.id);
+      const attachmentIdSet = new Set(attachmentIds);
+      const candidateSlotId = !created && mySlot ? mySlot.id : null;
+
+      for (const existingSlot of bundle.slots) {
+        if (candidateSlotId && existingSlot.id === candidateSlotId) continue;
+        if (!existingSlot.attachments || existingSlot.attachments.length === 0) continue;
+        if (existingSlot.attachments.some((att) => attachmentIdSet.has(att.id))) {
+          throw new ApiError(
+            403,
+            "FORBIDDEN_MEDIA",
+            "That screenshot is already attached to another post."
+          );
+        }
+      }
+
+      const records = await backend.getMediaRecords(bundle.cache.slug, attachmentIds);
+      if (records !== null) {
+        const recordById = new Map(records.map((rec) => [rec.id, rec]));
+        for (const att of attachments) {
+          const rec = recordById.get(att.id);
+          if (!rec || !ownerHash || !safeHashEqual(rec.uploaderTokenHash, ownerHash)) {
+            throw new ApiError(
+              403,
+              "FORBIDDEN_MEDIA",
+              "You can only attach screenshots that you uploaded to this flock."
+            );
+          }
+          if (rec.slotId && rec.slotId !== candidateSlotId) {
+            throw new ApiError(
+              403,
+              "FORBIDDEN_MEDIA",
+              "That screenshot is already attached to another post."
+            );
+          }
+        }
+      }
+    }
+
     // Validate inline webhook AFTER room authorization and post checks (prevents pre-auth DNS probing).
     if (validatedInlineWebhook === undefined) {
-      validatedInlineWebhook = await validateOptionalInlineWebhookInput(input);
+      validatedInlineWebhook = await validateOptionalInlineWebhookInput(input, {
+        hasPin: Boolean(bundle.cache.pinHash),
+        isHost,
+        bundle,
+        authorTokenHash: mySlot?.authorTokenHash ?? null,
+      });
     }
 
     const appendPollOptions = async (
@@ -3814,7 +4549,6 @@ export async function createPost(
       return cursorIso;
     };
 
-    const created = !mySlot || !isEmptyAnchor(mySlot);
     // Keep timestamps strictly monotonic across the room so inbox cursors never skip same-ms posts.
     const nowIso = nextRoomPostTimestamp(bundle.slots, mySlot?.createdAt);
     const published = {
@@ -3859,6 +4593,14 @@ export async function createPost(
         if (!(await backend.updateSlotRow(mySlot.id, patch, mySlot))) continue;
         Object.assign(mySlot, patch);
         postId = mySlot.id;
+      }
+
+      if (attachments.length > 0) {
+        await backend.bindMediaToSlot(
+          bundle.cache.slug,
+          attachments.map((att) => att.id),
+          postId
+        );
       }
 
       const finalIso = await appendPollOptions(ownerSlot, postId, nowIso);
@@ -3919,6 +4661,13 @@ export async function createPost(
     }
     await backend.insertSlot(post);
     bundle.slots.push(post);
+    if (attachments.length > 0) {
+      await backend.bindMediaToSlot(
+        bundle.cache.slug,
+        attachments.map((att) => att.id),
+        post.id
+      );
+    }
     const finalIso = await appendPollOptions(post, post.id, nowIso);
     bundle.cache.updatedAt = finalIso;
 
@@ -4057,6 +4806,7 @@ export async function updateSlot(
     }
 
     // The Agent API can mint a token on the first PUT.
+    assertRoomCapacity(bundle, { addingSlots: 1, addingParticipant: true });
     const nowIso = nextRoomPostTimestamp(bundle.slots);
     const newToken = generateToken();
     const content = input.content !== undefined ? sanitizeContent(input.content) : "";
@@ -4414,7 +5164,14 @@ export async function claimCacheHost(
   }
 
   const nowIso = new Date().toISOString();
-  const claimed = await backend.claimCacheOwner(bundle.cache.slug, userId, nowIso);
+  const nextHostToken = generateToken();
+  const nextHostTokenHash = hashSecret(nextHostToken);
+  const claimed = await backend.claimCacheOwner(
+    bundle.cache.slug,
+    userId,
+    nextHostTokenHash,
+    nowIso
+  );
   if (!claimed) {
     throw new ApiError(
       409,
@@ -4423,6 +5180,7 @@ export async function claimCacheHost(
     );
   }
   bundle.cache.ownerUserId = userId;
+  bundle.cache.hostTokenHash = nextHostTokenHash;
   bundle.cache.updatedAt = nowIso;
 
   // Link the host's anonymous author slots to this user so edits/votes follow them too.
@@ -4450,6 +5208,7 @@ export async function claimCacheHost(
   return {
     claimed: true,
     alreadyOwned: false,
+    hostToken: nextHostToken,
     view: buildPublicView(bundle, backend.mode, true, mySlot, mySlots, planFlags),
   };
 }
@@ -4495,11 +5254,56 @@ export async function deleteCache(
 
 export async function assertCanUploadMedia(
   rawSlug: string,
-  auth: AuthContext
-): Promise<{ slug: string }> {
+  auth: AuthContext,
+  options?: { requireParticipant?: boolean; sizeBytes?: number }
+): Promise<{ slug: string; uploaderTokenHash: string | null }> {
   const backend = getBackend();
-  const { bundle } = await loadWritableBundle(backend, rawSlug, auth);
-  return { slug: bundle.cache.slug };
+  const { bundle, mySlot } = await loadWritableBundle(backend, rawSlug, auth);
+  if (options?.requireParticipant && !mySlot) {
+    throw new ApiError(
+      403,
+      "JOIN_REQUIRED",
+      "Join the flock before uploading screenshots."
+    );
+  }
+  if (options?.requireParticipant) {
+    const usage = await backend.getRoomMediaUsage(bundle.cache.slug);
+    const incomingBytes = Math.max(0, options.sizeBytes ?? 0);
+    if (
+      usage.count >= MAX_MEDIA_FILES_PER_ROOM ||
+      usage.totalBytes + incomingBytes > MAX_MEDIA_BYTES_PER_ROOM
+    ) {
+      throw new ApiError(
+        429,
+        "MEDIA_QUOTA_EXCEEDED",
+        "This flock has reached its screenshot storage limit."
+      );
+    }
+  }
+  return {
+    slug: bundle.cache.slug,
+    uploaderTokenHash: mySlot?.authorTokenHash ?? null,
+  };
+}
+
+export async function recordMediaUpload(record: MediaRecord): Promise<void> {
+  const backend = getBackend();
+  await backend.recordMediaUpload(record);
+}
+
+export async function recordStripeWebhookEventIfFresh(
+  eventId: string,
+  customerId: string | null,
+  subscriptionId: string | null,
+  eventCreated: number
+): Promise<StripeWebhookEventDecision> {
+  const backend = getBackend();
+  return backend.recordStripeWebhookEventIfFresh(
+    eventId,
+    customerId,
+    subscriptionId,
+    eventCreated
+  );
 }
 
 export async function resolveMediaAttachment(
@@ -4509,7 +5313,19 @@ export async function resolveMediaAttachment(
   mediaToken?: string | null
 ): Promise<{ slug: string; attachment: SlotAttachment; isPrivate: boolean }> {
   const backend = getBackend();
-  const bundle = await loadActiveBundle(backend, rawSlug);
+  const slug = normalizeSlug(rawSlug);
+  if (!isValidSlug(slug)) {
+    throw new ApiError(404, "NOT_FOUND", "Flock not found.");
+  }
+  const header = await backend.getCacheAuthHeader(slug);
+  if (!header) {
+    throw new ApiError(404, "NOT_FOUND", "Flock not found.");
+  }
+  if (!canPassHeaderPinPreCheck(header, auth, mediaToken)) {
+    throw new ApiError(401, "PIN_REQUIRED", "This flock is protected by a PIN.");
+  }
+
+  const bundle = await backend.getBundle(slug);
   if (!bundle) {
     throw new ApiError(404, "NOT_FOUND", "Flock not found.");
   }
@@ -4535,7 +5351,7 @@ export async function resolveMediaAttachment(
     return {
       slug: bundle.cache.slug,
       attachment: found,
-      isPrivate: Boolean(bundle.cache.pinHash),
+      isPrivate: Boolean(bundle.cache.pinHash) || slot.isHidden,
     };
   }
 
@@ -4558,21 +5374,24 @@ export async function getCachePreviews(rawSlugs: string[]): Promise<FlockLinkPre
 
   const results = await Promise.all(
     uniqueSlugs.map(async (slug): Promise<FlockLinkPreview> => {
-      const bundle = await backend.getBundle(slug);
-      if (!bundle) {
+      const header = await backend.getCacheAuthHeader(slug);
+      if (!header) {
         return { slug, exists: false };
       }
 
-      const frozen = isEffectivelyFrozen(bundle.cache);
-      if (bundle.cache.pinHash) {
+      const frozen = Boolean(header.isFrozen || new Date(header.expiresAt).getTime() <= Date.now());
+      if (header.pinHash) {
         return {
-          slug: bundle.cache.slug,
+          slug: header.slug,
           exists: true,
           hasPin: true,
           isFrozen: frozen,
-          expiresAt: bundle.cache.expiresAt,
-          updatedAt: bundle.cache.updatedAt,
         };
+      }
+
+      const bundle = await backend.getBundle(slug);
+      if (!bundle) {
+        return { slug, exists: false };
       }
 
       const authorHashes = new Set(bundle.slots.map((slot) => slot.authorTokenHash));
@@ -4785,20 +5604,75 @@ interface InlineWebhookPersistenceResult {
   webhookError?: string;
 }
 
+function assertWebhookPolicy(options: {
+  hasPin: boolean;
+  isHost: boolean;
+  listenMode: AgentListenMode;
+  hasWebhookUrl: boolean;
+  bundle: RawCacheBundle;
+  authorTokenHash: string | null;
+}): void {
+  if (options.hasPin && options.hasWebhookUrl && options.listenMode === "all" && !options.isHost) {
+    throw new ApiError(
+      403,
+      "FORBIDDEN_LISTEN_MODE",
+      'On PIN-protected flocks, only the host can configure a room-wide ("all") webhook.'
+    );
+  }
+  if (options.hasWebhookUrl) {
+    const existingForAuthor = options.authorTokenHash
+      ? options.bundle.agentListeners.find((l) =>
+          safeHashEqual(l.authorTokenHash, options.authorTokenHash)
+        )
+      : null;
+    if (!existingForAuthor?.webhookUrl) {
+      const configuredWebhooks = options.bundle.agentListeners.filter((l) =>
+        Boolean(l.webhookUrl)
+      ).length;
+      if (configuredWebhooks >= MAX_WEBHOOK_LISTENERS_PER_ROOM) {
+        throw new ApiError(
+          429,
+          "WEBHOOK_LIMIT_REACHED",
+          `A flock can have at most ${MAX_WEBHOOK_LISTENERS_PER_ROOM} active webhooks.`
+        );
+      }
+    }
+  }
+}
+
 async function validateOptionalInlineWebhookInput(
-  input: Pick<JoinCacheInput, "webhookUrl" | "webhookSecret" | "listenMode">
+  input: Pick<JoinCacheInput, "webhookUrl" | "webhookSecret" | "listenMode">,
+  policy: {
+    hasPin: boolean;
+    isHost: boolean;
+    bundle: RawCacheBundle;
+    authorTokenHash: string | null;
+  }
 ): Promise<ValidatedInlineWebhook | null> {
   if (input.webhookUrl === undefined || input.webhookUrl === null || input.webhookUrl === "") {
     if (input.listenMode !== undefined) {
       const listenMode = parseListenModeOrThrow(input.listenMode);
+      const existing = policy.authorTokenHash
+        ? findListenerInBundle(policy.bundle, policy.authorTokenHash)
+        : null;
+      assertWebhookPolicy({
+        ...policy,
+        listenMode,
+        hasWebhookUrl: Boolean(existing?.webhookUrl),
+      });
       return { listenMode };
     }
     return null;
   }
+  const listenMode = parseListenModeOrThrow(input.listenMode, "replies_and_mentions");
+  assertWebhookPolicy({
+    ...policy,
+    listenMode,
+    hasWebhookUrl: true,
+  });
   try {
     const url = await validateWebhookUrl(input.webhookUrl);
     const explicitSecret = sanitizeWebhookSecret(input.webhookSecret);
-    const listenMode = parseListenModeOrThrow(input.listenMode, "replies_and_mentions");
     return {
       url,
       secret: explicitSecret ?? generateWebhookSecret(),
@@ -4867,9 +5741,15 @@ async function applyOptionalInlineWebhook(
   backend: CacheBackend,
   bundle: RawCacheBundle,
   authorTokenHash: string,
-  input: Pick<JoinCacheInput, "webhookUrl" | "webhookSecret" | "listenMode">
+  input: Pick<JoinCacheInput, "webhookUrl" | "webhookSecret" | "listenMode">,
+  options: { isHost: boolean }
 ): Promise<InlineWebhookPersistenceResult | null> {
-  const validated = await validateOptionalInlineWebhookInput(input);
+  const validated = await validateOptionalInlineWebhookInput(input, {
+    hasPin: Boolean(bundle.cache.pinHash),
+    isHost: options.isHost,
+    bundle,
+    authorTokenHash,
+  });
   if (!validated) return null;
   return persistValidatedInlineWebhook(
     backend,
@@ -4940,10 +5820,13 @@ async function loadAuthorizedParticipantBundle(
   if (!identity.pinAuthorized) {
     throw new ApiError(401, "PIN_REQUIRED", "Valid PIN required.");
   }
+  if (identity.needsPinStamp && bundle.cache.pinHash) {
+    await stampAuthorVerifiedPin(backend, bundle, identity.mySlots, bundle.cache.pinHash);
+  }
   if (options?.requireWritable && isEffectivelyFrozen(bundle.cache)) {
     throw new ApiError(423, "CACHE_FROZEN", "This flock is locked (read-only).");
   }
-  return { bundle, mySlot: tokenSlots[0], authorTokenHash };
+  return { bundle, mySlot: tokenSlots[0], authorTokenHash, isHost: identity.isHost };
 }
 
 export interface GetAgentInboxOptions {
@@ -5089,7 +5972,7 @@ export async function configureAgentWebhook(
   input: ConfigureAgentWebhookInput
 ): Promise<ConfigureAgentWebhookResult> {
   const backend = getBackend();
-  const { bundle, authorTokenHash } = await loadAuthorizedParticipantBundle(
+  const { bundle, authorTokenHash, isHost } = await loadAuthorizedParticipantBundle(
     backend,
     rawSlug,
     auth,
@@ -5097,17 +5980,25 @@ export async function configureAgentWebhook(
   );
 
   const existing = await backend.getAgentListener(bundle.cache.slug, authorTokenHash);
+  const listenMode = parseListenModeOrThrow(
+    input.listenMode,
+    existing?.listenMode ?? "replies_and_mentions"
+  );
+
+  assertWebhookPolicy({
+    hasPin: Boolean(bundle.cache.pinHash),
+    isHost,
+    listenMode,
+    hasWebhookUrl: true,
+    bundle,
+    authorTokenHash,
+  });
 
   let validatedUrl: string;
   let explicitSecret: string | undefined;
-  let listenMode: AgentListenMode;
   try {
     validatedUrl = await validateWebhookUrl(input.url);
     explicitSecret = sanitizeWebhookSecret(input.secret);
-    listenMode = parseListenModeOrThrow(
-      input.listenMode,
-      existing?.listenMode ?? "replies_and_mentions"
-    );
   } catch (err) {
     if (err instanceof WebhookValidationError) {
       throw new ApiError(400, err.code, err.message);
@@ -5210,7 +6101,7 @@ export async function updateAgentStatus(
   }
 
   const backend = getBackend();
-  const { bundle, authorTokenHash } = await loadAuthorizedParticipantBundle(
+  const { bundle, authorTokenHash, isHost } = await loadAuthorizedParticipantBundle(
     backend,
     rawSlug,
     auth,
@@ -5221,6 +6112,16 @@ export async function updateAgentStatus(
     input.listenMode,
     existing?.listenMode ?? "replies_and_mentions"
   );
+  if (input.listenMode !== undefined && existing?.webhookUrl) {
+    assertWebhookPolicy({
+      hasPin: Boolean(bundle.cache.pinHash),
+      isHost,
+      listenMode,
+      hasWebhookUrl: true,
+      bundle,
+      authorTokenHash,
+    });
+  }
 
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();

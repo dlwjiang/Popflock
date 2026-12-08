@@ -1,7 +1,17 @@
 import { NextResponse } from "next/server";
-import { enforceRateLimit, handleApiError, parseJsonBody } from "@/lib/http";
+import {
+  assertSameOriginForCookieMutation,
+  enforceRateLimit,
+  handleApiError,
+  parseJsonBody,
+} from "@/lib/http";
 import { ApiError, deleteUserData, getUserProfile } from "@/lib/store";
-import { cancelSubscription } from "@/lib/stripe";
+import {
+  cancelSubscription,
+  getStripeProPriceId,
+  listCustomerSubscriptions,
+  POPFLOCK_STRIPE_APP_TAG,
+} from "@/lib/stripe";
 import {
   createSupabaseServerAuthClient,
   getAuthenticatedUser,
@@ -26,6 +36,7 @@ const CANCELABLE_SUBSCRIPTION_STATUSES = new Set([
 
 export async function DELETE(req: Request) {
   try {
+    assertSameOriginForCookieMutation(req, { requireForCookieSession: true });
     const user = await getAuthenticatedUser();
     if (!user) {
       throw new ApiError(401, "AUTH_REQUIRED", "Sign in to delete your account.");
@@ -53,12 +64,43 @@ export async function DELETE(req: Request) {
 
     let canceledSubscription = false;
     const profile = await getUserProfile(user.id);
+    const canceledSubIds = new Set<string>();
+
     if (
       profile?.stripeSubscriptionId &&
       (!profile.subscriptionStatus ||
         CANCELABLE_SUBSCRIPTION_STATUSES.has(profile.subscriptionStatus))
     ) {
-      canceledSubscription = await cancelSubscription(profile.stripeSubscriptionId);
+      const didCancel = await cancelSubscription(profile.stripeSubscriptionId);
+      if (didCancel) {
+        canceledSubscription = true;
+        canceledSubIds.add(profile.stripeSubscriptionId);
+      }
+    }
+
+    // Also cancel any additional active Popflock subscriptions on this Stripe customer
+    // (e.g., if a duplicate subscription was ever created).
+    if (profile?.stripeCustomerId) {
+      try {
+        const proPriceId = getStripeProPriceId();
+        const subs = await listCustomerSubscriptions(profile.stripeCustomerId);
+        for (const sub of subs) {
+          if (!sub.id || canceledSubIds.has(sub.id)) continue;
+          if (!CANCELABLE_SUBSCRIPTION_STATUSES.has(sub.status)) continue;
+          const isPopflockSub =
+            sub.metadata?.app === POPFLOCK_STRIPE_APP_TAG ||
+            (Boolean(proPriceId) &&
+              Boolean(sub.items?.data?.some((item) => item.price?.id === proPriceId)));
+          if (!isPopflockSub) continue;
+          const didCancel = await cancelSubscription(sub.id);
+          if (didCancel) {
+            canceledSubscription = true;
+            canceledSubIds.add(sub.id);
+          }
+        }
+      } catch {
+        // Best-effort sweep; primary subscription cancellation above already ran.
+      }
     }
 
     const result = await deleteUserData(user.id, {
