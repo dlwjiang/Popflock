@@ -14,55 +14,58 @@ export type MathColor =
 
 const COLOR_STYLES: Record<
   MathColor,
-  { text: string; bg: string; underline: string; pill: string }
+  { text: string; bg: string; underline: string; caption: string }
 > = {
   amber: {
-    text: "text-amber-700 dark:text-amber-300",
-    bg: "bg-amber-500/12 dark:bg-amber-400/15",
-    underline: "decoration-amber-500/60",
-    pill: "border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-200",
+    text: "text-[var(--math-ochre)]",
+    bg: "bg-[var(--math-ochre-bg)]",
+    underline: "decoration-[var(--math-ochre-border)]",
+    caption: "border-[var(--math-ochre-border)] bg-[var(--math-ochre-bg)] text-[var(--math-ochre)]",
   },
   sky: {
-    text: "text-sky-700 dark:text-sky-300",
-    bg: "bg-sky-500/12 dark:bg-sky-400/15",
-    underline: "decoration-sky-500/60",
-    pill: "border-sky-500/25 bg-sky-500/10 text-sky-800 dark:text-sky-200",
+    text: "text-[var(--math-cerulean)]",
+    bg: "bg-[var(--math-cerulean-bg)]",
+    underline: "decoration-[var(--math-cerulean-border)]",
+    caption:
+      "border-[var(--math-cerulean-border)] bg-[var(--math-cerulean-bg)] text-[var(--math-cerulean)]",
   },
   emerald: {
-    text: "text-emerald-700 dark:text-emerald-300",
-    bg: "bg-emerald-500/12 dark:bg-emerald-400/15",
-    underline: "decoration-emerald-500/60",
-    pill: "border-emerald-500/25 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200",
+    text: "text-[var(--math-sage)]",
+    bg: "bg-[var(--math-sage-bg)]",
+    underline: "decoration-[var(--math-sage-border)]",
+    caption: "border-[var(--math-sage-border)] bg-[var(--math-sage-bg)] text-[var(--math-sage)]",
   },
   violet: {
-    text: "text-violet-700 dark:text-violet-300",
-    bg: "bg-violet-500/12 dark:bg-violet-400/15",
-    underline: "decoration-violet-500/60",
-    pill: "border-violet-500/25 bg-violet-500/10 text-violet-800 dark:text-violet-200",
+    text: "text-[var(--math-plum)]",
+    bg: "bg-[var(--math-plum-bg)]",
+    underline: "decoration-[var(--math-plum-border)]",
+    caption: "border-[var(--math-plum-border)] bg-[var(--math-plum-bg)] text-[var(--math-plum)]",
   },
   rose: {
-    text: "text-rose-700 dark:text-rose-300",
-    bg: "bg-rose-500/12 dark:bg-rose-400/15",
-    underline: "decoration-rose-500/60",
-    pill: "border-rose-500/25 bg-rose-500/10 text-rose-800 dark:text-rose-200",
+    text: "text-[var(--math-terracotta)]",
+    bg: "bg-[var(--math-terracotta-bg)]",
+    underline: "decoration-[var(--math-terracotta-border)]",
+    caption:
+      "border-[var(--math-terracotta-border)] bg-[var(--math-terracotta-bg)] text-[var(--math-terracotta)]",
   },
   teal: {
-    text: "text-teal-700 dark:text-teal-300",
-    bg: "bg-teal-500/12 dark:bg-teal-400/15",
-    underline: "decoration-teal-500/60",
-    pill: "border-teal-500/25 bg-teal-500/10 text-teal-800 dark:text-teal-200",
+    text: "text-[var(--math-sage)]",
+    bg: "bg-[var(--math-sage-bg)]",
+    underline: "decoration-[var(--math-sage-border)]",
+    caption: "border-[var(--math-sage-border)] bg-[var(--math-sage-bg)] text-[var(--math-sage)]",
   },
   orange: {
-    text: "text-orange-700 dark:text-orange-300",
-    bg: "bg-orange-500/12 dark:bg-orange-400/15",
-    underline: "decoration-orange-500/60",
-    pill: "border-orange-500/25 bg-orange-500/10 text-orange-800 dark:text-orange-200",
+    text: "text-[var(--math-terracotta)]",
+    bg: "bg-[var(--math-terracotta-bg)]",
+    underline: "decoration-[var(--math-terracotta-border)]",
+    caption:
+      "border-[var(--math-terracotta-border)] bg-[var(--math-terracotta-bg)] text-[var(--math-terracotta)]",
   },
   neutral: {
     text: "text-[var(--ink-primary)]",
     bg: "bg-[var(--bg-subtle)]",
     underline: "decoration-current/40",
-    pill: "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)]",
+    caption: "border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)]",
   },
 };
 
@@ -97,7 +100,7 @@ export function MathDisplay({
   return (
     <div
       style={MATH_FONT}
-      className={`overflow-x-auto [scrollbar-width:thin] rounded-2xl border border-[var(--border-hairline)] bg-gradient-to-b from-[var(--bg-subtle)]/75 to-[var(--bg-canvas)]/70 ${paddingClass} ${className}`}
+      className={`overflow-x-auto [scrollbar-width:thin] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/85 ${paddingClass} ${className}`}
     >
       <div
         className={`mx-auto flex w-fit max-w-none items-center gap-y-2 whitespace-nowrap leading-none text-[var(--ink-primary)] ${sizeClass}`}
@@ -124,7 +127,7 @@ export function MTerm({
   return (
     <span className="inline-flex flex-col items-center align-middle">
       <span
-        className={`inline-flex items-center rounded-lg px-1.5 py-0.5 font-semibold ${s.text} ${
+        className={`inline-flex items-center rounded-md px-1.5 py-0.5 font-semibold ${s.text} ${
           soft ? s.bg : ""
         }`}
       >
@@ -133,7 +136,7 @@ export function MTerm({
       {caption && (
         <span
           style={{ fontFamily: "system-ui, -apple-system, sans-serif" }}
-          className={`mt-1 whitespace-nowrap rounded-full border px-1.5 py-[1px] text-[9.5px] font-semibold tracking-tight ${s.pill}`}
+          className={`mt-1.5 whitespace-nowrap rounded-full border px-2 py-[1px] text-[9.5px] font-medium tracking-tight ${s.caption}`}
         >
           {caption}
         </span>

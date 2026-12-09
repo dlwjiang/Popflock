@@ -178,19 +178,19 @@ export function EnergyRaceChart({
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11.5px] font-medium text-[var(--ink-secondary)]">
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-0.5 w-3.5 border-t-2 border-dashed border-zinc-400" />
+            <span className="h-0.5 w-3.5 border-t-2 border-dashed border-[var(--math-slate)]" />
             {isZh ? "安静新帖" : "Quiet"}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-amber-500" />
+            <span className="h-2 w-2 rounded-full bg-[var(--math-ochre-stroke)]" />
             {isZh ? "高人气热帖" : "Popular"}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-emerald-500" />
+            <span className="h-2 w-2 rounded-full bg-[var(--math-sage-stroke)]" />
             {isZh ? "60m 复活" : "Revived"}
           </span>
-          <span className="inline-flex items-center gap-1.5 text-violet-600 dark:text-violet-300">
-            <span className="h-0.5 w-3.5 border-t border-dashed border-violet-500" />
+          <span className="inline-flex items-center gap-1.5 text-[var(--math-plum)]">
+            <span className="h-0.5 w-3.5 border-t border-dashed border-[var(--math-plum-stroke)]" />
             {isZh ? "余烬线 1.3" : "Ember 1.3"}
           </span>
         </div>
@@ -215,12 +215,12 @@ export function EnergyRaceChart({
         >
           <defs>
             <linearGradient id={`${uid}-pop`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#f59e0b" stopOpacity="0.20" />
-              <stop offset="100%" stopColor="#f59e0b" stopOpacity="0.01" />
+              <stop offset="0%" stopColor="var(--math-ochre-stroke)" stopOpacity="0.14" />
+              <stop offset="100%" stopColor="var(--math-ochre-stroke)" stopOpacity="0.01" />
             </linearGradient>
             <linearGradient id={`${uid}-rev`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#10b981" stopOpacity="0.22" />
-              <stop offset="100%" stopColor="#10b981" stopOpacity="0.01" />
+              <stop offset="0%" stopColor="var(--math-sage-stroke)" stopOpacity="0.15" />
+              <stop offset="100%" stopColor="var(--math-sage-stroke)" stopOpacity="0.01" />
             </linearGradient>
             <clipPath id={`${uid}-clip`}>
               <rect
@@ -272,7 +272,8 @@ export function EnergyRaceChart({
                     x2={x}
                     y1={plotTop}
                     y2={plotBottom}
-                    stroke={isReviveTick ? "rgba(16,185,129,0.22)" : "var(--border-hairline)"}
+                    stroke={isReviveTick ? "var(--math-sage-stroke)" : "var(--border-hairline)"}
+                    strokeOpacity={isReviveTick ? 0.28 : 1}
                     strokeDasharray={isReviveTick ? "3 3" : undefined}
                     strokeWidth={1}
                   />
@@ -281,7 +282,7 @@ export function EnergyRaceChart({
                   x={x}
                   y={plotBottom + 18}
                   textAnchor="middle"
-                  fill={isReviveTick ? "#10b981" : "var(--ink-muted)"}
+                  fill={isReviveTick ? "var(--math-sage)" : "var(--ink-muted)"}
                   fontWeight={isReviveTick ? 700 : 500}
                   fontSize="10.5"
                   fontFamily="var(--font-mono, ui-monospace, monospace)"
@@ -298,15 +299,16 @@ export function EnergyRaceChart({
             y={emberY}
             width={plotRight - plotLeft}
             height={Math.max(0, plotBottom - emberY)}
-            fill="rgba(139, 92, 246, 0.065)"
+            fill="var(--math-plum-stroke)"
+            fillOpacity={0.055}
           />
           <line
             x1={plotLeft}
             x2={plotRight}
             y1={emberY}
             y2={emberY}
-            stroke="#8b5cf6"
-            strokeOpacity={0.55}
+            stroke="var(--math-plum-stroke)"
+            strokeOpacity={0.5}
             strokeWidth={1.25}
             strokeDasharray="4 4"
           />
@@ -317,8 +319,8 @@ export function EnergyRaceChart({
               width={28}
               height={17}
               rx={5}
-              fill="rgba(139, 92, 246, 0.14)"
-              stroke="rgba(139, 92, 246, 0.35)"
+              fill="var(--math-plum-bg)"
+              stroke="var(--math-plum-border)"
               strokeWidth={1}
             />
             <text
@@ -326,8 +328,7 @@ export function EnergyRaceChart({
               y={0.5}
               textAnchor="middle"
               dominantBaseline="central"
-              fill="#7c3aed"
-              className="dark:fill-violet-300"
+              fill="var(--math-plum)"
               fontSize="9.5"
               fontWeight={700}
               fontFamily="var(--font-mono, ui-monospace, monospace)"
@@ -343,24 +344,24 @@ export function EnergyRaceChart({
             <path
               d={geometry.quietLine}
               fill="none"
-              stroke="#9ca3af"
-              strokeWidth={1.75}
+              stroke="var(--math-slate)"
+              strokeWidth={1.65}
               strokeDasharray="4 4"
               strokeLinecap="round"
             />
             <path
               d={geometry.popLine}
               fill="none"
-              stroke="#f59e0b"
-              strokeWidth={2.5}
+              stroke="var(--math-ochre-stroke)"
+              strokeWidth={2.4}
               strokeLinecap="round"
               strokeLinejoin="round"
             />
             <path
               d={geometry.revLine}
               fill="none"
-              stroke="#10b981"
-              strokeWidth={2.6}
+              stroke="var(--math-sage-stroke)"
+              strokeWidth={2.5}
               strokeLinecap="round"
               strokeLinejoin="round"
             />
@@ -369,14 +370,14 @@ export function EnergyRaceChart({
           {/* Static Revival Callout Pill when cursor is away */}
           {showRevivalCallout && (
             <g transform={`translate(${geometry.revPeakPt.x}, ${Math.max(plotTop + 4, geometry.revPeakPt.y)})`}>
-              <circle r={4.5} fill="#10b981" stroke="var(--bg-card)" strokeWidth={2} />
+              <circle r={4.5} fill="var(--math-sage-stroke)" stroke="var(--bg-card)" strokeWidth={2} />
               <line
                 x1={0}
                 y1={-6}
                 x2={10}
                 y2={-16}
-                stroke="#10b981"
-                strokeOpacity={0.55}
+                stroke="var(--math-sage-stroke)"
+                strokeOpacity={0.5}
                 strokeWidth={1.2}
               />
               <g transform="translate(12, -26)">
@@ -387,7 +388,7 @@ export function EnergyRaceChart({
                   height={20}
                   rx={10}
                   fill="var(--bg-card)"
-                  stroke="rgba(16,185,129,0.45)"
+                  stroke="var(--math-sage-border)"
                   strokeWidth={1}
                 />
                 <text
@@ -395,8 +396,7 @@ export function EnergyRaceChart({
                   y={10.5}
                   textAnchor="middle"
                   dominantBaseline="central"
-                  fill="#059669"
-                  className="dark:fill-emerald-300"
+                  fill="var(--math-sage)"
                   fontSize="10"
                   fontWeight={700}
                 >
@@ -413,7 +413,7 @@ export function EnergyRaceChart({
             y1={plotTop}
             y2={plotBottom}
             stroke="var(--ink-primary)"
-            strokeOpacity={isHovering ? 0.28 : 0.14}
+            strokeOpacity={isHovering ? 0.25 : 0.12}
             strokeWidth={1}
             strokeDasharray={isHovering ? undefined : "3 3"}
           />
@@ -421,7 +421,7 @@ export function EnergyRaceChart({
             cx={activeX}
             cy={activeQuietY}
             r={3.5}
-            fill="#9ca3af"
+            fill="var(--math-slate)"
             stroke="var(--bg-card)"
             strokeWidth={2}
           />
@@ -429,7 +429,7 @@ export function EnergyRaceChart({
             cx={activeX}
             cy={activePopY}
             r={4.5}
-            fill="#f59e0b"
+            fill="var(--math-ochre-stroke)"
             stroke="var(--bg-card)"
             strokeWidth={2}
           />
@@ -437,7 +437,7 @@ export function EnergyRaceChart({
             cx={activeX}
             cy={activeRevY}
             r={5}
-            fill="#10b981"
+            fill="var(--math-sage-stroke)"
             stroke="var(--bg-card)"
             strokeWidth={2}
           />
@@ -458,7 +458,7 @@ export function EnergyRaceChart({
                 t = {Math.round(activePt.t)}m
               </span>
               {Math.round(activePt.t) === 60 && activePt.revived > 2.5 ? (
-                <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300">
+                <span className="rounded-full bg-[var(--math-sage-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--math-sage)]">
                   ⚡ {isZh ? "复活" : "Spike"}
                 </span>
               ) : (
@@ -470,25 +470,25 @@ export function EnergyRaceChart({
             <div className="space-y-1 font-mono-code tabular-nums">
               <div className="flex items-center justify-between">
                 <span className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]">
-                  <span className="h-2 w-2 rounded-full bg-amber-500" />
+                  <span className="h-2 w-2 rounded-full bg-[var(--math-ochre-stroke)]" />
                   {isZh ? "热门" : "Popular"}
                 </span>
-                <strong className="text-amber-700 dark:text-amber-300">
+                <strong className="text-[var(--math-ochre)]">
                   {activePt.popular.toFixed(2)}
                 </strong>
               </div>
               <div className="flex items-center justify-between">
                 <span className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]">
-                  <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                  <span className="h-2 w-2 rounded-full bg-[var(--math-sage-stroke)]" />
                   {isZh ? "复活" : "Revived"}
                 </span>
-                <strong className="text-emerald-700 dark:text-emerald-300">
+                <strong className="text-[var(--math-sage)]">
                   {activePt.revived.toFixed(2)}
                 </strong>
               </div>
               <div className="flex items-center justify-between">
                 <span className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]">
-                  <span className="h-2 w-2 rounded-full bg-zinc-400" />
+                  <span className="h-2 w-2 rounded-full bg-[var(--math-slate)]" />
                   {isZh ? "安静" : "Quiet"}
                 </span>
                 <strong className="text-[var(--ink-primary)]">{activePt.quiet.toFixed(2)}</strong>
@@ -558,7 +558,7 @@ export function AntiSpamStaircase({ isZh }: { isZh: boolean }) {
           {isZh ? `同人第 ${selectedStep} 次互动` : `Action #${selectedStep} by same person`}
         </span>
         <div className="flex items-center gap-2 font-mono-code text-[11px] tabular-nums">
-          <span className="rounded-md bg-rose-500/12 px-2 py-0.5 font-bold text-rose-700 dark:text-rose-300">
+          <span className="rounded-md border border-[var(--math-terracotta-border)] bg-[var(--math-terracotta-bg)] px-2 py-0.5 font-bold text-[var(--math-terracotta)]">
             {Math.round(activeWeight * 100)}% {isZh ? "本次" : "marginal"}
           </span>
           <span className="text-[var(--ink-muted)]">
@@ -584,12 +584,12 @@ export function AntiSpamStaircase({ isZh }: { isZh: boolean }) {
         >
           <defs>
             <linearGradient id={`${uid}-active`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#fbbf24" />
-              <stop offset="100%" stopColor="#f43f5e" />
+              <stop offset="0%" stopColor="var(--math-terracotta-stroke)" stopOpacity="0.92" />
+              <stop offset="100%" stopColor="var(--math-terracotta-stroke)" stopOpacity="0.68" />
             </linearGradient>
             <linearGradient id={`${uid}-idle`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#fbbf24" stopOpacity="0.48" />
-              <stop offset="100%" stopColor="#f43f5e" stopOpacity="0.42" />
+              <stop offset="0%" stopColor="var(--math-terracotta-stroke)" stopOpacity="0.32" />
+              <stop offset="100%" stopColor="var(--math-terracotta-stroke)" stopOpacity="0.16" />
             </linearGradient>
           </defs>
 
@@ -643,8 +643,7 @@ export function AntiSpamStaircase({ isZh }: { isZh: boolean }) {
                   x={cx}
                   y={topY - 7}
                   textAnchor="middle"
-                  fill={isActive ? "#e11d48" : "var(--ink-muted)"}
-                  className={isActive ? "dark:fill-rose-300" : undefined}
+                  fill={isActive ? "var(--math-terracotta)" : "var(--ink-muted)"}
                   fontSize={isActive ? "10.5" : "9.5"}
                   fontWeight={isActive ? 700 : 500}
                   fontFamily="var(--font-mono, ui-monospace, monospace)"
@@ -670,7 +669,7 @@ export function AntiSpamStaircase({ isZh }: { isZh: boolean }) {
           <path
             d={envelopePath}
             fill="none"
-            stroke="#f43f5e"
+            stroke="var(--math-terracotta-stroke)"
             strokeOpacity={0.65}
             strokeWidth={1.75}
             strokeDasharray="4 3"
@@ -682,7 +681,7 @@ export function AntiSpamStaircase({ isZh }: { isZh: boolean }) {
             cx={plotLeft + (selectedStep - 0.5) * slotW}
             cy={yScale.map(activeWeight)}
             r={4}
-            fill="#f43f5e"
+            fill="var(--math-terracotta-stroke)"
             stroke="var(--bg-card)"
             strokeWidth={2}
           />
@@ -755,7 +754,7 @@ export function CrowdBreadthChart({ isZh }: { isZh: boolean }) {
         <span className="font-medium text-[var(--ink-secondary)]">
           {isZh ? `${voices} 位不同参与者` : `${voices} distinct ${voices === 1 ? "voice" : "voices"}`}
         </span>
-        <span className="font-mono-code rounded-md bg-emerald-500/12 px-2 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+        <span className="font-mono-code rounded-md border border-[var(--math-sage-border)] bg-[var(--math-sage-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--math-sage)]">
           B = {currentB.toFixed(2)}×
         </span>
       </div>
@@ -777,8 +776,8 @@ export function CrowdBreadthChart({ isZh }: { isZh: boolean }) {
         >
           <defs>
             <linearGradient id={`${uid}-grad`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#10b981" stopOpacity="0.25" />
-              <stop offset="100%" stopColor="#10b981" stopOpacity="0.01" />
+              <stop offset="0%" stopColor="var(--math-sage-stroke)" stopOpacity="0.18" />
+              <stop offset="100%" stopColor="var(--math-sage-stroke)" stopOpacity="0.01" />
             </linearGradient>
           </defs>
 
@@ -842,8 +841,8 @@ export function CrowdBreadthChart({ isZh }: { isZh: boolean }) {
           <path
             d={line}
             fill="none"
-            stroke="#10b981"
-            strokeWidth={2.6}
+            stroke="var(--math-sage-stroke)"
+            strokeWidth={2.5}
             strokeLinecap="round"
           />
 
@@ -853,13 +852,20 @@ export function CrowdBreadthChart({ isZh }: { isZh: boolean }) {
             x2={dotX}
             y1={plotTop}
             y2={plotBottom}
-            stroke="#10b981"
-            strokeOpacity={0.35}
+            stroke="var(--math-sage-stroke)"
+            strokeOpacity={0.32}
             strokeDasharray="3 3"
             strokeWidth={1}
           />
-          <circle cx={dotX} cy={dotY} r={8} fill="#10b981" fillOpacity={0.16} />
-          <circle cx={dotX} cy={dotY} r={4.5} fill="#10b981" stroke="var(--bg-card)" strokeWidth={2} />
+          <circle cx={dotX} cy={dotY} r={8} fill="var(--math-sage-stroke)" fillOpacity={0.14} />
+          <circle
+            cx={dotX}
+            cy={dotY}
+            r={4.5}
+            fill="var(--math-sage-stroke)"
+            stroke="var(--bg-card)"
+            strokeWidth={2}
+          />
         </svg>
 
         {/* Compact Floating Tooltip */}
@@ -873,7 +879,7 @@ export function CrowdBreadthChart({ isZh }: { isZh: boolean }) {
           </div>
           <div className="flex items-center justify-between">
             <span className="text-[var(--ink-muted)]">{isZh ? "增益" : "Boost"}</span>
-            <strong className="text-emerald-600 dark:text-emerald-300">
+            <strong className="text-[var(--math-sage)]">
               {currentB.toFixed(2)}×
             </strong>
           </div>
@@ -976,7 +982,7 @@ export function StayingHalfLifeChart({
               onClick={() => setMass(mk.m)}
               className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
                 mass === mk.m
-                  ? "border-sky-500/45 bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                  ? "border-[var(--math-cerulean-border)] bg-[var(--math-cerulean-bg)] text-[var(--math-cerulean)]"
                   : "border-[var(--border-hairline)] bg-[var(--bg-card)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]"
               }`}
             >
@@ -1003,8 +1009,8 @@ export function StayingHalfLifeChart({
         >
           <defs>
             <linearGradient id={`${uid}-grad`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#0ea5e9" stopOpacity="0.24" />
-              <stop offset="100%" stopColor="#8b5cf6" stopOpacity="0.02" />
+              <stop offset="0%" stopColor="var(--math-cerulean-stroke)" stopOpacity="0.18" />
+              <stop offset="100%" stopColor="var(--math-cerulean-stroke)" stopOpacity="0.01" />
             </linearGradient>
           </defs>
 
@@ -1042,8 +1048,8 @@ export function StayingHalfLifeChart({
             x2={plotRight}
             y1={baseY}
             y2={baseY}
-            stroke="#0ea5e9"
-            strokeOpacity={0.3}
+            stroke="var(--math-cerulean-stroke)"
+            strokeOpacity={0.28}
             strokeDasharray="3 3"
             strokeWidth={1}
           />
@@ -1077,7 +1083,7 @@ export function StayingHalfLifeChart({
                   x={x}
                   y={plotBottom + 17}
                   textAnchor="middle"
-                  fill={mVal === 3 ? "#0ea5e9" : "var(--ink-muted)"}
+                  fill={mVal === 3 ? "var(--math-cerulean)" : "var(--ink-muted)"}
                   fontWeight={mVal === 3 ? 700 : 500}
                   fontSize="10"
                   fontFamily="var(--font-mono, ui-monospace, monospace)"
@@ -1092,8 +1098,8 @@ export function StayingHalfLifeChart({
           <path
             d={line}
             fill="none"
-            stroke="#0ea5e9"
-            strokeWidth={2.6}
+            stroke="var(--math-cerulean-stroke)"
+            strokeWidth={2.5}
             strokeLinecap="round"
           />
 
@@ -1103,13 +1109,20 @@ export function StayingHalfLifeChart({
             x2={dotX}
             y1={plotTop}
             y2={plotBottom}
-            stroke="#0ea5e9"
-            strokeOpacity={0.35}
+            stroke="var(--math-cerulean-stroke)"
+            strokeOpacity={0.32}
             strokeDasharray="3 3"
             strokeWidth={1}
           />
-          <circle cx={dotX} cy={dotY} r={8.5} fill="#0ea5e9" fillOpacity={0.16} />
-          <circle cx={dotX} cy={dotY} r={4.5} fill="#0ea5e9" stroke="var(--bg-card)" strokeWidth={2} />
+          <circle cx={dotX} cy={dotY} r={8.5} fill="var(--math-cerulean-stroke)" fillOpacity={0.14} />
+          <circle
+            cx={dotX}
+            cy={dotY}
+            r={4.5}
+            fill="var(--math-cerulean-stroke)"
+            stroke="var(--bg-card)"
+            strokeWidth={2}
+          />
         </svg>
 
         {/* Floating Glass Tooltip */}
@@ -1123,7 +1136,7 @@ export function StayingHalfLifeChart({
           </div>
           <div className="flex items-center justify-between">
             <span className="text-[var(--ink-muted)]">τ_stay</span>
-            <strong className="text-sky-600 dark:text-sky-300">
+            <strong className="text-[var(--math-cerulean)]">
               {currentTau}m ({(currentTauExact / Math.max(1, tauBase)).toFixed(1)}×)
             </strong>
           </div>
@@ -1200,7 +1213,11 @@ export function AutoPaceCurveChart({
   };
 
   const dotColor =
-    computedTauFast <= 12 ? "#f43f5e" : computedTauFast <= 32 ? "#0ea5e9" : "#10b981";
+    computedTauFast <= 12
+      ? "var(--math-terracotta-stroke)"
+      : computedTauFast <= 32
+        ? "var(--math-cerulean-stroke)"
+        : "var(--math-sage-stroke)";
 
   return (
     <div
@@ -1222,9 +1239,9 @@ export function AutoPaceCurveChart({
       >
         <defs>
           <linearGradient id={`${uid}-grad`} x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stopColor="#f43f5e" stopOpacity="0.16" />
-            <stop offset="30%" stopColor="#0ea5e9" stopOpacity="0.18" />
-            <stop offset="100%" stopColor="#10b981" stopOpacity="0.18" />
+            <stop offset="0%" stopColor="var(--math-terracotta-stroke)" stopOpacity="0.11" />
+            <stop offset="30%" stopColor="var(--math-cerulean-stroke)" stopOpacity="0.12" />
+            <stop offset="100%" stopColor="var(--math-sage-stroke)" stopOpacity="0.12" />
           </linearGradient>
         </defs>
 
@@ -1234,21 +1251,24 @@ export function AutoPaceCurveChart({
           y={plotTop}
           width={Math.max(0, liveEndX - plotLeft)}
           height={plotBottom - plotTop}
-          fill="rgba(244, 63, 94, 0.055)"
+          fill="var(--math-terracotta-stroke)"
+          fillOpacity={0.045}
         />
         <rect
           x={liveEndX}
           y={plotTop}
           width={Math.max(0, normalEndX - liveEndX)}
           height={plotBottom - plotTop}
-          fill="rgba(14, 165, 233, 0.05)"
+          fill="var(--math-cerulean-stroke)"
+          fillOpacity={0.04}
         />
         <rect
           x={normalEndX}
           y={plotTop}
           width={Math.max(0, plotRight - normalEndX)}
           height={plotBottom - plotTop}
-          fill="rgba(16, 185, 129, 0.045)"
+          fill="var(--math-sage-stroke)"
+          fillOpacity={0.04}
         />
 
         {/* Y gridlines at 6m (floor), 45m, 90m (cap) */}
@@ -1312,8 +1332,7 @@ export function AutoPaceCurveChart({
         <text
           x={plotLeft + 6}
           y={plotTop + 12}
-          fill="#e11d48"
-          className="dark:fill-rose-300"
+          fill="var(--math-terracotta)"
           fontSize="9.5"
           fontWeight={700}
         >
@@ -1322,8 +1341,7 @@ export function AutoPaceCurveChart({
         <text
           x={liveEndX + 8}
           y={plotTop + 12}
-          fill="#0284c7"
-          className="dark:fill-sky-300"
+          fill="var(--math-cerulean)"
           fontSize="9.5"
           fontWeight={700}
         >
@@ -1332,8 +1350,7 @@ export function AutoPaceCurveChart({
         <text
           x={normalEndX + 10}
           y={plotTop + 12}
-          fill="#059669"
-          className="dark:fill-emerald-300"
+          fill="var(--math-sage)"
           fontSize="9.5"
           fontWeight={700}
         >
@@ -1445,7 +1462,8 @@ export function CrownMoatGauge({
           width={Math.max(0, heroX - padLeft)}
           height={trackH}
           rx={9}
-          fill="rgba(245, 158, 11, 0.16)"
+          fill="var(--math-ochre-stroke)"
+          fillOpacity={0.13}
         />
 
         {/* +18% Moat shaded zone (exact 10.0 -> 11.8) */}
@@ -1454,7 +1472,8 @@ export function CrownMoatGauge({
           y={trackY}
           width={Math.max(0, moatX - heroX)}
           height={trackH}
-          fill="rgba(249, 115, 22, 0.20)"
+          fill="var(--math-terracotta-stroke)"
+          fillOpacity={0.16}
         />
 
         {/* Challenger progress fill */}
@@ -1464,7 +1483,7 @@ export function CrownMoatGauge({
           width={Math.max(6, chalX - padLeft)}
           height={trackH - 6}
           rx={6}
-          fill={dethrones ? "#10b981" : "#0ea5e9"}
+          fill={dethrones ? "var(--math-sage-stroke)" : "var(--math-cerulean-stroke)"}
         />
 
         {/* Exact tick lines at Hero = 10.0 and Moat = 11.8 */}
@@ -1473,7 +1492,7 @@ export function CrownMoatGauge({
           x2={heroX}
           y1={trackY - 7}
           y2={trackY + trackH + 10}
-          stroke="#f59e0b"
+          stroke="var(--math-ochre-stroke)"
           strokeWidth={1.75}
         />
         <line
@@ -1481,7 +1500,7 @@ export function CrownMoatGauge({
           x2={moatX}
           y1={trackY - 7}
           y2={trackY + trackH + 10}
-          stroke="#ea580c"
+          stroke="var(--math-terracotta-stroke)"
           strokeDasharray="3 2"
           strokeWidth={1.75}
         />
@@ -1491,8 +1510,7 @@ export function CrownMoatGauge({
           x={(heroX + moatX) / 2}
           y={17}
           textAnchor="middle"
-          fill="#ea580c"
-          className="dark:fill-orange-300"
+          fill="var(--math-terracotta)"
           fontSize="10"
           fontWeight={700}
           fontFamily="var(--font-mono, ui-monospace, monospace)"
@@ -1505,7 +1523,7 @@ export function CrownMoatGauge({
           cx={chalX}
           cy={trackY + trackH / 2}
           r={7}
-          fill={dethrones ? "#10b981" : "#0ea5e9"}
+          fill={dethrones ? "var(--math-sage-stroke)" : "var(--math-cerulean-stroke)"}
           stroke="var(--bg-card)"
           strokeWidth={2.5}
         />
@@ -1525,8 +1543,7 @@ export function CrownMoatGauge({
           x={heroX}
           y={trackY + trackH + 24}
           textAnchor="middle"
-          fill="#d97706"
-          className="dark:fill-amber-300"
+          fill="var(--math-ochre)"
           fontSize="10"
           fontWeight={700}
           fontFamily="var(--font-mono, ui-monospace, monospace)"
@@ -1537,8 +1554,7 @@ export function CrownMoatGauge({
           x={moatX}
           y={trackY + trackH + 24}
           textAnchor="middle"
-          fill="#ea580c"
-          className="dark:fill-orange-300"
+          fill="var(--math-terracotta)"
           fontSize="10"
           fontWeight={700}
           fontFamily="var(--font-mono, ui-monospace, monospace)"

@@ -13,6 +13,28 @@
   --ink-muted: #71717a;
   --accent-ink: #18181b;
   --accent-contrast: #faf9f6;
+  /* Editorial pigment palette for /flockMath visualizations & equations */
+  --math-ochre: #a96514;
+  --math-ochre-stroke: #be751e;
+  --math-ochre-bg: color-mix(in srgb, #be751e 9%, transparent);
+  --math-ochre-border: color-mix(in srgb, #be751e 24%, transparent);
+  --math-cerulean: #286684;
+  --math-cerulean-stroke: #357a9b;
+  --math-cerulean-bg: color-mix(in srgb, #357a9b 9%, transparent);
+  --math-cerulean-border: color-mix(in srgb, #357a9b 24%, transparent);
+  --math-sage: #1e735d;
+  --math-sage-stroke: #2a876e;
+  --math-sage-bg: color-mix(in srgb, #2a876e 9%, transparent);
+  --math-sage-border: color-mix(in srgb, #2a876e 24%, transparent);
+  --math-terracotta: #b2463a;
+  --math-terracotta-stroke: #c25649;
+  --math-terracotta-bg: color-mix(in srgb, #c25649 9%, transparent);
+  --math-terracotta-border: color-mix(in srgb, #c25649 24%, transparent);
+  --math-plum: #684f86;
+  --math-plum-stroke: #7a609b;
+  --math-plum-bg: color-mix(in srgb, #7a609b 9%, transparent);
+  --math-plum-border: color-mix(in srgb, #7a609b 24%, transparent);
+  --math-slate: #7c7972;
   /* Unified room column spatial rhythm (4px grid) */
   --room-px: 0.75rem;
   --room-avatar: 2.75rem;
@@ -37,6 +59,27 @@
   --ink-muted: #8e8e86;
   --accent-ink: #f4f4f0;
   --accent-contrast: #121211;
+  --math-ochre: #deb066;
+  --math-ochre-stroke: #d6a254;
+  --math-ochre-bg: color-mix(in srgb, #deb066 13%, transparent);
+  --math-ochre-border: color-mix(in srgb, #deb066 28%, transparent);
+  --math-cerulean: #7bb3ce;
+  --math-cerulean-stroke: #6ba6c3;
+  --math-cerulean-bg: color-mix(in srgb, #7bb3ce 13%, transparent);
+  --math-cerulean-border: color-mix(in srgb, #7bb3ce 28%, transparent);
+  --math-sage: #6ec1a8;
+  --math-sage-stroke: #5cb499;
+  --math-sage-bg: color-mix(in srgb, #6ec1a8 13%, transparent);
+  --math-sage-border: color-mix(in srgb, #6ec1a8 28%, transparent);
+  --math-terracotta: #df887c;
+  --math-terracotta-stroke: #d4796c;
+  --math-terracotta-bg: color-mix(in srgb, #df887c 13%, transparent);
+  --math-terracotta-border: color-mix(in srgb, #df887c 28%, transparent);
+  --math-plum: #b39fd0;
+  --math-plum-stroke: #a48ec4;
+  --math-plum-bg: color-mix(in srgb, #b39fd0 13%, transparent);
+  --math-plum-border: color-mix(in srgb, #b39fd0 28%, transparent);
+  --math-slate: #8a867e;
 }
 
 * {

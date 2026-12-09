@@ -41,7 +41,6 @@ interface ScaleBar {
   semitones: number;
   ratioLabel: string;
   color: string;
-  bgClass: string;
 }
 
 const PENTATONIC_BARS: readonly ScaleBar[] = [
@@ -50,48 +49,42 @@ const PENTATONIC_BARS: readonly ScaleBar[] = [
     hz: D_MAJOR_PENTATONIC_HZ.D5,
     semitones: 0,
     ratioLabel: "1 : 1",
-    color: "#f59e0b",
-    bgClass: "from-amber-400 to-amber-500",
+    color: "#B37024",
   },
   {
     label: "E5",
     hz: D_MAJOR_PENTATONIC_HZ.E5,
     semitones: 2,
     ratioLabel: "9 : 8",
-    color: "#f97316",
-    bgClass: "from-orange-400 to-orange-500",
+    color: "#B8563E",
   },
   {
     label: "F♯5",
     hz: D_MAJOR_PENTATONIC_HZ.Fs5,
     semitones: 4,
     ratioLabel: "5 : 4",
-    color: "#ec4899",
-    bgClass: "from-pink-400 to-rose-500",
+    color: "#A44E63",
   },
   {
     label: "A5",
     hz: D_MAJOR_PENTATONIC_HZ.A5,
     semitones: 7,
     ratioLabel: "3 : 2",
-    color: "#8b5cf6",
-    bgClass: "from-violet-400 to-violet-500",
+    color: "#6F588C",
   },
   {
     label: "B5",
     hz: D_MAJOR_PENTATONIC_HZ.B5,
     semitones: 9,
     ratioLabel: "5 : 3",
-    color: "#0ea5e9",
-    bgClass: "from-sky-400 to-sky-500",
+    color: "#347391",
   },
   {
     label: "D6",
     hz: D_MAJOR_PENTATONIC_HZ.D6,
     semitones: 12,
     ratioLabel: "2 : 1",
-    color: "#10b981",
-    bgClass: "from-emerald-400 to-emerald-500",
+    color: "#2A7D66",
   },
 ];
 
@@ -350,8 +343,9 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
       label: isZh ? "点赞泡泡" : "Like Drop",
       notes: "F♯5 → B5",
       badge: "4:3",
-      color: "from-rose-500/15 to-pink-500/10 border-rose-500/25 text-rose-700 dark:text-rose-300",
-      dot: "bg-rose-500",
+      accent: "text-[var(--math-terracotta)]",
+      activeClass: "border-[var(--math-terracotta-border)] bg-[var(--math-terracotta-bg)]",
+      dot: "bg-[var(--math-terracotta-stroke)]",
       desc: isZh ? "轻盈水滴跃升" : "Airy waterdrop bubble",
       play: () => playFlockLikeSound({ preview: true, burstIndex: 0 }),
     },
@@ -360,8 +354,9 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
       label: isZh ? "新评论" : "New Reply",
       notes: "A4 → E5",
       badge: "3:2",
-      color: "from-amber-500/15 to-orange-500/10 border-amber-500/25 text-amber-700 dark:text-amber-300",
-      dot: "bg-amber-500",
+      accent: "text-[var(--math-ochre)]",
+      activeClass: "border-[var(--math-ochre-border)] bg-[var(--math-ochre-bg)]",
+      dot: "bg-[var(--math-ochre-stroke)]",
       desc: isZh ? "温润木琴双击" : "Warm wood-marimba tap",
       play: () => playFlockCommentSound({ preview: true, isAgent: false }),
     },
@@ -370,8 +365,9 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
       label: isZh ? "AI 回复" : "Bot Reply",
       notes: "B4 → F♯5",
       badge: "3:2",
-      color: "from-violet-500/15 to-purple-500/10 border-violet-500/25 text-violet-700 dark:text-violet-300",
-      dot: "bg-violet-500",
+      accent: "text-[var(--math-plum)]",
+      activeClass: "border-[var(--math-plum-border)] bg-[var(--math-plum-bg)]",
+      dot: "bg-[var(--math-plum-stroke)]",
       desc: isZh ? "清亮高泛音木琴" : "Crystalline fifth chime",
       play: () => playFlockCommentSound({ preview: true, isAgent: true }),
     },
@@ -380,8 +376,9 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
       label: isZh ? "投票勾选" : "Poll Vote",
       notes: "D5 · A5",
       badge: "55ms",
-      color: "from-teal-500/15 to-cyan-500/10 border-teal-500/25 text-teal-700 dark:text-teal-300",
-      dot: "bg-teal-500",
+      accent: "text-[var(--math-sage)]",
+      activeClass: "border-[var(--math-sage-border)] bg-[var(--math-sage-bg)]",
+      dot: "bg-[var(--math-sage-stroke)]",
       desc: isZh ? "干脆木质咔嗒" : "Crisp wooden detent",
       play: () => playFlockPollSound({ preview: true }),
     },
@@ -390,8 +387,9 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
       label: isZh ? "新帖落地" : "New Drop",
       notes: "168→92Hz + D5",
       badge: "Felt",
-      color: "from-sky-500/15 to-blue-500/10 border-sky-500/25 text-sky-700 dark:text-sky-300",
-      dot: "bg-sky-500",
+      accent: "text-[var(--math-cerulean)]",
+      activeClass: "border-[var(--math-cerulean-border)] bg-[var(--math-cerulean-bg)]",
+      dot: "bg-[var(--math-cerulean-stroke)]",
       desc: isZh ? "柔软毛毡落卡声" : "Soft felt card thump",
       play: () => playFlockPostSound({ preview: true }),
     },
@@ -400,8 +398,9 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
       label: isZh ? "老帖复活" : "Ember Revival",
       notes: "D4 → A4 → D5",
       badge: "Swell",
-      color: "from-emerald-500/15 to-green-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300",
-      dot: "bg-emerald-500",
+      accent: "text-[var(--math-sage)]",
+      activeClass: "border-[var(--math-sage-border)] bg-[var(--math-sage-bg)]",
+      dot: "bg-[var(--math-sage-stroke)]",
       desc: isZh ? "滤波渐开竖琴琶音" : "Opening-filter harp rise",
       play: () => playFlockReviveSound({ preview: true }),
     },
@@ -410,8 +409,9 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
       label: isZh ? "焦点易主" : "Hero Crown",
       notes: "D4 + A4 + D5",
       badge: "Bowl",
-      color: "from-orange-500/15 to-amber-500/10 border-orange-500/25 text-orange-700 dark:text-orange-300",
-      dot: "bg-orange-500",
+      accent: "text-[var(--math-ochre)]",
+      activeClass: "border-[var(--math-ochre-border)] bg-[var(--math-ochre-bg)]",
+      dot: "bg-[var(--math-ochre-stroke)]",
       desc: isZh ? "慢起音颂钵和弦" : "Singing-bowl open fifth",
       play: () => playFlockHeroSound({ preview: true }),
     },
@@ -420,8 +420,9 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
       label: isZh ? "卡片滑移" : "Rank Glide",
       notes: "380 → 940Hz",
       badge: "Air",
-      color: "from-zinc-500/12 to-zinc-500/5 border-[var(--border-strong)] text-[var(--ink-primary)]",
-      dot: "bg-zinc-400",
+      accent: "text-[var(--ink-secondary)]",
+      activeClass: "border-[var(--border-strong)] bg-[var(--bg-subtle)]",
+      dot: "bg-[var(--math-slate)]",
       desc: isZh ? "轻拂空气沙沙声" : "Brushed-air silk whisper",
       play: () => playFlockWhooshSound({ preview: true }),
     },
@@ -431,8 +432,8 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
     <section id="crowd-music" className="scroll-mt-24 space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <p className="font-mono-code inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-teal-600 dark:text-teal-400">
-            <Music className="size-3.5" />
+          <p className="font-mono-code inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-muted)]">
+            <Music className="size-3.5 text-[var(--math-sage)]" />
             07 · {isZh ? "群潮声景数学" : "The Music of the Crowd"}
           </p>
           <h2 className="mt-1 text-2xl font-bold tracking-tight">
@@ -452,11 +453,15 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
           onClick={handlePlayCrowdFlurry}
           className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold shadow-sm transition active:scale-[0.98] ${
             activeEventId === "flurry"
-              ? "bg-teal-600 text-white"
-              : "bg-gradient-to-r from-amber-500 via-rose-500 to-violet-500 text-white hover:opacity-95"
+              ? "bg-[var(--math-sage-stroke)] text-white"
+              : "bg-[var(--accent-ink)] text-[var(--accent-contrast)] hover:opacity-90"
           }`}
         >
-          <Sparkles className="size-3.5" />
+          <Sparkles
+            className={`size-3.5 ${
+              activeEventId === "flurry" ? "text-white" : "text-[var(--math-ochre)]"
+            }`}
+          />
           {isZh ? "试听一段群潮合奏" : "Play Live Crowd Flurry"}
         </button>
       </div>
@@ -480,20 +485,22 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
                 key={ev.id}
                 type="button"
                 onClick={() => handlePlayEvent(ev.id, ev.play)}
-                className={`group flex flex-col items-start rounded-xl border bg-gradient-to-br p-3 text-left transition active:scale-[0.97] ${ev.color} ${
-                  isLit ? "ring-2 ring-current/40 -translate-y-0.5" : "hover:-translate-y-0.5"
+                className={`group flex flex-col items-start rounded-xl border p-3 text-left transition active:scale-[0.98] ${
+                  isLit
+                    ? `${ev.activeClass} -translate-y-0.5`
+                    : "border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 hover:-translate-y-0.5 hover:border-[var(--border-strong)] hover:bg-[var(--bg-card)]"
                 }`}
               >
                 <div className="flex w-full items-center justify-between gap-1.5">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--ink-primary)]">
                     <span className={`h-2 w-2 rounded-full ${ev.dot}`} />
                     {ev.label}
                   </span>
-                  <span className="font-mono-code rounded-full bg-[var(--bg-card)]/75 px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--ink-secondary)]">
+                  <span className="font-mono-code rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--ink-muted)]">
                     {ev.badge}
                   </span>
                 </div>
-                <span className="font-mono-code mt-1.5 text-[11px] font-semibold opacity-90">
+                <span className={`font-mono-code mt-1.5 text-[11px] font-semibold ${ev.accent}`}>
                   {ev.notes}
                 </span>
                 <span className="mt-0.5 text-[11px] text-[var(--ink-secondary)]">
@@ -540,7 +547,7 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
           </MTerm>
         </MathDisplay>
 
-        {/* Colorful Playable Xylophone Bars */}
+        {/* Playable Satin-Toned Xylophone Bars */}
         <div className="grid grid-cols-3 gap-2.5 pt-2 sm:grid-cols-6">
           {PENTATONIC_BARS.map((bar, idx) => {
             const heightPct = 52 + idx * 9.5;
@@ -556,10 +563,14 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
                   n = {bar.semitones}
                 </div>
                 <div
-                  style={{ height: `${heightPct}%` }}
-                  className={`flex w-full flex-col items-center justify-between rounded-lg bg-gradient-to-t p-2 text-white shadow-sm transition-transform duration-150 ${
-                    bar.bgClass
-                  } ${isPlaying ? "scale-[1.04] brightness-110" : "group-hover:scale-[1.02]"}`}
+                  style={{
+                    height: `${heightPct}%`,
+                    backgroundColor: bar.color,
+                    boxShadow: "inset 0 1px 0 rgba(255,255,255,0.22)",
+                  }}
+                  className={`flex w-full flex-col items-center justify-between rounded-lg p-2 text-[#faf9f6] shadow-sm transition-transform duration-150 ${
+                    isPlaying ? "scale-[1.04] brightness-110" : "group-hover:scale-[1.02]"
+                  }`}
                 >
                   <span className="font-mono-code rounded-full bg-black/20 px-1.5 py-0.5 text-[9.5px] font-semibold">
                     {bar.ratioLabel}
@@ -596,7 +607,7 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
             onClick={() => handlePlayInterval(selectedInterval)}
             className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3.5 py-1.5 text-xs font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--bg-hover)]"
           >
-            <Volume2 className="size-3.5 text-violet-500" />
+            <Volume2 className="size-3.5 text-[var(--math-plum)]" />
             {isZh ? `试听 ${selectedInterval.notesLabel}` : `Hear ${selectedInterval.notesLabel}`}
           </button>
         </div>
@@ -613,8 +624,8 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
                 className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
                   active
                     ? spec.consonant
-                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                      : "border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                      ? "border-[var(--math-sage-border)] bg-[var(--math-sage-bg)] text-[var(--math-sage)]"
+                      : "border-[var(--math-terracotta-border)] bg-[var(--math-terracotta-bg)] text-[var(--math-terracotta)]"
                     : "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]"
                 }`}
               >
@@ -668,16 +679,16 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
               </span>
               <div className="flex flex-wrap items-center gap-3 text-[11px] font-medium text-[var(--ink-muted)]">
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-amber-500" />
+                  <span className="h-2 w-2 rounded-full bg-[var(--math-ochre-stroke)]" />
                   f₁ ({Math.round(selectedInterval.freq1)} Hz)
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-sky-500" />
+                  <span className="h-2 w-2 rounded-full bg-[var(--math-cerulean-stroke)]" />
                   f₂ ({Math.round(selectedInterval.freq2)} Hz)
                 </span>
                 {selectedInterval.consonant && (
-                  <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
-                    <span className="h-2 w-2 rotate-45 bg-emerald-500" />
+                  <span className="inline-flex items-center gap-1.5 text-[var(--math-sage)]">
+                    <span className="h-2 w-2 rotate-45 bg-[var(--math-sage-stroke)]" />
                     {isZh ? "周期对齐点" : "Phase lock"}
                   </span>
                 )}
@@ -715,7 +726,7 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
                       x2={lx}
                       y1={10}
                       y2={waveTopH - 10}
-                      stroke="#10b981"
+                      stroke="var(--math-sage-stroke)"
                       strokeOpacity={0.28}
                       strokeDasharray="3 3"
                       strokeWidth={1}
@@ -726,24 +737,24 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
                       width={6}
                       height={6}
                       transform={`rotate(45 ${lx} ${waveGeometry.midTop})`}
-                      fill="#10b981"
+                      fill="var(--math-sage-stroke)"
                     />
                   </g>
                 ))}
                 <path
                   d={waveGeometry.path1}
                   fill="none"
-                  stroke="#f59e0b"
+                  stroke="var(--math-ochre-stroke)"
                   strokeWidth={2.2}
-                  strokeOpacity={0.9}
+                  strokeOpacity={0.92}
                   strokeLinecap="round"
                 />
                 <path
                   d={waveGeometry.path2}
                   fill="none"
-                  stroke="#0ea5e9"
+                  stroke="var(--math-cerulean-stroke)"
                   strokeWidth={2.2}
-                  strokeOpacity={0.9}
+                  strokeOpacity={0.92}
                   strokeLinecap="round"
                 />
               </svg>
@@ -756,8 +767,8 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
               <span
                 className={`font-mono-code font-semibold ${
                   selectedInterval.consonant
-                    ? "text-emerald-600 dark:text-emerald-400"
-                    : "text-rose-600 dark:text-rose-400"
+                    ? "text-[var(--math-sage)]"
+                    : "text-[var(--math-terracotta)]"
                 }`}
               >
                 {selectedInterval.consonant
@@ -789,18 +800,30 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
                   <linearGradient id={`${uid}-wave-sum`} x1="0" y1="0" x2="0" y2="1">
                     <stop
                       offset="0%"
-                      stopColor={selectedInterval.consonant ? "#10b981" : "#f43f5e"}
-                      stopOpacity="0.22"
+                      stopColor={
+                        selectedInterval.consonant
+                          ? "var(--math-sage-stroke)"
+                          : "var(--math-terracotta-stroke)"
+                      }
+                      stopOpacity="0.16"
                     />
                     <stop
                       offset="50%"
-                      stopColor={selectedInterval.consonant ? "#10b981" : "#f43f5e"}
-                      stopOpacity="0.03"
+                      stopColor={
+                        selectedInterval.consonant
+                          ? "var(--math-sage-stroke)"
+                          : "var(--math-terracotta-stroke)"
+                      }
+                      stopOpacity="0.02"
                     />
                     <stop
                       offset="100%"
-                      stopColor={selectedInterval.consonant ? "#10b981" : "#f43f5e"}
-                      stopOpacity="0.22"
+                      stopColor={
+                        selectedInterval.consonant
+                          ? "var(--math-sage-stroke)"
+                          : "var(--math-terracotta-stroke)"
+                      }
+                      stopOpacity="0.16"
                     />
                   </linearGradient>
                 </defs>
@@ -822,7 +845,7 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
                     x2={lx}
                     y1={10}
                     y2={waveBotH - 10}
-                    stroke="#10b981"
+                    stroke="var(--math-sage-stroke)"
                     strokeOpacity={0.22}
                     strokeDasharray="3 3"
                     strokeWidth={1}
@@ -832,8 +855,12 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
                 <path
                   d={waveGeometry.pathSum}
                   fill="none"
-                  stroke={selectedInterval.consonant ? "#10b981" : "#f43f5e"}
-                  strokeWidth={2.4}
+                  stroke={
+                    selectedInterval.consonant
+                      ? "var(--math-sage-stroke)"
+                      : "var(--math-terracotta-stroke)"
+                  }
+                  strokeWidth={2.3}
                   strokeLinecap="round"
                 />
                 {/* Acoustic beating amplitude envelope on Minor 2nd clash */}
@@ -842,7 +869,7 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
                     <path
                       d={waveGeometry.envTopPath}
                       fill="none"
-                      stroke="#f43f5e"
+                      stroke="var(--math-terracotta-stroke)"
                       strokeOpacity={0.55}
                       strokeDasharray="5 4"
                       strokeWidth={1.6}
@@ -850,7 +877,7 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
                     <path
                       d={waveGeometry.envBotPath}
                       fill="none"
-                      stroke="#f43f5e"
+                      stroke="var(--math-terracotta-stroke)"
                       strokeOpacity={0.55}
                       strokeDasharray="5 4"
                       strokeWidth={1.6}
@@ -874,7 +901,7 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
             <h3 className="text-sm font-bold text-[var(--ink-primary)]">
               {isZh ? "3. 高压自动柔化（暴雨变细雨）" : "3. Storm Auto-Softening (Rain, Not Spam)"}
             </h3>
-            <span className="font-mono-code rounded-full bg-violet-500/12 px-2 py-0.5 text-[11px] font-semibold text-violet-700 dark:text-violet-300">
+            <span className="font-mono-code rounded-full border border-[var(--math-plum-border)] bg-[var(--math-plum-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--math-plum)]">
               {stormCount} {isZh ? "次 / 3秒" : "events / 3s"}
             </span>
           </div>
@@ -913,7 +940,7 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
               max={16}
               value={stormCount}
               onChange={(e) => setStormCount(Number(e.target.value))}
-              className="w-full accent-violet-500"
+              className="w-full accent-[var(--ink-primary)]"
             />
           </label>
 
@@ -945,8 +972,8 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
               >
                 <defs>
                   <linearGradient id={`${uid}-storm-gain`} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#8b5cf6" stopOpacity="0.22" />
-                    <stop offset="100%" stopColor="#8b5cf6" stopOpacity="0.01" />
+                    <stop offset="0%" stopColor="var(--math-plum-stroke)" stopOpacity="0.16" />
+                    <stop offset="100%" stopColor="var(--math-plum-stroke)" stopOpacity="0.01" />
                   </linearGradient>
                 </defs>
 
@@ -1008,7 +1035,7 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
                         x={x}
                         y={stormChart.plotBottom + 17}
                         textAnchor="middle"
-                        fill={nVal === 3 ? "#8b5cf6" : "var(--ink-muted)"}
+                        fill={nVal === 3 ? "var(--math-plum)" : "var(--ink-muted)"}
                         fontWeight={nVal === 3 ? 700 : 500}
                         fontSize="10"
                         fontFamily="var(--font-mono, ui-monospace, monospace)"
@@ -1023,15 +1050,15 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
                 <path
                   d={stormChart.cutoffPath}
                   fill="none"
-                  stroke="#0ea5e9"
-                  strokeWidth={2.3}
+                  stroke="var(--math-cerulean-stroke)"
+                  strokeWidth={2.2}
                   strokeLinecap="round"
                 />
                 <path
                   d={stormChart.gainPath}
                   fill="none"
-                  stroke="#8b5cf6"
-                  strokeWidth={2.5}
+                  stroke="var(--math-plum-stroke)"
+                  strokeWidth={2.4}
                   strokeLinecap="round"
                 />
 
@@ -1050,7 +1077,7 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
                   cx={stormChart.curX}
                   cy={stormChart.curYCut}
                   r={4}
-                  fill="#0ea5e9"
+                  fill="var(--math-cerulean-stroke)"
                   stroke="var(--bg-card)"
                   strokeWidth={2}
                 />
@@ -1058,7 +1085,7 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
                   cx={stormChart.curX}
                   cy={stormChart.curYGain}
                   r={4.5}
-                  fill="#8b5cf6"
+                  fill="var(--math-plum-stroke)"
                   stroke="var(--bg-card)"
                   strokeWidth={2}
                 />
@@ -1074,13 +1101,13 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-[var(--ink-muted)]">{isZh ? "音量" : "Volume"}</span>
-                  <strong className="text-violet-600 dark:text-violet-300">
+                  <strong className="text-[var(--math-plum)]">
                     {Math.round(stormChart.current.gainScale * 100)}%
                   </strong>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-[var(--ink-muted)]">{isZh ? "暖度" : "Warmth"}</span>
-                  <strong className="text-sky-600 dark:text-sky-300">
+                  <strong className="text-[var(--math-cerulean)]">
                     {Math.round(stormChart.current.cutoffScale * 100)}%
                   </strong>
                 </div>
@@ -1089,12 +1116,12 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
 
             <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] font-semibold">
               <div className="flex items-center gap-4">
-                <span className="inline-flex items-center gap-1.5 text-violet-600 dark:text-violet-300">
-                  <span className="h-2.5 w-2.5 rounded-full bg-violet-500" />
+                <span className="inline-flex items-center gap-1.5 text-[var(--math-plum)]">
+                  <span className="h-2 w-2 rounded-full bg-[var(--math-plum-stroke)]" />
                   {isZh ? "音量增益" : "Volume Gain"}
                 </span>
-                <span className="inline-flex items-center gap-1.5 text-sky-600 dark:text-sky-300">
-                  <span className="h-2.5 w-2.5 rounded-full bg-sky-500" />
+                <span className="inline-flex items-center gap-1.5 text-[var(--math-cerulean)]">
+                  <span className="h-2 w-2 rounded-full bg-[var(--math-cerulean-stroke)]" />
                   {isZh ? "低通滤镜暖度" : "Lowpass Warmth"}
                 </span>
               </div>
@@ -1128,9 +1155,24 @@ export function FlockMusicMathSection({ isZh }: { isZh: boolean }) {
 
             <div className="relative mt-3 grid grid-cols-3 gap-2">
               {[
-                { label: isZh ? "左列卡片" : "Left card", pan: -0.32, color: "bg-amber-500/15 border-amber-500/30 text-amber-700 dark:text-amber-300" },
-                { label: isZh ? "焦点 / 复活" : "Hero / Center", pan: 0, color: "bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-300" },
-                { label: isZh ? "右列卡片" : "Right card", pan: 0.32, color: "bg-sky-500/15 border-sky-500/30 text-sky-700 dark:text-sky-300" },
+                {
+                  label: isZh ? "左列卡片" : "Left card",
+                  pan: -0.32,
+                  color:
+                    "bg-[var(--math-ochre-bg)] border-[var(--math-ochre-border)] text-[var(--math-ochre)]",
+                },
+                {
+                  label: isZh ? "焦点 / 复活" : "Hero / Center",
+                  pan: 0,
+                  color:
+                    "bg-[var(--math-sage-bg)] border-[var(--math-sage-border)] text-[var(--math-sage)]",
+                },
+                {
+                  label: isZh ? "右列卡片" : "Right card",
+                  pan: 0.32,
+                  color:
+                    "bg-[var(--math-cerulean-bg)] border-[var(--math-cerulean-border)] text-[var(--math-cerulean)]",
+                },
               ].map((col) => (
                 <button
                   key={col.label}

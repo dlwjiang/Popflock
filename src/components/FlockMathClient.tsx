@@ -201,9 +201,9 @@ function getStateMeta(state: FlockThreadState, isZh: boolean) {
         desc: isZh
           ? "老帖收到密集新互动，立即重回主舞台"
           : "An older thread caught a fresh spark and leaped right back onto the stage!",
-        dotClass: "bg-emerald-500",
+        dotClass: "bg-[var(--math-sage-stroke)]",
         pillClass:
-          "border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
+          "border-[var(--math-sage-border)] bg-[var(--math-sage-bg)] text-[var(--math-sage)]",
       };
     case "surging":
       return {
@@ -211,9 +211,9 @@ function getStateMeta(state: FlockThreadState, isZh: boolean) {
         desc: isZh
           ? "短期热度 H(t) ≥ 3.6，处于高动量爆发期"
           : "Fast heat H(t) ≥ 3.6 — riding a wave of live momentum!",
-        dotClass: "bg-amber-500",
+        dotClass: "bg-[var(--math-ochre-stroke)]",
         pillClass:
-          "border-amber-500/30 bg-amber-500/12 text-amber-700 dark:text-amber-300",
+          "border-[var(--math-ochre-border)] bg-[var(--math-ochre-bg)] text-[var(--math-ochre)]",
       };
     case "steady":
       return {
@@ -221,8 +221,9 @@ function getStateMeta(state: FlockThreadState, isZh: boolean) {
         desc: isZh
           ? "持久力 S(t) ≥ 1.75 或总能量 E ≥ 2.5，靠高人气稳居前列"
           : "Staying power S(t) ≥ 1.75 or E ≥ 2.5 — glowing brightly from crowd love.",
-        dotClass: "bg-sky-500",
-        pillClass: "border-sky-500/30 bg-sky-500/12 text-sky-700 dark:text-sky-300",
+        dotClass: "bg-[var(--math-cerulean-stroke)]",
+        pillClass:
+          "border-[var(--math-cerulean-border)] bg-[var(--math-cerulean-bg)] text-[var(--math-cerulean)]",
       };
     case "cooling":
       return {
@@ -230,9 +231,9 @@ function getStateMeta(state: FlockThreadState, isZh: boolean) {
         desc: isZh
           ? "能量介于 1.3 与 2.5 之间，正在自然回落"
           : "Energy between 1.3 and 2.5 — gently gliding down to make room.",
-        dotClass: "bg-violet-400",
+        dotClass: "bg-[var(--math-plum-stroke)]",
         pillClass:
-          "border-violet-500/30 bg-violet-500/12 text-violet-700 dark:text-violet-300",
+          "border-[var(--math-plum-border)] bg-[var(--math-plum-bg)] text-[var(--math-plum)]",
       };
     case "ember":
     default:
@@ -241,7 +242,7 @@ function getStateMeta(state: FlockThreadState, isZh: boolean) {
         desc: isZh
           ? "总能量 E < 1.3，进入下方“较早动态”区（点赞或回复可随时唤醒）"
           : "Energy E < 1.3 — resting in Earlier posts until a new spark wakes it up.",
-        dotClass: "bg-zinc-400",
+        dotClass: "bg-[var(--math-slate)]",
         pillClass:
           "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)]",
       };
@@ -391,16 +392,19 @@ export function FlockMathClient() {
     computedTauFast <= 12
       ? {
           name: isZh ? "现场高速 (Live)" : "Live Rush",
-          badge: "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30",
+          badge:
+            "bg-[var(--math-terracotta-bg)] text-[var(--math-terracotta)] border-[var(--math-terracotta-border)]",
         }
       : computedTauFast <= 32
         ? {
             name: isZh ? "日常节奏 (Normal)" : "Workshop Flow",
-            badge: "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30",
+            badge:
+              "bg-[var(--math-cerulean-bg)] text-[var(--math-cerulean)] border-[var(--math-cerulean-border)]",
           }
         : {
             name: isZh ? "多日慢聊 (Slow)" : "Multi-Day Lounge",
-            badge: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+            badge:
+              "bg-[var(--math-sage-bg)] text-[var(--math-sage)] border-[var(--math-sage-border)]",
           };
 
   const applyPreset = (preset: "fresh" | "viral" | "revived" | "spam") => {
@@ -442,50 +446,50 @@ export function FlockMathClient() {
   const stateMeta = getStateMeta(simMetrics.state, isZh);
 
   const toc = [
-    { id: "core-equation", label: isZh ? "01 核心公式" : "01 Core equation", dot: "bg-amber-500" },
-    { id: "simulator", label: isZh ? "02 实时实验台" : "02 Live playground", dot: "bg-rose-500" },
-    { id: "event-weights", label: isZh ? "03 权重与防刷屏" : "03 Weights & anti-spam", dot: "bg-violet-500" },
-    { id: "staying-power", label: isZh ? "04 持久力与复活" : "04 Staying & revival", dot: "bg-emerald-500" },
-    { id: "auto-pace", label: isZh ? "05 自适应节奏" : "05 Room heartbeat", dot: "bg-sky-500" },
-    { id: "stage-layout", label: isZh ? "06 舞台与护城河" : "06 Stage & crown moat", dot: "bg-orange-500" },
-    { id: "crowd-music", label: isZh ? "07 群潮声景数学" : "07 Crowd music", dot: "bg-teal-500" },
+    { id: "core-equation", label: isZh ? "01 核心公式" : "01 Core equation", dot: "bg-[var(--math-ochre-stroke)]" },
+    { id: "simulator", label: isZh ? "02 实时实验台" : "02 Live playground", dot: "bg-[var(--math-terracotta-stroke)]" },
+    { id: "event-weights", label: isZh ? "03 权重与防刷屏" : "03 Weights & anti-spam", dot: "bg-[var(--math-plum-stroke)]" },
+    { id: "staying-power", label: isZh ? "04 持久力与复活" : "04 Staying & revival", dot: "bg-[var(--math-sage-stroke)]" },
+    { id: "auto-pace", label: isZh ? "05 自适应节奏" : "05 Room heartbeat", dot: "bg-[var(--math-cerulean-stroke)]" },
+    { id: "stage-layout", label: isZh ? "06 舞台与护城河" : "06 Stage & crown moat", dot: "bg-[var(--math-ochre-stroke)]" },
+    { id: "crowd-music", label: isZh ? "07 群潮声景数学" : "07 Crowd music", dot: "bg-[var(--math-sage-stroke)]" },
   ];
 
   const weightBars = [
     {
       name: isZh ? "发布新帖 (create)" : "New drop (create)",
       weight: 3.0,
-      color: "from-sky-400 to-blue-500",
+      color: "bg-[var(--math-cerulean-stroke)]",
       note: isZh ? "自带初速度，保证刚发的内容立即亮相" : "Initial launch boost so new voices land on stage",
     },
     {
       name: isZh ? "他人回复 (reply)" : "Community reply",
       weight: 2.5,
-      color: "from-amber-400 to-orange-500",
+      color: "bg-[var(--math-ochre-stroke)]",
       note: isZh ? "最强的真实对话信号，迅速点燃热度" : "Strongest conversation spark — heats threads fast",
     },
     {
       name: isZh ? "点赞 (like)" : "Like",
       weight: 1.0,
-      color: "from-rose-400 to-pink-500",
+      color: "bg-[var(--math-terracotta-stroke)]",
       note: isZh ? "轻盈共鸣，累积后既加火又拉长寿命" : "Lightweight cheer that adds heat & stretches staying power",
     },
     {
       name: isZh ? "投票 (poll)" : "Poll vote",
       weight: 0.8,
-      color: "from-teal-400 to-emerald-500",
+      color: "bg-[var(--math-sage-stroke)]",
       note: isZh ? "低门槛表态，温和推动卡片上浮" : "Low-friction participation that gently lifts a survey",
     },
     {
       name: isZh ? "实质修订 (edit)" : "Redline edit (>15s)",
       weight: 0.65,
-      color: "from-violet-400 to-purple-500",
+      color: "bg-[var(--math-plum-stroke)]",
       note: isZh ? "仅在发布 15 秒后的修改给予轻微曝光" : "Small nudge for thoughtful updates after 15 seconds",
     },
     {
       name: isZh ? "作者自回复 (self)" : "Author self-reply",
       weight: 0.55,
-      color: "from-zinc-400 to-zinc-500",
+      color: "bg-[var(--math-slate)]",
       note: isZh ? "能补充上下文，但无法靠自言自语刷榜" : "Lets you add context without gaming rank by monologuing",
     },
   ];
@@ -541,30 +545,22 @@ export function FlockMathClient() {
       </header>
 
       <main className="flex-1">
-        {/* Vibrant Hero */}
+        {/* Editorial Hero */}
         <section className="relative overflow-hidden border-b border-[var(--border-hairline)] py-12 sm:py-16">
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -top-24 left-1/4 -z-10 h-64 w-64 rounded-full bg-amber-400/15 blur-3xl dark:bg-amber-500/10"
-          />
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -bottom-24 right-1/4 -z-10 h-64 w-64 rounded-full bg-teal-400/15 blur-3xl dark:bg-teal-500/10"
-          />
-          <div
-            aria-hidden="true"
-            className="landing-dot-grid pointer-events-none absolute inset-0 -z-10 opacity-20 [mask-image:radial-gradient(ellipse_75%_65%_at_50%_20%,#000_25%,transparent_100%)]"
+            className="landing-dot-grid pointer-events-none absolute inset-0 -z-10 opacity-25 [mask-image:radial-gradient(ellipse_75%_65%_at_50%_20%,#000_25%,transparent_100%)]"
           />
 
           <div className="mx-auto max-w-7xl px-5 sm:px-8">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
-                <AudioLines className="size-3.5" />
-                <span className="font-mono-code">/flockMath</span>
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3 py-1 text-[11px] font-semibold text-[var(--ink-secondary)]">
+                <AudioLines className="size-3.5 text-[var(--math-ochre)]" />
+                <span className="font-mono-code text-[var(--ink-primary)]">/flockMath</span>
               </span>
               <Link
                 href="/flockDemo"
-                className="inline-flex items-center gap-1.5 rounded-full border border-teal-500/30 bg-teal-500/10 px-3 py-1 text-[11px] font-semibold text-teal-800 transition hover:bg-teal-500/20 dark:text-teal-300"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--math-sage-border)] bg-[var(--math-sage-bg)] px-3 py-1 text-[11px] font-semibold text-[var(--math-sage)] transition hover:border-[var(--math-sage)]/45"
               >
                 <Sparkles className="size-3" />
                 {isZh ? "去 /flockDemo 实测模拟群潮 →" : "Try it live in /flockDemo →"}
@@ -580,15 +576,15 @@ export function FlockMathClient() {
                 : "No secret black-box algorithm. Flock Mode models live conversations like firefly sparks + glowing embers, and turns crowd activity into a consonant pentatonic wind chime. Drag the sliders and tap the musical notes to watch the math come alive!"}
             </p>
 
-            {/* Colorful Quick TOC */}
+            {/* Quick TOC */}
             <div className="mt-6 flex flex-wrap gap-2">
               {toc.map((item) => (
                 <a
                   key={item.id}
                   href={`#${item.id}`}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition hover:-translate-y-0.5 hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:-translate-y-0.5 hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
                 >
-                  <span className={`h-2 w-2 rounded-full ${item.dot}`} />
+                  <span className={`h-1.5 w-1.5 rounded-full ${item.dot}`} />
                   {item.label}
                 </a>
               ))}
@@ -602,8 +598,8 @@ export function FlockMathClient() {
           {/* ================================================================= */}
           <section id="core-equation" className="scroll-mt-24 space-y-5">
             <div>
-              <p className="font-mono-code inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-amber-600 dark:text-amber-400">
-                <Flame className="size-3.5" />
+              <p className="font-mono-code inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-muted)]">
+                <Flame className="size-3.5 text-[var(--math-ochre)]" />
                 01 · {isZh ? "核心模型" : "Core Model"}
               </p>
               <h2 className="mt-1 text-2xl font-bold tracking-tight">
@@ -643,13 +639,13 @@ export function FlockMathClient() {
               {/* Two Expanded Formula Cards */}
               <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.32fr)_minmax(0,0.68fr)]">
                 {/* H(t) */}
-                <div className="rounded-2xl border border-amber-500/20 bg-amber-500/[0.04] p-4 sm:p-5 space-y-3">
+                <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/55 p-4 sm:p-5 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="inline-flex items-center gap-2 text-sm font-bold text-amber-800 dark:text-amber-300">
-                      <Zap className="size-4" />
+                    <h3 className="inline-flex items-center gap-2 text-sm font-bold text-[var(--ink-primary)]">
+                      <Zap className="size-4 text-[var(--math-ochre)]" />
                       {isZh ? "快速脉冲热度 H(t)" : "Fast Impulse Heat H(t)"}
                     </h3>
-                    <span className="font-mono-code rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                    <span className="font-mono-code rounded-full border border-[var(--math-ochre-border)] bg-[var(--math-ochre-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--math-ochre)]">
                       Hawkes decay
                     </span>
                   </div>
@@ -694,7 +690,7 @@ export function FlockMathClient() {
                         />
                       </MTerm>
                       <MOp>+</MOp>
-                      <MTerm color="sky">
+                      <MTerm color="neutral">
                         <MFn>min</MFn>
                         <MGroup>
                           1.2, 0.75<MVar sub="live">L</MVar>
@@ -711,13 +707,13 @@ export function FlockMathClient() {
                 </div>
 
                 {/* S(t) */}
-                <div className="rounded-2xl border border-sky-500/20 bg-sky-500/[0.04] p-4 sm:p-5 space-y-3">
+                <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/55 p-4 sm:p-5 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="inline-flex items-center gap-2 text-sm font-bold text-sky-800 dark:text-sky-300">
-                      <Sparkles className="size-4" />
+                    <h3 className="inline-flex items-center gap-2 text-sm font-bold text-[var(--ink-primary)]">
+                      <Sparkles className="size-4 text-[var(--math-cerulean)]" />
                       {isZh ? "人气拉伸持久力 S(t)" : "Stretched Staying Power S(t)"}
                     </h3>
-                    <span className="font-mono-code rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                    <span className="font-mono-code rounded-full border border-[var(--math-cerulean-border)] bg-[var(--math-cerulean-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--math-cerulean)]">
                       β = 0.55–0.60
                     </span>
                   </div>
@@ -727,7 +723,7 @@ export function FlockMathClient() {
                       <MVar>S</MVar>
                     </MTerm>
                     <MOp>=</MOp>
-                    <MTerm color="rose">
+                    <MTerm color="neutral">
                       <MFn>ln</MFn>
                       <MGroup>
                         1 + <MVar>M</MVar>
@@ -767,13 +763,13 @@ export function FlockMathClient() {
           </section>
 
           {/* ================================================================= */}
-          {/* 02. INTERACTIVE LIVE SIMULATOR + COLORFUL TRAJECTORY CHART        */}
+          {/* 02. INTERACTIVE LIVE SIMULATOR + TRAJECTORY CHART                 */}
           {/* ================================================================= */}
           <section id="simulator" className="scroll-mt-24 space-y-5">
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
-                <p className="font-mono-code inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-rose-600 dark:text-rose-400">
-                  <Sparkles className="size-3.5" />
+                <p className="font-mono-code inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-muted)]">
+                  <Sparkles className="size-3.5 text-[var(--math-terracotta)]" />
                   02 · {isZh ? "交互实验台" : "Interactive Playground"}
                 </p>
                 <h2 className="mt-1 text-2xl font-bold tracking-tight">
@@ -851,8 +847,7 @@ export function FlockMathClient() {
                     display: `${postAgeMin}m`,
                     min: 0,
                     max: 120,
-                    accent: "accent-violet-500",
-                    dot: "bg-violet-500",
+                    dot: "bg-[var(--math-plum-stroke)]",
                     onChange: (v: number) => {
                       setPostAgeMin(v);
                       if (idleAgeMin > v) setIdleAgeMin(v);
@@ -864,8 +859,7 @@ export function FlockMathClient() {
                     display: `${Math.min(idleAgeMin, postAgeMin)}m`,
                     min: 0,
                     max: Math.max(1, postAgeMin),
-                    accent: "accent-violet-400",
-                    dot: "bg-violet-400",
+                    dot: "bg-[var(--math-plum-stroke)]/60",
                     onChange: setIdleAgeMin,
                   },
                   {
@@ -874,8 +868,7 @@ export function FlockMathClient() {
                     display: String(likes),
                     min: 0,
                     max: 30,
-                    accent: "accent-rose-500",
-                    dot: "bg-rose-500",
+                    dot: "bg-[var(--math-terracotta-stroke)]",
                     onChange: setLikes,
                   },
                   {
@@ -884,8 +877,7 @@ export function FlockMathClient() {
                     display: String(communityReplies),
                     min: 0,
                     max: 15,
-                    accent: "accent-amber-500",
-                    dot: "bg-amber-500",
+                    dot: "bg-[var(--math-ochre-stroke)]",
                     onChange: setCommunityReplies,
                   },
                   {
@@ -894,8 +886,7 @@ export function FlockMathClient() {
                     display: String(selfReplies),
                     min: 0,
                     max: 12,
-                    accent: "accent-zinc-500",
-                    dot: "bg-zinc-400",
+                    dot: "bg-[var(--math-slate)]",
                     onChange: setSelfReplies,
                   },
                   {
@@ -904,8 +895,7 @@ export function FlockMathClient() {
                     display: String(pollVotes),
                     min: 0,
                     max: 20,
-                    accent: "accent-teal-500",
-                    dot: "bg-teal-500",
+                    dot: "bg-[var(--math-sage-stroke)]",
                     onChange: setPollVotes,
                   },
                   {
@@ -914,15 +904,14 @@ export function FlockMathClient() {
                     display: String(liveTypingCount),
                     min: 0,
                     max: 3,
-                    accent: "accent-sky-500",
-                    dot: "bg-sky-500",
+                    dot: "bg-[var(--math-cerulean-stroke)]",
                     onChange: setLiveTypingCount,
                   },
                 ].map((ctrl) => (
                   <label key={ctrl.label} className="block space-y-1">
                     <div className="flex items-center justify-between text-xs">
                       <span className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]">
-                        <span className={`h-2 w-2 rounded-full ${ctrl.dot}`} />
+                        <span className={`h-1.5 w-1.5 rounded-full ${ctrl.dot}`} />
                         {ctrl.label}
                       </span>
                       <span className="font-mono-code font-bold tabular-nums text-[var(--ink-primary)]">
@@ -935,23 +924,23 @@ export function FlockMathClient() {
                       max={ctrl.max}
                       value={ctrl.value}
                       onChange={(e) => ctrl.onChange(Number(e.target.value))}
-                      className={`w-full ${ctrl.accent}`}
+                      className="w-full accent-[var(--ink-primary)]"
                     />
                   </label>
                 ))}
               </div>
 
-              {/* Colorful Live Readout + Energy Anatomy Bar */}
-              <div className="flex flex-col justify-between rounded-2xl border border-[var(--border-hairline)] bg-gradient-to-b from-[var(--bg-subtle)]/50 to-[var(--bg-canvas)]/70 p-4 sm:p-5">
+              {/* Live Readout + Energy Anatomy Bar */}
+              <div className="flex flex-col justify-between rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-4 sm:p-5">
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono-code text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
                       {isZh ? "实时能量仪表" : "Live Energy Gauge"}
                     </span>
                     <span
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-bold ${stateMeta.pillClass}`}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${stateMeta.pillClass}`}
                     >
-                      <span className={`h-2 w-2 rounded-full ${stateMeta.dotClass}`} />
+                      <span className={`h-1.5 w-1.5 rounded-full ${stateMeta.dotClass}`} />
                       {stateMeta.label}
                     </span>
                   </div>
@@ -971,55 +960,59 @@ export function FlockMathClient() {
                   {/* Segmented Visual Bar: Fast Heat vs Staying Power */}
                   <div className="mt-4 space-y-1.5">
                     <div className="flex items-center justify-between text-[11px] font-semibold">
-                      <span className="text-amber-700 dark:text-amber-300">
+                      <span className="text-[var(--math-ochre)]">
                         {isZh ? "快火花" : "Fast Sparks"} {heatSharePct}%
                       </span>
-                      <span className="text-sky-700 dark:text-sky-300">
+                      <span className="text-[var(--math-cerulean)]">
                         {isZh ? "慢余烬" : "Long Memory"} {staySharePct}%
                       </span>
                     </div>
-                    <div className="flex h-3.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)] p-0.5">
+                    <div className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full bg-[var(--bg-subtle)] p-0.5">
                       <div
                         style={{ width: `${heatSharePct}%` }}
-                        className="h-full rounded-l-full bg-gradient-to-r from-amber-400 to-orange-500 transition-all duration-300"
+                        className="h-full rounded-l-full bg-[var(--math-ochre-stroke)] transition-all duration-300"
                       />
                       <div
                         style={{ width: `${staySharePct}%` }}
-                        className="h-full rounded-r-full bg-gradient-to-r from-sky-400 to-blue-500 transition-all duration-300"
+                        className="h-full rounded-r-full bg-[var(--math-cerulean-stroke)] transition-all duration-300"
                       />
                     </div>
                   </div>
 
                   <div className="mt-4 grid grid-cols-2 gap-2.5">
-                    <div className="rounded-xl border border-amber-500/20 bg-[var(--bg-card)] p-2.5">
-                      <div className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-2.5">
+                      <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--math-ochre-stroke)]" />
                         {isZh ? "快速热度 H(t)" : "Fast Heat H(t)"}
                       </div>
-                      <div className="font-mono-code mt-0.5 text-lg font-bold tabular-nums">
+                      <div className="font-mono-code mt-0.5 text-lg font-bold tabular-nums text-[var(--ink-primary)]">
                         {simMetrics.heat.toFixed(2)}
                       </div>
                     </div>
-                    <div className="rounded-xl border border-sky-500/20 bg-[var(--bg-card)] p-2.5">
-                      <div className="text-[11px] font-medium text-sky-700 dark:text-sky-300">
+                    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-2.5">
+                      <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--math-cerulean-stroke)]" />
                         {isZh ? "持久力 β·S(t)" : "Staying β·S(t)"}
                       </div>
-                      <div className="font-mono-code mt-0.5 text-lg font-bold tabular-nums">
+                      <div className="font-mono-code mt-0.5 text-lg font-bold tabular-nums text-[var(--ink-primary)]">
                         {stayingContribution.toFixed(2)}
                       </div>
                     </div>
-                    <div className="rounded-xl border border-violet-500/20 bg-[var(--bg-card)] p-2.5">
-                      <div className="text-[11px] font-medium text-violet-700 dark:text-violet-300">
+                    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-2.5">
+                      <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--math-plum-stroke)]" />
                         {isZh ? "拉伸半衰期 τ_stay" : "Stretched τ_stay"}
                       </div>
-                      <div className="font-mono-code mt-0.5 text-lg font-bold tabular-nums">
+                      <div className="font-mono-code mt-0.5 text-lg font-bold tabular-nums text-[var(--ink-primary)]">
                         {Math.round(simMetrics.tauStayMin)}m
                       </div>
                     </div>
-                    <div className="rounded-xl border border-emerald-500/20 bg-[var(--bg-card)] p-2.5">
-                      <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-2.5">
+                      <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--math-sage-stroke)]" />
                         {isZh ? "有效质量 M · 声音数" : "Mass M · Voices"}
                       </div>
-                      <div className="font-mono-code mt-0.5 text-lg font-bold tabular-nums">
+                      <div className="font-mono-code mt-0.5 text-lg font-bold tabular-nums text-[var(--ink-primary)]">
                         {simMetrics.rawMass.toFixed(1)} · {simMetrics.uniqueAuthorsCount}
                       </div>
                     </div>
@@ -1047,8 +1040,8 @@ export function FlockMathClient() {
           {/* ================================================================= */}
           <section id="event-weights" className="scroll-mt-24 space-y-5">
             <div>
-              <p className="font-mono-code inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-violet-600 dark:text-violet-400">
-                <ShieldCheck className="size-3.5" />
+              <p className="font-mono-code inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-muted)]">
+                <ShieldCheck className="size-3.5 text-[var(--math-plum)]" />
                 03 · {isZh ? "信号权重与防刷屏" : "Signal Weights & Anti-Spam"}
               </p>
               <h2 className="mt-1 text-2xl font-bold tracking-tight">
@@ -1058,7 +1051,7 @@ export function FlockMathClient() {
               </h2>
             </div>
 
-            {/* Colorful Weight Horizontal Bar Chart */}
+            {/* Weight Horizontal Bar Chart */}
             <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-5 sm:p-6 space-y-3.5">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-[var(--ink-primary)]">
@@ -1082,10 +1075,10 @@ export function FlockMathClient() {
                           +{item.weight.toFixed(2)}
                         </span>
                       </div>
-                      <div className="h-3 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
                         <div
                           style={{ width: `${pct}%` }}
-                          className={`h-full rounded-full bg-gradient-to-r ${item.color}`}
+                          className={`h-full rounded-full ${item.color}`}
                         />
                       </div>
                       <p className="text-[11.5px] text-[var(--ink-secondary)]">{item.note}</p>
@@ -1107,7 +1100,7 @@ export function FlockMathClient() {
                     <MVar sub="eff">w</MVar>
                   </MTerm>
                   <MOp>=</MOp>
-                  <MTerm color="violet">
+                  <MTerm color="neutral">
                     <MFrac
                       num={<MVar>w</MVar>}
                       den={
@@ -1130,7 +1123,7 @@ export function FlockMathClient() {
               {/* Multi-Voice Breadth Curve */}
               <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-5 space-y-3.5">
                 <h3 className="inline-flex items-center gap-1.5 text-sm font-bold text-[var(--ink-primary)]">
-                  <Users className="size-4 text-emerald-500" />
+                  <Users className="size-4 text-[var(--math-sage)]" />
                   {isZh ? "多声音放大器：人多力量大" : "Crowd Breadth Booster"}
                 </h3>
                 <MathDisplay size="md" className="py-3">
@@ -1142,7 +1135,7 @@ export function FlockMathClient() {
                   <MOp>+</MOp>
                   <span>0.22</span>
                   <MOp>·</MOp>
-                  <MTerm color="teal">
+                  <MTerm color="neutral">
                     <MFn>ln</MFn>
                     <MGroup>
                       1 + <MVar>voices</MVar>
@@ -1166,8 +1159,8 @@ export function FlockMathClient() {
           {/* ================================================================= */}
           <section id="staying-power" className="scroll-mt-24 space-y-5">
             <div>
-              <p className="font-mono-code inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-emerald-600 dark:text-emerald-400">
-                <Zap className="size-3.5" />
+              <p className="font-mono-code inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-muted)]">
+                <Zap className="size-3.5 text-[var(--math-sage)]" />
                 04 · {isZh ? "长期记忆与唤醒" : "Staying Power & Revival"}
               </p>
               <h2 className="mt-1 text-2xl font-bold tracking-tight">
@@ -1179,14 +1172,14 @@ export function FlockMathClient() {
 
             <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-5 sm:p-6 space-y-5">
               <MathDisplay size="lg">
-                <MTerm color="violet" caption={isZh ? "拉伸半衰期" : "stretched half-life"} soft>
+                <MTerm color="sky" caption={isZh ? "拉伸半衰期" : "stretched half-life"} soft>
                   <MVar sub="stay" italic={false}>τ</MVar>
                   <MGroup>
                     <MVar>M</MVar>
                   </MGroup>
                 </MTerm>
                 <MOp>=</MOp>
-                <MTerm color="sky" caption={isZh ? "基础半衰期" : "base clock"}>
+                <MTerm color="neutral" caption={isZh ? "基础半衰期" : "base clock"}>
                   <MVar sub="base" italic={false}>τ</MVar>
                 </MTerm>
                 <MOp>·</MOp>
@@ -1225,21 +1218,21 @@ export function FlockMathClient() {
                       title: isZh ? "足够老" : "Old Enough",
                       formula: "postAge > 2 × τ_fast",
                       desc: isZh ? "已超过两倍快半衰期，属于历史帖子" : "Aged past 2× fast half-lives",
-                      badge: "bg-violet-500/15 text-violet-700 dark:text-violet-300",
+                      badge: "bg-[var(--math-plum-bg)] text-[var(--math-plum)] border border-[var(--math-plum-border)]",
                     },
                     {
                       step: "2",
                       title: isZh ? "突发新火花" : "Fresh Spark",
                       formula: "recentImpulse ≥ 1.8",
                       desc: isZh ? "刚收到 1 条他人回复或 2 个点赞" : "Just got ~1 reply or 2 likes",
-                      badge: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+                      badge: "bg-[var(--math-ochre-bg)] text-[var(--math-ochre)] border border-[var(--math-ochre-border)]",
                     },
                     {
                       step: "3",
                       title: isZh ? "曾沉寂过" : "Had Earlier Life",
                       formula: "olderMass > 0",
                       desc: isZh ? "确实有早期历史沉淀，并非刚发的新帖" : "Has real older history before the spark",
-                      badge: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+                      badge: "bg-[var(--math-sage-bg)] text-[var(--math-sage)] border border-[var(--math-sage-border)]",
                     },
                   ].map((lamp) => (
                     <div
@@ -1272,8 +1265,8 @@ export function FlockMathClient() {
           {/* ================================================================= */}
           <section id="auto-pace" className="scroll-mt-24 space-y-5">
             <div>
-              <p className="font-mono-code inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-sky-600 dark:text-sky-400">
-                <Gauge className="size-3.5" />
+              <p className="font-mono-code inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-muted)]">
+                <Gauge className="size-3.5 text-[var(--math-cerulean)]" />
                 05 · {isZh ? "自适应节奏" : "The Room's Heartbeat"}
               </p>
               <h2 className="mt-1 text-2xl font-bold tracking-tight">
@@ -1315,7 +1308,7 @@ export function FlockMathClient() {
                       : "Try dragging: how many minutes between room events?"}
                   </span>
                   <span
-                    className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${autoPaceZone.badge}`}
+                    className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${autoPaceZone.badge}`}
                   >
                     {autoPaceZone.name} · τ_fast = {computedTauFast}m · τ_base = {computedTauBase}m
                   </span>
@@ -1328,7 +1321,7 @@ export function FlockMathClient() {
                   step={0.5}
                   value={medianGapMin}
                   onChange={(e) => setMedianGapMin(Number(e.target.value))}
-                  className="w-full accent-sky-500"
+                  className="w-full accent-[var(--ink-primary)]"
                 />
 
                 {/* Interactive Clamped Transfer Curve */}
@@ -1352,8 +1345,8 @@ export function FlockMathClient() {
           {/* ================================================================= */}
           <section id="stage-layout" className="scroll-mt-24 space-y-5">
             <div>
-              <p className="font-mono-code inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-orange-600 dark:text-orange-400">
-                <Crown className="size-3.5" />
+              <p className="font-mono-code inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-muted)]">
+                <Crown className="size-3.5 text-[var(--math-ochre)]" />
                 06 · {isZh ? "舞台布局与护城河" : "Stage Map & The Crown Moat"}
               </p>
               <h2 className="mt-1 text-2xl font-bold tracking-tight">
@@ -1370,27 +1363,27 @@ export function FlockMathClient() {
                   {isZh ? "舞台地形图（主舞台上限 16 张）" : "Visual Stage Blueprint (Capped at 16)"}
                 </h3>
 
-                {/* Colorful Mini Bento Schematic */}
-                <div className="grid grid-cols-12 gap-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-2.5 text-center font-mono-code text-[10px] font-bold">
-                  <div className="col-span-12 rounded-lg border border-amber-500/35 bg-gradient-to-r from-amber-500/20 to-orange-500/15 py-3 text-amber-800 dark:text-amber-200">
+                {/* Hierarchical Mini Bento Schematic */}
+                <div className="grid grid-cols-12 gap-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-2.5 text-center font-mono-code text-[10px] font-semibold">
+                  <div className="col-span-12 rounded-lg border border-[var(--math-ochre-border)] bg-[var(--math-ochre-bg)] py-3 text-[var(--math-ochre)]">
                     #1 HERO · 12 cols · E ≥ 2.1
                   </div>
-                  <div className="col-span-6 rounded-lg border border-sky-500/30 bg-sky-500/15 py-2.5 text-sky-800 dark:text-sky-200">
+                  <div className="col-span-6 rounded-lg border border-[var(--math-cerulean-border)] bg-[var(--math-cerulean-bg)] py-2.5 text-[var(--math-cerulean)]">
                     #2 Standard · 6 cols
                   </div>
-                  <div className="col-span-6 rounded-lg border border-sky-500/30 bg-sky-500/15 py-2.5 text-sky-800 dark:text-sky-200">
+                  <div className="col-span-6 rounded-lg border border-[var(--math-cerulean-border)] bg-[var(--math-cerulean-bg)] py-2.5 text-[var(--math-cerulean)]">
                     #3 Standard · 6 cols
                   </div>
-                  <div className="col-span-4 rounded-lg border border-violet-500/25 bg-violet-500/12 py-2 text-violet-800 dark:text-violet-200">
+                  <div className="col-span-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] py-2 text-[var(--ink-secondary)]">
                     #6 Compact
                   </div>
-                  <div className="col-span-4 rounded-lg border border-violet-500/25 bg-violet-500/12 py-2 text-violet-800 dark:text-violet-200">
+                  <div className="col-span-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] py-2 text-[var(--ink-secondary)]">
                     #7 Compact
                   </div>
-                  <div className="col-span-4 rounded-lg border border-violet-500/25 bg-violet-500/12 py-2 text-violet-800 dark:text-violet-200">
+                  <div className="col-span-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] py-2 text-[var(--ink-secondary)]">
                     #8…#16
                   </div>
-                  <div className="col-span-12 rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)]/70 py-1.5 text-[var(--ink-muted)]">
+                  <div className="col-span-12 rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)]/60 py-1.5 text-[var(--ink-muted)]">
                     Earlier / Embers (E &lt; 1.3 or #17+) · Paginated
                   </div>
                 </div>
@@ -1409,10 +1402,10 @@ export function FlockMathClient() {
                     {isZh ? "互动实验：+18% 焦点护城河" : "Interactive Toy: The +18% Crown Moat"}
                   </h3>
                   <span
-                    className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-bold ${
+                    className={`rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold ${
                       challengerDethrones
-                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                        : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                        ? "border-[var(--math-sage-border)] bg-[var(--math-sage-bg)] text-[var(--math-sage)]"
+                        : "border-[var(--math-ochre-border)] bg-[var(--math-ochre-bg)] text-[var(--math-ochre)]"
                     }`}
                   >
                     {challengerDethrones
@@ -1456,7 +1449,7 @@ export function FlockMathClient() {
                       step={0.1}
                       value={challengerEnergy}
                       onChange={(e) => setChallengerEnergy(Number(e.target.value))}
-                      className="w-full accent-orange-500"
+                      className="w-full accent-[var(--ink-primary)]"
                     />
                   </label>
 
@@ -1487,7 +1480,7 @@ export function FlockMathClient() {
       <footer className="border-t border-[var(--border-hairline)] py-6 text-center text-xs text-[var(--ink-muted)]">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-5 sm:px-8">
           <span className="inline-flex items-center gap-1.5">
-            <Music className="size-3.5 text-teal-500" />
+            <Music className="size-3.5 text-[var(--math-sage)]" />
             Popflock · Flock Mode Math &amp; Acoustics
           </span>
           <div className="flex items-center gap-4">
