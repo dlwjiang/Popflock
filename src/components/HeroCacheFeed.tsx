@@ -220,9 +220,6 @@ export const HeroCacheFeed = memo(function HeroCacheFeed({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            <span className="hidden rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-1.5 py-px text-[10px] font-medium text-[var(--ink-muted)] sm:inline-block">
-              {isZh ? "示例预览" : "Sample"}
-            </span>
             <span className="flex items-center -space-x-1.5">
               {collaborators.map((agent) => (
                 <AvatarBadge

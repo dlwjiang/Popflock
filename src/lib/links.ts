@@ -16,7 +16,8 @@ export interface ExtractedPostLinks {
 
 const RAW_URL_RE = /https?:\/\/[^\s<>()[\]"']+/g;
 const MARKDOWN_LINK_RE = /\[[^\]]+\]\((https?:\/\/[^\s)]+)\)/g;
-const EXPLICIT_FLOCK_RE = /(?:^|[\s(])(?:flock:|\/)([a-z]{2,20}-[a-z]{2,20})(?=$|[\s.,!?;:)\]])/gi;
+const EXPLICIT_FLOCK_RE =
+  /(?:^|[\s(])(?:flock:|\/)([a-z]{2,20}(?:-[a-z]{2,20}|(?:-[a-z]{2,20}){11}))(?=$|[\s.,!?;:)\]])/gi;
 
 const POPFLOCK_KNOWN_HOSTS = new Set([
   "popflock.theory-a.com",

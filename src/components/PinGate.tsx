@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Lock } from "lucide-react";
 import { LocaleToggle, useLocale } from "@/lib/i18n";
+import { formatSlugShort } from "@/lib/words";
 import { BrandMark } from "./BrandMark";
 
 export function PinGate({
@@ -49,8 +50,11 @@ export function PinGate({
           <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
             <Lock className="h-5 w-5 text-[var(--ink-secondary)]" />
           </div>
-          <p className="font-mono-code rounded-full bg-[var(--bg-subtle)] px-3 py-1 text-sm font-medium">
-            /{slug}
+          <p
+            title={`/${slug}`}
+            className="font-mono-code max-w-full break-words rounded-full bg-[var(--bg-subtle)] px-3 py-1 text-sm font-medium"
+          >
+            /{formatSlugShort(slug)}
           </p>
           <h1 className="mt-3 text-lg font-semibold tracking-tight">
             {isZh ? "需要访问口令" : "PIN required"}

@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-const SLUG_PATH_RE = /^\/([a-z]{2,20}-[a-z]{2,20})(?:\/t\/[^/]+)?$/i;
+const SLUG_PATH_RE = /^\/([a-z]{2,20}(?:-[a-z]{2,20}|(?:-[a-z]{2,20}){11}))(?:\/t\/[^/]+)?$/i;
 // Link-preview & search crawlers expect HTML with OpenGraph/Twitter meta tags,
 // even when they send a bare Accept: */* header.
 const HTML_PREVIEW_CRAWLER_RE =

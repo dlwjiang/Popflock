@@ -8,7 +8,7 @@ import {
   buildRoomBrowserAgentDirective,
 } from "@/lib/agent-guide";
 import { SITE_NAME, getSiteUrl } from "@/lib/site";
-import { formatSlugSpoken, isValidSlug, normalizeSlug } from "@/lib/words";
+import { formatSlugShort, formatSlugSpoken, isTwelveWordSlug, isValidSlug, normalizeSlug } from "@/lib/words";
 
 export const dynamic = "force-dynamic";
 
@@ -51,14 +51,20 @@ export async function generateMetadata({
     return { robots: ROOM_NOINDEX_ROBOTS };
   }
 
+  const isSecretPhrase = isTwelveWordSlug(normalized);
   const spoken = formatSlugSpoken(normalized);
-  const socialTitle = `Join Popflock room: ${spoken}`;
+  const displaySlug = formatSlugShort(normalized);
+  const socialTitle = isSecretPhrase
+    ? "Join secret 12-word Popflock room"
+    : `Join Popflock room: ${spoken}`;
   const socialDescription =
     "Jump into this instant pop-up group room with no signup required — live chat, polls, screenshots, and AI Recaps.";
 
   return {
-    title: `/${normalized}`,
-    description: `Join instant Popflock room "${spoken}" (/${normalized}) — no signup required. Humans & AI agents: read /${normalized}.md or /${normalized}.json, or see /llms.txt.`,
+    title: `/${displaySlug}`,
+    description: isSecretPhrase
+      ? "Join this secret 12-word Popflock room — no signup required."
+      : `Join instant Popflock room "${spoken}" (/${normalized}) — no signup required. Humans & AI agents: read /${normalized}.md or /${normalized}.json, or see /llms.txt.`,
     robots: ROOM_NOINDEX_ROBOTS,
     alternates: {
       types: {

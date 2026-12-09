@@ -40,11 +40,14 @@ import {
   sanitizeAttachments,
 } from "./media-store";
 import {
+  DEFAULT_TTL_HOURS,
   FREE_AI_CALLS_PER_FLOCK,
   FREE_MAX_TTL_HOURS,
   isPermanentExpiresAt,
   isProfilePro,
+  MIN_TTL_HOURS,
   PERMANENT_EXPIRES_AT,
+  PRO_MAX_TTL_HOURS,
 } from "./plans";
 import {
   encodePollOption,
@@ -80,9 +83,10 @@ import {
 } from "./types";
 import {
   generateDefaultAuthorName,
-  generateTwoWordSlug,
+  generateFlockSlug,
   isValidSlug,
   normalizeSlug,
+  type SlugWordCount,
 } from "./words";
 
 export class ApiError extends Error {
@@ -107,7 +111,9 @@ export interface AuthContext {
 
 export interface CreateCacheInput {
   slug?: string;
+  wordCount?: SlugWordCount;
   prompt?: string;
+  pollTitle?: string;
   pollOptions?: string[];
   pin?: string;
   ttlHours?: number;
@@ -564,8 +570,8 @@ function sanitizePinnedAiSummary(raw: unknown): PinnedAiSummary | null {
 }
 
 function clampTtlHours(hours: number | undefined): number {
-  if (typeof hours !== "number" || !Number.isFinite(hours)) return 24;
-  return Math.max(0.25, Math.min(720, Math.round(hours * 4) / 4));
+  if (typeof hours !== "number" || !Number.isFinite(hours)) return DEFAULT_TTL_HOURS;
+  return Math.max(MIN_TTL_HOURS, Math.min(PRO_MAX_TTL_HOURS, Math.round(hours * 4) / 4));
 }
 
 function validatePinOrThrow(pin: unknown): string {
@@ -2004,7 +2010,17 @@ class SupabaseCacheBackend implements CacheBackend {
 
     if (cacheErr) {
       if (cacheErr.code === "23505") {
-        throw new ApiError(409, "SLUG_TAKEN", "That two-word flock already exists.");
+        throw new ApiError(409, "SLUG_TAKEN", "That flock address already exists.");
+      }
+      if (
+        cacheErr.code === "23514" &&
+        cacheErr.message.includes("geocache_caches_slug_check")
+      ) {
+        throw new ApiError(
+          500,
+          "SCHEMA_MIGRATION_REQUIRED",
+          "Run the latest supabase/schema.sql migration to allow 12-word flock slugs on geocache_caches."
+        );
       }
       throw new ApiError(500, "DB_ERROR", `Failed to create cache: ${cacheErr.message}`);
     }
@@ -3951,7 +3967,7 @@ export async function createCache(input: CreateCacheInput): Promise<CreateCacheR
       throw new ApiError(
         400,
         "INVALID_SLUG",
-        "Flock address must be two simple English words (e.g. amber-otter)."
+        "Flock address must be 2 or 12 simple English words (e.g. amber-otter)."
       );
     }
     const existing = await loadActiveBundle(backend, normalized);
@@ -3959,13 +3975,14 @@ export async function createCache(input: CreateCacheInput): Promise<CreateCacheR
       throw new ApiError(
         409,
         "SLUG_TAKEN",
-        `"${normalized}" is already in use. Pick another pair or open it directly.`
+        `"${normalized}" is already in use. Pick another address or open it directly.`
       );
     }
     chosenSlug = normalized;
   } else {
+    const wordCount: SlugWordCount = input.wordCount === 12 ? 12 : 2;
     for (let attempt = 0; attempt < 20; attempt++) {
-      const candidate = generateTwoWordSlug();
+      const candidate = generateFlockSlug(wordCount);
       const exists = await backend.slugExists(candidate);
       if (!exists) {
         chosenSlug = candidate;
@@ -3973,7 +3990,11 @@ export async function createCache(input: CreateCacheInput): Promise<CreateCacheR
       }
     }
     if (!chosenSlug) {
-      throw new ApiError(503, "NAMESPACE_BUSY", "Could not allocate a fresh 2-word code. Try again.");
+      throw new ApiError(
+        503,
+        "NAMESPACE_BUSY",
+        `Could not allocate a fresh ${wordCount}-word code. Try again.`
+      );
     }
   }
 
@@ -4008,7 +4029,8 @@ export async function createCache(input: CreateCacheInput): Promise<CreateCacheR
   if (hasInitialPoll && !cache.votingEnabled) {
     throw new ApiError(403, "POLLS_DISABLED", "Cannot create a starter poll when polls are disabled.");
   }
-  const pollQuestion = cache.prompt || "Quick poll — pick one:";
+  const pollTitle = sanitizePrompt(input.pollTitle);
+  const pollQuestion = pollTitle || cache.prompt || "Quick poll — pick one:";
 
   const initialSlot: SlotRecord = {
     id: randomUUID(),

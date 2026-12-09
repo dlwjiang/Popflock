@@ -17,7 +17,7 @@ import {
   type PinnedAiSummary,
   type PublicCacheView,
 } from "@/lib/types";
-import { isValidSlug } from "@/lib/words";
+import { isTwelveWordSlug, isValidSlug } from "@/lib/words";
 
 const collection = "https://geocache.test/api/caches";
 let slug = "";
@@ -837,7 +837,45 @@ describe("host controls and AI Organize", () => {
     expect(unlikeRes.status).toBe(200);
     const afterUnlike = (await unlikeRes.json()).view as PublicCacheView;
     const unlikedSlot = afterUnlike.slots.find((s) => s.id === created.postId)!;
-    expect(unlikedSlot.voteCount).toBe(MAX_SLOT_VOTERS + 1);
+    expect(afterUnlike.slots.find((s) => s.id === created.postId)!.voteCount).toBe(MAX_SLOT_VOTERS + 1);
     expect(unlikedSlot.voters!.some((v) => v.displayName === `Liker ${MAX_SLOT_VOTERS}`)).toBe(false);
+  });
+
+  it("creates a 12-word secret flock via wordCount=12, defaults TTL to 1h, and rejects invalid wordCount", async () => {
+    const beforeMs = Date.now();
+    const { cache } = await createRoom({ wordCount: 12, displayName: "BIP Host" });
+    const afterMs = Date.now();
+    expect(isValidSlug(cache.slug)).toBe(true);
+    expect(isTwelveWordSlug(cache.slug)).toBe(true);
+    const expiresMs = Date.parse(cache.view.expiresAt);
+    expect(expiresMs).toBeGreaterThanOrEqual(beforeMs + 59 * 60_000);
+    expect(expiresMs).toBeLessThanOrEqual(afterMs + 61 * 60_000);
+
+    const fetched = await getCache(new Request(location), context);
+    expect(fetched.status).toBe(200);
+    expect(((await fetched.json()) as PublicCacheView).slug).toBe(cache.slug);
+
+    const bad = await postCache(jsonRequest(collection, "POST", { wordCount: 6 }));
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toMatchObject({ code: "INVALID_WORD_COUNT" });
+  });
+
+  it("supports a custom pollTitle separate from the flock prompt for starter polls", async () => {
+    const { cache } = await createRoom({
+      prompt: "Friday team lunch",
+      pollTitle: "Where should we eat?",
+      pollOptions: ["Ramen", "Tacos", "Sushi"],
+    });
+    expect(cache.view.prompt).toBe("Friday team lunch");
+    const rootPost = cache.view.slots.find((s) => s.parentId === null);
+    expect(rootPost?.content).toBe("Where should we eat?");
+    const options = cache.view.slots.filter((s) => s.parentId === rootPost?.id);
+    expect(options).toHaveLength(3);
+
+    const badTitle = await postCache(
+      jsonRequest(collection, "POST", { pollTitle: 123, pollOptions: ["A", "B"] })
+    );
+    expect(badTitle.status).toBe(400);
+    expect(await badTitle.json()).toMatchObject({ code: "INVALID_POLL_TITLE" });
   });
 });

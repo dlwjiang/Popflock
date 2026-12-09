@@ -9,7 +9,7 @@ import {
 } from "@/lib/agent-guide";
 import { SITE_NAME, getSiteUrl } from "@/lib/site";
 import { buildThreadPath } from "@/lib/threads";
-import { formatSlugSpoken, isValidSlug, normalizeSlug } from "@/lib/words";
+import { formatSlugShort, formatSlugSpoken, isTwelveWordSlug, isValidSlug, normalizeSlug } from "@/lib/words";
 
 export const dynamic = "force-dynamic";
 
@@ -57,14 +57,20 @@ export async function generateMetadata({
     return { robots: ROOM_NOINDEX_ROBOTS };
   }
 
+  const isSecretPhrase = isTwelveWordSlug(normalized);
   const spoken = formatSlugSpoken(normalized);
-  const socialTitle = `Thread in Popflock room: ${spoken}`;
+  const displaySlug = formatSlugShort(normalized);
+  const socialTitle = isSecretPhrase
+    ? "Thread in secret 12-word Popflock room"
+    : `Thread in Popflock room: ${spoken}`;
   const socialDescription =
     "Open this focused discussion thread directly in Popflock — no signup required.";
 
   return {
-    title: `Thread · /${normalized}`,
-    description: `Focused discussion thread in Popflock room "${spoken}" (/${normalized}).`,
+    title: `Thread · /${displaySlug}`,
+    description: isSecretPhrase
+      ? "Focused discussion thread in a secret 12-word Popflock room."
+      : `Focused discussion thread in Popflock room "${spoken}" (/${normalized}).`,
     robots: ROOM_NOINDEX_ROBOTS,
     alternates: {
       types: {

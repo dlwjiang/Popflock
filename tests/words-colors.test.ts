@@ -1,7 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { AUTHOR_COLORS, getSlugAccentColor, pickNextColorId } from "@/lib/colors";
 import type { AuthorColorId } from "@/lib/types";
-import { ADJECTIVES, NOUNS, generateDefaultAuthorName, generateTwoWordSlug, isValidSlug, normalizeSlug } from "@/lib/words";
+import {
+  ADJECTIVES,
+  NOUNS,
+  WORD_POOL,
+  formatSlugShort,
+  generateDefaultAuthorName,
+  generateFlockSlug,
+  generateTwelveWordSlug,
+  generateTwoWordSlug,
+  isTwelveWordSlug,
+  isTwoWordSlug,
+  isValidSlug,
+  normalizeSlug,
+} from "@/lib/words";
 
 describe("two-word slugs", () => {
   it.each([
@@ -50,6 +63,42 @@ describe("two-word slugs", () => {
     for (const adj of ADJECTIVES) {
       expect(nounSet.has(adj)).toBe(false);
     }
+  });
+
+  it("generates valid 12-word mini BIP-32 secret slugs from the phonetic pool", () => {
+    const sample12 = "amber-otter-cedar-fin-maple-harbor-crisp-lynx-velvet-pine-solar-kite";
+    expect(isValidSlug(sample12)).toBe(true);
+    expect(isTwelveWordSlug(sample12)).toBe(true);
+    expect(isTwoWordSlug(sample12)).toBe(false);
+    expect(formatSlugShort(sample12)).toBe("amber-otter-…-kite");
+    expect(formatSlugShort("amber-otter")).toBe("amber-otter");
+
+    // Accepts numbered BIP-32 paste format and URLs
+    const numbered =
+      "1. Amber 2. Otter 3. Cedar 4. Fin\n5. Maple 6. Harbor 7. Crisp 8. Lynx\n9. Velvet 10. Pine 11. Solar 12. Kite";
+    expect(normalizeSlug(numbered)).toBe(sample12);
+    expect(normalizeSlug(`https://popflock.test/${sample12}.md`)).toBe(sample12);
+
+    // Rejects 11-word and 13-word slugs
+    const words = sample12.split("-");
+    expect(isValidSlug(words.slice(0, 11).join("-"))).toBe(false);
+    expect(isValidSlug([...words, "brook"].join("-"))).toBe(false);
+
+    const poolSet = new Set<string>(WORD_POOL);
+    for (let i = 0; i < 16; i++) {
+      const slug = generateTwelveWordSlug();
+      expect(isValidSlug(slug)).toBe(true);
+      expect(isTwelveWordSlug(slug)).toBe(true);
+      const parts = slug.split("-");
+      expect(parts).toHaveLength(12);
+      expect(new Set(parts).size).toBe(12);
+      for (const word of parts) {
+        expect(poolSet.has(word)).toBe(true);
+      }
+    }
+
+    expect(isTwoWordSlug(generateFlockSlug(2))).toBe(true);
+    expect(isTwelveWordSlug(generateFlockSlug(12))).toBe(true);
   });
 
   it("generates hyphenated one-block default author names", () => {

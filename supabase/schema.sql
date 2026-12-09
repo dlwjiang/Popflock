@@ -20,10 +20,10 @@ create table if not exists public.profiles (
   updated_at timestamptz not null default now()
 );
 
--- 1. Caches (2-word locations)
+-- 1. Caches (2-word or 12-word secret-phrase locations)
 create table if not exists public.geocache_caches (
   slug text primary key
-    check (slug ~ '^[a-z]{2,20}-[a-z]{2,20}$'),
+    check (slug ~ '^[a-z]{2,20}-[a-z]{2,20}$' or slug ~ '^[a-z]{2,20}(-[a-z]{2,20}){11}$'),
   prompt text not null default '',
   host_token_hash text not null,
   owner_user_id uuid references auth.users(id) on delete set null,
@@ -75,6 +75,11 @@ alter table public.profiles
 alter table public.profiles
   add column if not exists current_period_end timestamptz;
 
+alter table public.geocache_caches
+  drop constraint if exists geocache_caches_slug_check;
+alter table public.geocache_caches
+  add constraint geocache_caches_slug_check
+    check (slug ~ '^[a-z]{2,20}-[a-z]{2,20}$' or slug ~ '^[a-z]{2,20}(-[a-z]{2,20}){11}$');
 alter table public.geocache_caches
   add column if not exists owner_user_id uuid references auth.users(id) on delete set null;
 alter table public.geocache_caches

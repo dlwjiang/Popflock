@@ -92,12 +92,41 @@ export const NOUNS = [
   "zipper",
 ] as const;
 
-const SLUG_REGEX = /^[a-z]{2,20}-[a-z]{2,20}$/;
+export const SECRET_PHRASE_WORD_COUNT = 12;
+export type SlugWordCount = 2 | 12;
+
+export const WORD_POOL: readonly string[] = [...ADJECTIVES, ...NOUNS];
+
+const TWO_WORD_SLUG_REGEX = /^[a-z]{2,20}-[a-z]{2,20}$/;
+const TWELVE_WORD_SLUG_REGEX = /^[a-z]{2,20}(?:-[a-z]{2,20}){11}$/;
 
 export function generateTwoWordSlug(): string {
   const adj = ADJECTIVES[secureRandomIndex(ADJECTIVES.length)];
   const noun = NOUNS[secureRandomIndex(NOUNS.length)];
   return `${adj}-${noun}`;
+}
+
+/**
+ * Generates a 12-word secret flock phrase (mini BIP-32/BIP-39 style) by sampling
+ * 12 distinct words from the phonetic-safe word pool using CSPRNG (~108.5 bits of entropy).
+ */
+export function generateTwelveWordSlug(): string {
+  const pool = [...WORD_POOL];
+  const chosen: string[] = [];
+  for (let i = 0; i < SECRET_PHRASE_WORD_COUNT; i++) {
+    const idx = i + secureRandomIndex(pool.length - i);
+    const tmp = pool[i];
+    pool[i] = pool[idx];
+    pool[idx] = tmp;
+    chosen.push(pool[i]);
+  }
+  return chosen.join("-");
+}
+
+export function generateFlockSlug(wordCount: SlugWordCount = 2): string {
+  return wordCount === SECRET_PHRASE_WORD_COUNT
+    ? generateTwelveWordSlug()
+    : generateTwoWordSlug();
 }
 
 export function generateDefaultAuthorName(): string {
@@ -111,6 +140,7 @@ export function generateDefaultAuthorName(): string {
  * - "Amber Otter" -> "amber-otter"
  * - "https://popflock.app/amber-otter.md" -> "amber-otter"
  * - " /amber   otter/ " -> "amber-otter"
+ * - "1. amber 2. otter ... 12. maple" -> "amber-otter-...-maple"
  */
 export function normalizeSlug(raw: string): string {
   let cleaned = raw.trim().toLowerCase();
@@ -136,10 +166,33 @@ export function normalizeSlug(raw: string): string {
   return cleaned;
 }
 
+export function isTwoWordSlug(slug: string): boolean {
+  return TWO_WORD_SLUG_REGEX.test(slug);
+}
+
+export function isTwelveWordSlug(slug: string): boolean {
+  return TWELVE_WORD_SLUG_REGEX.test(slug);
+}
+
 export function isValidSlug(slug: string): boolean {
-  return SLUG_REGEX.test(slug);
+  return TWO_WORD_SLUG_REGEX.test(slug) || TWELVE_WORD_SLUG_REGEX.test(slug);
+}
+
+export function getSlugWords(slug: string): string[] {
+  return slug ? slug.split("-").filter(Boolean) : [];
 }
 
 export function formatSlugSpoken(slug: string): string {
   return slug.split("-").join(" ");
+}
+
+/**
+ * Compact display label for tight pills/headers:
+ * - 2-word slugs return unchanged ("amber-otter")
+ * - 12-word slugs show first two and last word ("amber-otter-…-maple")
+ */
+export function formatSlugShort(slug: string): string {
+  const words = getSlugWords(slug);
+  if (words.length <= 3) return slug;
+  return `${words[0]}-${words[1]}-…-${words[words.length - 1]}`;
 }

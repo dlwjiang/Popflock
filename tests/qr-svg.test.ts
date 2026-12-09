@@ -11,6 +11,7 @@ describe("Popflock Windstream SVG QR layout", () => {
       "https://popflock.io/a",
       "https://popflock.theory-a.com/amber-otter",
       "https://popflock.theory-a.com/velvet-sparrow?from=stage&mode=live",
+      "https://popflock.theory-a.com/amber-otter-cedar-fin-maple-harbor-crisp-lynx-velvet-pine-solar-kite",
     ];
 
     for (const url of samples) {

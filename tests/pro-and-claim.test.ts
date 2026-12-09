@@ -136,9 +136,9 @@ describe("Pro >24h lifespan gating", () => {
     });
     expect(Date.parse(freeFlock.view.expiresAt)).toBe(startMs + 24 * 3_600_000);
 
-    // Extending a 24h free flock even by 15m exceeds 24h total -> blocked
+    // Extending a 24h free flock even by 1h exceeds 24h total -> blocked
     await expect(
-      updateHostSettings(slug, { userId: "user-free" }, { extendHours: 0.25 })
+      updateHostSettings(slug, { userId: "user-free" }, { extendHours: 1 })
     ).rejects.toMatchObject({ status: 403, code: "PRO_REQUIRED" });
 
     // Reopening a free flock past 24h from creation -> blocked

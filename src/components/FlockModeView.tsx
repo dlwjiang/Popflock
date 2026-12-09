@@ -42,6 +42,7 @@ import {
   type RankedFlockThread,
 } from "@/lib/flock-mode";
 import { formatRelativeTime } from "@/lib/formatters";
+import { formatSlugShort, isTwelveWordSlug } from "@/lib/words";
 import {
   playFlockCommentSound,
   playFlockHeroSound,
@@ -1624,7 +1625,8 @@ export function FlockModeView({
             <button
               type="button"
               onClick={onOpenShare}
-              className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-dashed border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-1 text-left transition hover:border-[var(--ink-primary)]/40"
+              title={`/${view.slug}`}
+              className="inline-flex min-w-0 max-w-[240px] items-center gap-1.5 rounded-full border border-dashed border-[var(--border-strong)] bg-[var(--bg-card)] px-3 py-1 text-left transition hover:border-[var(--ink-primary)]/40"
             >
               <span
                 aria-hidden="true"
@@ -1632,8 +1634,13 @@ export function FlockModeView({
                 style={{ backgroundColor: "var(--room-accent)" }}
               />
               <span className="font-mono-code truncate text-xs font-bold text-[var(--ink-primary)]">
-                /{view.slug}
+                /{formatSlugShort(view.slug)}
               </span>
+              {isTwelveWordSlug(view.slug) && (
+                <span className="font-mono-code shrink-0 rounded bg-[var(--bg-subtle)] px-1 text-[9px] font-semibold text-[var(--ink-muted)]">
+                  12w
+                </span>
+              )}
               {view.hasPin && (
                 <KeyRound aria-hidden="true" className="size-3 shrink-0 text-[var(--ink-muted)]" />
               )}

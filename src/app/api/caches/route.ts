@@ -29,8 +29,18 @@ export async function POST(req: Request) {
     if (body.slug !== undefined && body.slug !== null && typeof body.slug !== "string") {
       throw new ApiError(400, "INVALID_SLUG", "slug must be a string.");
     }
+    if (
+      body.wordCount !== undefined &&
+      body.wordCount !== 2 &&
+      body.wordCount !== 12
+    ) {
+      throw new ApiError(400, "INVALID_WORD_COUNT", "wordCount must be 2 or 12.");
+    }
     if (body.prompt !== undefined && typeof body.prompt !== "string") {
       throw new ApiError(400, "INVALID_PROMPT", "prompt must be a string.");
+    }
+    if (body.pollTitle !== undefined && typeof body.pollTitle !== "string") {
+      throw new ApiError(400, "INVALID_POLL_TITLE", "pollTitle must be a string.");
     }
     if (body.pin !== undefined && body.pin !== null && typeof body.pin !== "string") {
       throw new ApiError(400, "INVALID_PIN", "pin must be a string or null.");
@@ -51,7 +61,9 @@ export async function POST(req: Request) {
 
     const result = await createCache({
       slug: typeof body.slug === "string" && body.slug.trim() ? body.slug : undefined,
+      wordCount: body.wordCount === 12 ? 12 : 2,
       prompt: body.prompt,
+      pollTitle: body.pollTitle,
       pollOptions: Array.isArray(body.pollOptions)
         ? body.pollOptions.filter((v): v is string => typeof v === "string")
         : undefined,

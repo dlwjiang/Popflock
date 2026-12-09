@@ -483,14 +483,14 @@ export function HostDrawer({
             <div className="grid grid-cols-4 gap-1.5">
               {[
                 {
-                  hours: 0.25,
-                  extendLabel: isZh ? "+15分" : "+15m",
-                  setLabel: isZh ? "15分" : "15m",
-                },
-                {
                   hours: 1,
                   extendLabel: isZh ? "+1小时" : "+1h",
                   setLabel: isZh ? "1小时" : "1h",
+                },
+                {
+                  hours: 6,
+                  extendLabel: isZh ? "+6小时" : "+6h",
+                  setLabel: isZh ? "6小时" : "6h",
                 },
                 {
                   hours: 24,

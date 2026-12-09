@@ -442,41 +442,62 @@ describe("host controls and store lifecycle", () => {
     expect(replacement.view.slots[0].id).not.toBe(oldCache.view.slots[0].id);
   });
 
-  it("supports quarter-hour lifespans down to 15m and clamps out-of-range TTLs", async () => {
+  it("defaults to 1h lifespan, enforces 1h minimum, and clamps out-of-range TTLs", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-02-01T12:00:00Z"));
     const startMs = Date.now();
 
-    const sprint = await createCache({ slug, ttlHours: 0.25, prompt: "15m sprint" });
-    expect(Date.parse(sprint.view.expiresAt)).toBe(startMs + 15 * 60_000);
+    // Omitting ttlHours defaults to 1h (and sub-1h values clamp up to 1h)
+    const defaultRoom = await createCache({ slug, prompt: "1h default" });
+    expect(Date.parse(defaultRoom.view.expiresAt)).toBe(startMs + 60 * 60_000);
 
     const extended = await updateHostSettings(
       slug,
-      { hostToken: sprint.hostToken },
+      { hostToken: defaultRoom.hostToken },
       { extendHours: 0.25 }
     );
-    expect(Date.parse(extended.expiresAt)).toBe(startMs + 30 * 60_000);
+    expect(Date.parse(extended.expiresAt)).toBe(startMs + 2 * 60 * 60_000);
 
-    // Values below 15m clamp up to 15m (0.25h); free flocks cap at 24h, Pro clamps to 720h
+    // Values below 1h clamp up to 1h; free flocks cap at 24h, Pro clamps to 720h
     const clampedMin = await updateHostSettings(
       slug,
-      { hostToken: sprint.hostToken },
+      { hostToken: defaultRoom.hostToken },
       { ttlHours: 0.05 }
     );
-    expect(Date.parse(clampedMin.expiresAt)).toBe(startMs + 15 * 60_000);
+    expect(Date.parse(clampedMin.expiresAt)).toBe(startMs + 60 * 60_000);
 
     await expect(
-      updateHostSettings(slug, { hostToken: sprint.hostToken }, { ttlHours: 999 })
+      updateHostSettings(slug, { hostToken: defaultRoom.hostToken }, { ttlHours: 999 })
     ).rejects.toMatchObject({ status: 403, code: "PRO_REQUIRED" });
 
     await updateUserBilling("pro-clamp-user", { plan: "pro", subscriptionStatus: "active" });
-    await claimCacheHost(slug, { hostToken: sprint.hostToken, userId: "pro-clamp-user" });
+    await claimCacheHost(slug, { hostToken: defaultRoom.hostToken, userId: "pro-clamp-user" });
     const clampedMax = await updateHostSettings(
       slug,
       { userId: "pro-clamp-user" },
       { ttlHours: 999 }
     );
     expect(Date.parse(clampedMax.expiresAt)).toBe(startMs + 720 * 3_600_000);
+  });
+
+  it("supports creating, reading, and posting in a 12-word secret flock", async () => {
+    const secret = await createCache({
+      wordCount: 12,
+      displayName: "Vault Host",
+      prompt: "Secret sync",
+    });
+    expect(secret.slug.split("-")).toHaveLength(12);
+
+    const posted = await updateSlot(
+      secret.slug,
+      { authorToken: secret.authorToken },
+      { content: "Only people with the 12 words know this room." }
+    );
+    expect(posted.view.slug).toBe(secret.slug);
+    expect(posted.view.slots[0].content).toBe("Only people with the 12 words know this room.");
+
+    const loaded = await getCacheView(secret.slug, { authorToken: secret.authorToken });
+    expect(loaded).toMatchObject({ status: "ok", view: { slug: secret.slug } });
   });
 
   it("persists each author's update when multiple authors write concurrently", async () => {

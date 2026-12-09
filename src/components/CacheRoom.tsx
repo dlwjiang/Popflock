@@ -144,8 +144,10 @@ import {
 } from "@/lib/typing";
 import {
   isPermanentExpiresAt,
+  MIN_TTL_HOURS,
   PERMANENT_EXPIRES_AT,
 } from "@/lib/plans";
+import { formatSlugShort, isTwelveWordSlug } from "@/lib/words";
 import {
   decodePollOption,
   encodePollOption,
@@ -275,7 +277,7 @@ function applyHostPatch(view: PublicCacheView, patch: HostPatchInput): PublicCac
   let isFrozen = patch.isFrozen ?? view.isFrozen;
 
   const clampOptHours = (hours: number) =>
-    Math.max(0.25, Math.min(720, Math.round(hours * 4) / 4));
+    Math.max(MIN_TTL_HOURS, Math.min(720, Math.round(hours * 4) / 4));
 
   if (patch.permanent === true) {
     expiresAt = PERMANENT_EXPIRES_AT;
@@ -4727,17 +4729,20 @@ function CacheRoomContent({
           <div className="mb-4 flex justify-center">
             <BrandMark size={32} />
           </div>
-          <p className="font-mono-code inline-block rounded-full bg-[var(--bg-subtle)] px-3 py-1 text-sm font-medium">
-            /{slug}
+          <p
+            title={`/${slug}`}
+            className="font-mono-code inline-block max-w-full break-words rounded-full bg-[var(--bg-subtle)] px-3 py-1 text-sm font-medium"
+          >
+            /{formatSlugShort(slug)}
           </p>
           <h1 className="mt-3 text-lg font-semibold tracking-tight">
             {isZh ? "找不到此快闪群" : "Flock not found"}
           </h1>
           <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-muted)]">
             {isZh ? (
-              <>未找到 <span className="font-mono-code">/{slug}</span> 对应的快闪群（可能尚未创建，或已被主持人删除）。你可以直接使用这个地址开启新群。</>
+              <>未找到 <span className="font-mono-code break-all">/{slug}</span> 对应的快闪群（可能尚未创建，或已被主持人删除）。你可以直接使用这个地址开启新群。</>
             ) : (
-              <>No flock exists at <span className="font-mono-code">/{slug}</span> yet (or its host deleted it). You can claim this address and start one here.</>
+              <>No flock exists at <span className="font-mono-code break-all">/{slug}</span> yet (or its host deleted it). You can claim this address and start one here.</>
             )}
           </p>
           <div className="mt-5 flex flex-col gap-2">
@@ -4747,10 +4752,14 @@ function CacheRoomContent({
               onClick={handleCreateFreshCache}
               className="active:scale-[0.97] inline-flex h-11 items-center justify-center gap-1.5 rounded-full bg-[var(--accent-ink)] px-4 text-sm font-semibold text-[var(--accent-contrast)] transition hover:opacity-90 disabled:opacity-50"
             >
-              <Plus className="h-4 w-4" />
-              {claimingEmpty
-                ? (isZh ? "创建中…" : "Starting…")
-                : (isZh ? `使用 /${slug} 创建` : `Start /${slug}`)}
+              <Plus className="h-4 w-4 shrink-0" />
+              <span className="truncate">
+                {claimingEmpty
+                  ? (isZh ? "创建中…" : "Starting…")
+                  : isTwelveWordSlug(slug)
+                    ? (isZh ? "创建 12 词私密快闪群" : "Start 12-word flock")
+                    : (isZh ? `使用 /${slug} 创建` : `Start /${slug}`)}
+              </span>
             </button>
             <button
               type="button"
@@ -5600,6 +5609,7 @@ function CacheRoomContent({
             <button
               type="button"
               onClick={() => openOverlay("share")}
+              title={`/${view.slug}`}
               className="group flex w-full items-center justify-between gap-2 rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-card)]/95 px-3.5 py-2.5 text-left shadow-[0_1px_2px_rgba(0,0,0,0.02)] transition hover:border-[var(--ink-primary)]/40 hover:bg-[var(--bg-card)]"
             >
               <div className="min-w-0">
@@ -5609,10 +5619,16 @@ function CacheRoomContent({
                     className="h-1.5 w-1.5 shrink-0 rounded-full"
                     style={{ backgroundColor: "var(--room-accent)" }}
                   />
-                  {isZh ? "当前快闪群" : "Current flock"}
+                  {isTwelveWordSlug(view.slug)
+                    ? isZh
+                      ? "12 词私密快闪群"
+                      : "12-word secret"
+                    : isZh
+                      ? "当前快闪群"
+                      : "Current flock"}
                 </p>
                 <p className="font-mono-code mt-0.5 truncate text-sm font-bold text-[var(--ink-primary)]">
-                  /{view.slug}
+                  /{formatSlugShort(view.slug)}
                 </p>
               </div>
               {view.hasPin ? (
@@ -5919,6 +5935,7 @@ function CacheRoomContent({
                 <button
                   type="button"
                   onClick={() => openOverlay("share")}
+                  title={`/${view.slug}`}
                   className="flex min-w-0 items-center gap-1.5 rounded-full border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1 text-left transition active:scale-[0.97]"
                 >
                   <span
@@ -5927,8 +5944,13 @@ function CacheRoomContent({
                     style={{ backgroundColor: "var(--room-accent)" }}
                   />
                   <span className="font-mono-code truncate text-xs font-bold text-[var(--ink-primary)]">
-                    /{view.slug}
+                    /{formatSlugShort(view.slug)}
                   </span>
+                  {isTwelveWordSlug(view.slug) && (
+                    <span className="font-mono-code shrink-0 rounded bg-[var(--bg-subtle)] px-1 text-[9px] font-semibold text-[var(--ink-muted)]">
+                      12w
+                    </span>
+                  )}
                   {view.hasPin && <KeyRound className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />}
                 </button>
               </div>
@@ -6027,9 +6049,22 @@ function CacheRoomContent({
                     className="h-2 w-2 shrink-0 rounded-full"
                     style={{ backgroundColor: "var(--room-accent)" }}
                   />
-                  <h1 className="font-mono-code truncate text-base font-bold tracking-tight text-[var(--ink-primary)]">
-                    /{view.slug}
+                  <h1
+                    title={`/${view.slug}`}
+                    className="font-mono-code truncate text-base font-bold tracking-tight text-[var(--ink-primary)]"
+                  >
+                    /{formatSlugShort(view.slug)}
                   </h1>
+                  {isTwelveWordSlug(view.slug) && (
+                    <button
+                      type="button"
+                      onClick={() => openOverlay("share")}
+                      title={isZh ? "查看全部 12 个词" : "View all 12 words"}
+                      className="font-mono-code shrink-0 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                    >
+                      {isZh ? "12 词" : "12 words"}
+                    </button>
+                  )}
                   {view.hasPin && (
                     <KeyRound className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
                   )}
@@ -6050,7 +6085,7 @@ function CacheRoomContent({
                 className="font-mono-code inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
               >
                 <Terminal aria-hidden="true" className="h-3 w-3" />
-                <span>/{view.slug}.md</span>
+                <span>{isTwelveWordSlug(view.slug) ? ".md" : `/${view.slug}.md`}</span>
               </a>
             </div>
 
@@ -6339,7 +6374,7 @@ function CacheRoomContent({
                   className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-ink)] px-4 py-1.5 text-xs font-semibold text-[var(--accent-contrast)] transition hover:opacity-90"
                 >
                   <ArrowLeft aria-hidden="true" className="size-3.5" />
-                  <span>{isZh ? `返回 /${view.slug}` : `Back to /${view.slug}`}</span>
+                  <span>{isZh ? `返回 /${formatSlugShort(view.slug)}` : `Back to /${formatSlugShort(view.slug)}`}</span>
                 </button>
               </div>
             )
@@ -6359,7 +6394,7 @@ function CacheRoomContent({
                   inputMode="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={isZh ? `搜索 /${view.slug} 的帖子与投票…` : `Search /${view.slug} posts & polls…`}
+                  placeholder={isZh ? `搜索 /${formatSlugShort(view.slug)} 的帖子与投票…` : `Search /${formatSlugShort(view.slug)} posts & polls…`}
                   aria-label={isZh ? "搜索帖子" : "Search posts"}
                   className="h-9 w-full rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] pr-8 pl-9 text-base outline-none focus:border-[var(--ink-primary)] focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)]/20 sm:text-sm"
                 />
@@ -6793,7 +6828,7 @@ function CacheRoomContent({
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
                 aria-label={isZh ? "搜索帖子" : "Search posts"}
-                placeholder={isZh ? `搜索 /${view.slug}…` : `Search /${view.slug}…`}
+                placeholder={isZh ? `搜索 /${formatSlugShort(view.slug)}…` : `Search /${formatSlugShort(view.slug)}…`}
                 className={`h-10 w-full rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 pl-10 text-sm outline-none transition placeholder:text-[var(--ink-muted)] focus:border-[var(--ink-primary)] focus:bg-[var(--bg-card)] focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)]/20 ${
                   searchQuery ? "pr-9" : "pr-10"
                 }`}
@@ -7169,8 +7204,11 @@ function CacheRoomContent({
               >
                 <X className="h-4 w-4" />
               </button>
-              <span className="font-mono-code rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 px-2.5 py-0.5 text-xs font-semibold text-[var(--ink-secondary)]">
-                /{view.slug}
+              <span
+                title={`/${view.slug}`}
+                className="font-mono-code max-w-[260px] truncate rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 px-2.5 py-0.5 text-xs font-semibold text-[var(--ink-secondary)]"
+              >
+                /{formatSlugShort(view.slug)}
               </span>
             </div>
             <div className="flex gap-[var(--room-gap)] px-4 pt-3 pb-2.5">

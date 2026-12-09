@@ -76,6 +76,13 @@ describe("URL & sub-flock link extraction", () => {
     });
     expect(hasPostLinks(text, { currentSlug: "pine-lake", appHost: "popflock.test" })).toBe(true);
     expect(hasPostLinks("Plain note without links", { currentSlug: "pine-lake" })).toBe(false);
+
+    const twelveWord = "amber-otter-cedar-fin-maple-harbor-crisp-lynx-velvet-pine-solar-kite";
+    const secretLinks = extractPostLinks(
+      `Join https://popflock.theory-a.com/${twelveWord} or flock:${twelveWord}`,
+      { currentSlug: "pine-lake", appHost: "popflock.test" }
+    );
+    expect(secretLinks.subFlocks).toEqual([twelveWord]);
   });
 
   it("formats known collaboration URLs into concise badges", () => {

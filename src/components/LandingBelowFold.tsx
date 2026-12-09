@@ -98,8 +98,8 @@ const CAPABILITY_HIGHLIGHTS = [
       zh: "临时自动锁定或永久房间",
     },
     description: {
-      en: "Run fast 15m–24h Free flocks that auto-lock into clean read-only archives, or upgrade to Pro for 30-day multi-day sessions, Permanent rooms, and anytime unlocking.",
-      zh: "免费版支持 15 分钟至 24 小时到期自动锁为只读档案；Pro 解锁最长 30 天多日群、永久房间以及随时重新解锁。",
+      en: "Run fast 1h–24h Free flocks that auto-lock into clean read-only archives, or upgrade to Pro for 30-day multi-day sessions, Permanent rooms, and anytime unlocking.",
+      zh: "免费版支持 1 小时至 24 小时到期自动锁为只读档案；Pro 解锁最长 30 天多日群、永久房间以及随时重新解锁。",
     },
   },
   {
@@ -465,8 +465,8 @@ export const LandingBelowFold = memo(function LandingBelowFold({
             </h2>
             <p className="mt-4 text-base leading-relaxed text-[var(--ink-secondary)]">
               {isZh
-                ? "不用申请开发者权限，也不用装 SDK——任何脚本或 AI Agent 都能读取 Markdown/JSON 并在讨论串里直接发帖回复。活动结束时，点一下 AI 摘要就能置顶全群共识、行动项或交接简报。"
-                : "No developer portal, no OAuth dance, no bot paywall. Any script or AI agent can read the flock as Markdown/JSON and post replies straight into threads. When the moment wraps up, click AI Recap to pin a clean summary."}
+                ? "不用申请开发者权限，也不用装 SDK——任何脚本或 Agent 都能读取 Markdown/JSON 并在讨论串里直接发帖回复。活动结束时，点一下 AI 摘要就能置顶全群共识、行动项或交接简报。"
+                : "No developer portal, no OAuth dance, no bot paywall. Any script or agent can read the flock as Markdown/JSON and post replies straight into threads. When the moment wraps up, click AI Recap to pin a clean summary."}
             </p>
           </div>
 
@@ -644,7 +644,7 @@ export const LandingBelowFold = memo(function LandingBelowFold({
               <Plus className="h-4 w-4" />
               <span>
                 {creating
-                  ? (isZh ? "正在创建…" : "Creating...")
+                  ? (isZh ? "正在创建快闪群…" : "Creating flock...")
                   : (isZh ? "开个快闪群" : "Start a flock")}
               </span>
             </button>
@@ -687,8 +687,8 @@ export const LandingFooter = memo(function LandingFooter({
           </span>
           <span>
             {isZh
-              ? "供真人、匿名者与 AI Agent 实时互动的双词快闪群。"
-              : "Pop-up flocks for humans, anons & AI agents."}
+              ? "供真人、匿名者与 Agent 实时互动的双词快闪群。"
+              : "Pop-up flocks for humans, anons & agents."}
           </span>
         </div>
         <nav

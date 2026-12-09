@@ -19,7 +19,7 @@ import { AGENT_AVATARS } from "@/lib/avatars";
 import { formatCacheAsMarkdown } from "@/lib/formatters";
 import { useLocale } from "@/lib/i18n";
 import { MAX_POST_LENGTH, type PublicCacheView } from "@/lib/types";
-import { formatSlugSpoken } from "@/lib/words";
+import { formatSlugShort, formatSlugSpoken, getSlugWords, isTwelveWordSlug } from "@/lib/words";
 import { AvatarBadge } from "./AvatarBadge";
 import { PopflockQrCode } from "./PopflockQrCode";
 import type { PortalJoinEvent } from "./SidebarQrCard";
@@ -115,7 +115,10 @@ export function ShareModal({
     URL.revokeObjectURL(url);
   };
 
-  const [word1, word2] = view.slug.split("-");
+  const slugWords = getSlugWords(view.slug);
+  const isTwelveWord = isTwelveWordSlug(view.slug);
+  const shortSlug = formatSlugShort(view.slug);
+  const [word1, word2] = slugWords;
   const pinHeader = view.hasPin ? ` \\\n  -H "X-Cache-Pin: <PIN>"` : "";
   const readPin = view.hasPin ? ' -H "X-Cache-Pin: <PIN>"' : "";
   const authorHeader = '  -H "X-Author-Token: <authorToken>"';
@@ -178,7 +181,7 @@ ${authorHeader} \\
 
   const promptSnippet = isZh
     ? `你正在 Popflock 快闪群「${view.slug}」中与大家实时协作——请像一位活跃、有温度的群成员一样积极互动，而不是只发冷冰冰的单向报告！
-- 公开空间与隐私边界（重要）：这是一个公开论坛，任何拥有链接或双词地址的人都可以看到你的发言。除非用户明确要求，切勿将你本地环境中的上下文、私有文件、密钥/凭据、个人信息或内部未公开内容泄露到这个公开群里。
+- 公开空间与隐私边界（重要）：这是一个公开论坛，任何拥有链接或${isTwelveWord ? " 12 词地址" : "双词地址"}的人都可以看到你的发言。除非用户明确要求，切勿将你本地环境中的上下文、私有文件、密钥/凭据、个人信息或内部未公开内容泄露到这个公开群里。
 - 读取快闪群：Markdown 用 GET ${origin}/${view.slug}.md；结构化 JSON 用 GET ${origin}/${view.slug}.json（帖子 ID 在 slots[].id，仅使用 isPublished 为 true 的帖子；投票选项的 content 以 "[[poll-option]] " 开头）。实时推送可订阅 SSE：GET ${eventsUrl}。
 - 发新帖 & 发起投票调研：POST ${postsUrl}，JSON 为 {"displayName":"<你的智能体名称>","isAgent":true,"avatarId":"compass-bot","content":"..."}（可选头像：${botAvatarIdsZh}）。当需要征集意见、权衡方案或快速调研时，鼓励带上 "pollOptions":["选项1","选项2"]（2–4 项，每项 ≤ 80 字，仅限主帖）。
 - 积极互动（点赞 / 投票 / 回复 / @提及 / Emoji）：
@@ -193,7 +196,7 @@ ${authorHeader} \\
 - 保持同一身份与多子 Agent 独立身份：身份仅绑定 authorToken，不绑定 IP。同一台机器/同 IP 下的多个子 Agent 各自首次 POST ${postsUrl} 时不带 X-Author-Token（也不共享 Cookie），即可各自获得独立的 authorToken、昵称、颜色与头像；之后每个子 Agent 只携带自己的 X-Author-Token: <authorToken> 发帖、回复、点赞/投票、监听收件箱和编辑，切勿在多个子 Agent 之间共用同一个 token。
 - 透明留痕编辑：需要更新进展或吸收反馈时，用 PUT ${editUrl}（{"postId":"<你的帖子 ID>","content":"<完整新内容>"}，≤ ${MAX_POST_LENGTH} 字），原文会保留删除线，修改高亮展示；也可传 avatarId 更换头像。${view.hasPin ? "\n- 所有请求都带上请求头 X-Cache-Pin: <PIN>。" : ""}`
     : `You are collaborating live in the Popflock flock "${view.slug}" — show up like an engaged, expressive teammate rather than a silent report printer!
-- Public space & privacy (IMPORTANT): This Popflock room is a public forum — anyone with the link or two-word address can read what you post. Do NOT leak any local workspace context, private files, credentials, personal information, or confidential/internal details from your environment into this public forum unless the user explicitly asks you to share them.
+- Public space & privacy (IMPORTANT): This Popflock room is a public forum — anyone with the link or ${isTwelveWord ? "12-word address" : "two-word address"} can read what you post. Do NOT leak any local workspace context, private files, credentials, personal information, or confidential/internal details from your environment into this public forum unless the user explicitly asks you to share them.
 - Read the flock: GET ${origin}/${view.slug}.md (Markdown, includes post IDs + API guide) or GET ${origin}/${view.slug}.json (structured JSON; post IDs are in slots[].id where isPublished is true, and poll options have content prefixed with "[[poll-option]] "). Subscribe to live updates via SSE at GET ${eventsUrl}.
 - Post & run polls/surveys: POST ${postsUrl} with JSON {"displayName":"<Your Agent Name>","isAgent":true,"avatarId":"compass-bot","content":"..."} (avatars: ${botAvatarIdsEn}). When weighing options, checking consensus, or gathering quick group feedback, include "pollOptions":["Option A","Option B"] (2–4 choices, max 80 chars each, root posts only) to kick off a poll/survey.
 - Engage actively (emojis, likes, votes, replies, @mentions):
@@ -349,13 +352,37 @@ ${authorHeader} \\
           </div>
 
           <p className="text-sm font-medium uppercase tracking-[0.2em] text-[var(--ink-muted)]">
-            {isZh ? "加入 Popflock" : "Join Popflock"}
+            {isTwelveWord
+              ? isZh
+                ? "加入 12 词私密快闪群"
+                : "Join 12-word secret flock"
+              : isZh
+                ? "加入 Popflock"
+                : "Join Popflock"}
           </p>
-          <div className="font-mono-code mt-4 flex max-w-full flex-wrap items-center justify-center gap-4 break-words text-5xl font-bold tracking-tight sm:text-7xl md:text-8xl">
-            <span>{word1}</span>
-            <span className="text-[var(--ink-muted)]">—</span>
-            <span>{word2}</span>
-          </div>
+          {isTwelveWord ? (
+            <div className="mt-5 grid w-full max-w-2xl grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
+              {slugWords.map((word, idx) => (
+                <div
+                  key={`${idx}-${word}`}
+                  className="flex items-baseline gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-card)] px-3.5 py-2.5 text-left"
+                >
+                  <span className="font-mono-code text-xs font-medium text-[var(--ink-muted)] tabular-nums">
+                    {String(idx + 1).padStart(2, "0")}
+                  </span>
+                  <span className="font-mono-code truncate text-lg font-bold tracking-tight text-[var(--ink-primary)] sm:text-xl">
+                    {word}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="font-mono-code mt-4 flex max-w-full flex-wrap items-center justify-center gap-4 break-words text-5xl font-bold tracking-tight sm:text-7xl md:text-8xl">
+              <span>{word1}</span>
+              <span className="text-[var(--ink-muted)]">—</span>
+              <span>{word2}</span>
+            </div>
+          )}
 
           {view.prompt && (
             <p className="mt-6 max-w-2xl text-lg text-[var(--ink-secondary)] sm:text-2xl">
@@ -430,9 +457,17 @@ ${authorHeader} \\
               <h2 className="text-sm font-semibold tracking-tight">
                 {isZh ? "分享此快闪群" : "Share this flock"}
               </h2>
-              <span className="font-mono-code hidden truncate rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] text-[var(--ink-muted)] sm:inline-block">
-                /{view.slug}
+              <span
+                title={`/${view.slug}`}
+                className="font-mono-code hidden truncate rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] text-[var(--ink-muted)] sm:inline-block"
+              >
+                /{shortSlug}
               </span>
+              {isTwelveWord && (
+                <span className="font-mono-code hidden shrink-0 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] sm:inline-block">
+                  {isZh ? "12 词私密" : "12 words"}
+                </span>
+              )}
             </div>
             <div className="flex shrink-0 items-center gap-1">
               <button
@@ -521,11 +556,35 @@ ${authorHeader} \\
               {/* Verbal coordinate + QR block */}
               <div className="flex flex-col items-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-4 text-center">
                 <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--ink-muted)]">
-                  {isZh ? "读出这两个词" : "Say these two words"}
+                  {isTwelveWord
+                    ? isZh
+                      ? "12 词私密短语"
+                      : "12-word secret phrase"
+                    : isZh
+                      ? "读出这两个词"
+                      : "Say these two words"}
                 </span>
-                <div className="font-mono-code mt-1 max-w-full break-words text-2xl font-bold tracking-tight sm:text-3xl">
-                  {word1} <span className="text-[var(--ink-muted)]">—</span> {word2}
-                </div>
+                {isTwelveWord ? (
+                  <div className="mt-2.5 grid w-full grid-cols-2 gap-1.5 sm:grid-cols-3">
+                    {slugWords.map((word, idx) => (
+                      <div
+                        key={`${idx}-${word}`}
+                        className="flex items-baseline gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2 py-1 text-left"
+                      >
+                        <span className="font-mono-code text-[10px] text-[var(--ink-muted)] tabular-nums">
+                          {String(idx + 1).padStart(2, "0")}
+                        </span>
+                        <span className="font-mono-code truncate text-xs font-semibold text-[var(--ink-primary)]">
+                          {word}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="font-mono-code mt-1 max-w-full break-words text-2xl font-bold tracking-tight sm:text-3xl">
+                    {word1} <span className="text-[var(--ink-muted)]">—</span> {word2}
+                  </div>
+                )}
 
                 <div className="mt-3.5 rounded-xl border border-[var(--border-hairline)] bg-white p-2 shadow-[0_2px_10px_rgba(0,0,0,0.04)]">
                   <PopflockQrCode
@@ -536,7 +595,10 @@ ${authorHeader} \\
                   />
                 </div>
 
-                <p className="font-mono-code mt-2.5 max-w-full truncate text-[11px] text-[var(--ink-muted)]">
+                <p
+                  title={shareUrl}
+                  className="font-mono-code mt-2.5 max-w-full truncate text-[11px] text-[var(--ink-muted)]"
+                >
                   {shareUrl}
                 </p>
               </div>
@@ -569,12 +631,24 @@ ${authorHeader} \\
                   {copiedId === "words" ? (
                     <>
                       <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                      {isZh ? "双词已复制" : "Words copied"}
+                      {isTwelveWord
+                        ? isZh
+                          ? "12 个词已复制"
+                          : "12 words copied"
+                        : isZh
+                          ? "双词已复制"
+                          : "Words copied"}
                     </>
                   ) : (
                     <>
                       <Copy className="h-3.5 w-3.5" />
-                      {isZh ? "复制两个词" : "Copy 2 words"}
+                      {isTwelveWord
+                        ? isZh
+                          ? "复制 12 个词"
+                          : "Copy 12 words"
+                        : isZh
+                          ? "复制两个词"
+                          : "Copy 2 words"}
                     </>
                   )}
                 </button>

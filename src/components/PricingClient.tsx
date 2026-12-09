@@ -104,7 +104,7 @@ export function PricingClient({
   const freeFeatures = isZh
     ? [
         "无需注册，两个词即可开群并分享",
-        `快闪群最长保持 ${FREE_MAX_TTL_HOURS} 小时（15分 / 1小时 / 4小时 / 24小时）`,
+        `快闪群最长保持 ${FREE_MAX_TTL_HOURS} 小时（1小时 / 4小时 / 24小时）`,
         `每个快闪群包含 ${FREE_AI_CALLS_PER_FLOCK} 次免费实时 AI 摘要`,
         "不限参与人数、发帖、回复、点赞与实时投票",
         "支持口令保护、到期自动只读锁定与主持人管理",
@@ -113,7 +113,7 @@ export function PricingClient({
       ]
     : [
         "Instant two-word flocks — zero signup required",
-        `Flock lifespans up to ${FREE_MAX_TTL_HOURS} hours (15m, 1h, 4h, 24h)`,
+        `Flock lifespans up to ${FREE_MAX_TTL_HOURS} hours (1h, 4h, 24h)`,
         `${FREE_AI_CALLS_PER_FLOCK} free live AI Recaps per flock`,
         "Unlimited participants, replies, likes, polls & live sync",
         "Optional PIN lock, read-only archive & host moderation",
@@ -494,8 +494,8 @@ export function PricingClient({
               </p>
               <p className="mt-1 text-[11px] leading-relaxed text-[var(--ink-muted)]">
                 {isZh
-                  ? "从 15 分钟闪电讨论到多日项目或永久快闪群，随时按需手动锁定为只读。"
-                  : "From 15-minute standups to multi-day or permanent flocks, locking cleanly whenever you want."}
+                  ? "从 1 小时闪电讨论到多日项目或永久快闪群，随时按需手动锁定为只读。"
+                  : "From 1-hour standups to multi-day or permanent flocks, locking cleanly whenever you want."}
               </p>
             </div>
             <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)]/70 p-4">
@@ -665,8 +665,8 @@ export function PricingClient({
             </nav>
             <span>
               {isZh
-                ? "供真人、匿名者与 AI Agent 实时互动的双词快闪群。"
-                : "Pop-up flocks for humans, anons & AI agents."}
+                ? "供真人、匿名者与 Agent 实时互动的双词快闪群。"
+                : "Pop-up flocks for humans, anons & agents."}
             </span>
           </div>
         </div>

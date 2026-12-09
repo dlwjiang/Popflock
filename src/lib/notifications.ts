@@ -1,5 +1,6 @@
 import { buildMentionRegex } from "./mentions";
 import { decodePollOption, isPollOptionContent } from "./polls";
+import { formatSlugShort } from "./words";
 import type {
   AuthorColorId,
   PublicAuthorIdentity,
@@ -271,7 +272,7 @@ export function formatRoomDocumentTitle(params: {
   ambientUnreadCount: number;
   isHidden: boolean;
 }): string {
-  const base = `/${params.slug} | Popflock`;
+  const base = `/${formatSlugShort(params.slug)} | Popflock`;
   if (!params.isHidden) return base;
   if (params.personalUnreadCount > 0) {
     return `(${params.personalUnreadCount}) ${base}`;

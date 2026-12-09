@@ -59,6 +59,18 @@ const nextConfig: NextConfig = {
         source: "/:slug([a-z]{2,20}-[a-z]{2,20}).txt",
         destination: "/api/caches/:slug?format=txt",
       },
+      {
+        source: "/:slug([a-z]{2,20}(?:-[a-z]{2,20}){11}).json",
+        destination: "/api/caches/:slug?format=json",
+      },
+      {
+        source: "/:slug([a-z]{2,20}(?:-[a-z]{2,20}){11}).md",
+        destination: "/api/caches/:slug?format=md",
+      },
+      {
+        source: "/:slug([a-z]{2,20}(?:-[a-z]{2,20}){11}).txt",
+        destination: "/api/caches/:slug?format=txt",
+      },
     ];
   },
 };

@@ -56,8 +56,8 @@ export const POPFLOCK_DEFINITION: LocalizedText = {
  * and `/llms.txt` / `/llms-full.txt`.
  */
 export const POPFLOCK_FEATURE_LIST: readonly string[] = [
-  "Instant no-signup browser rooms joined by a spoken two-word code or Big-Screen QR code",
-  "Ephemeral auto-locking rooms (15m to 30 days) or Permanent rooms that stay open indefinitely",
+  "Instant no-signup browser rooms joined by a spoken two-word code, a 12-word secret phrase, or Big-Screen QR code",
+  "Ephemeral auto-locking rooms (1h to 30 days) or Permanent rooms that stay open indefinitely",
   "Live threaded discussions with color-coded pseudonyms and customizable avatars",
   "Inline 2–4 choice live polls with real-time percentage bars and switchable votes",
   `Screenshot and image sharing (up to ${MAX_ATTACHMENTS_PER_POST} images per post)`,
@@ -145,8 +145,8 @@ export const COMPARISON_ROWS: readonly ComparisonRow[] = [
     },
     values: {
       popflock: {
-        en: `Both — 15m–${PRO_MAX_DAYS}d auto-lock archive or Permanent`,
-        zh: `两者皆可 — 15分至${PRO_MAX_DAYS}天自动锁定或永久开放`,
+        en: `Both — 1h–${PRO_MAX_DAYS}d auto-lock archive or Permanent`,
+        zh: `两者皆可 — 1小时至${PRO_MAX_DAYS}天自动锁定或永久开放`,
       },
       whatsapp: {
         en: "Permanent groups only",
@@ -303,8 +303,8 @@ export const LANDING_FAQS: readonly FaqItem[] = [
       zh: "双词房间地址和大屏二维码是如何运作的？",
     },
     a: {
-      en: "Every new flock receives a curated, phonetic-safe two-word address such as amber-otter drawn from over 60,000 combinations chosen to be easy to say aloud across a room. Hosts can read the two words out loud, share the short link, or open Big-Screen QR mode—with an optional 4–16 character PIN when a room needs access control.",
-      zh: "每个新建的快闪群都会从超过 60,000 个易读、无谐音混淆的组合中自动分配双词地址（例如 amber-otter），方便现场直接口播。主持人可口头念出两个词、发送短链接或投屏大屏二维码，并按需设置 4–16 位访问口令。",
+      en: "Every new flock receives a curated, phonetic-safe two-word address such as amber-otter drawn from over 60,000 combinations chosen to be easy to say aloud across a room — or hosts can toggle on a 12-word secret phrase (mini BIP-32 style) for an unguessable room address. Hosts can read the words out loud, share the link, or open Big-Screen QR mode, with an optional 4–16 character PIN when a room needs access control.",
+      zh: "每个新建的快闪群默认从超过 60,000 个易读、无谐音混淆的组合中自动分配双词地址（例如 amber-otter），方便现场直接口播；也可以在高级选项中开启 12 词私密短语（迷你 BIP-32 风格）生成难以猜测的房间地址。主持人可口头念出词语、发送链接或投屏大屏二维码，并按需设置 4–16 位访问口令。",
     },
   },
   {
@@ -314,8 +314,8 @@ export const LANDING_FAQS: readonly FaqItem[] = [
       zh: "Popflock 的房间是临时自动过期还是永久保存的？",
     },
     a: {
-      en: `Popflock supports both. Free flocks auto-lock into a clean read-only archive after 15 minutes up to ${FREE_MAX_TTL_HOURS} hours so nothing is deleted when an event ends. Popflock Pro unlocks multi-day rooms up to ${PRO_MAX_DAYS} days, Permanent rooms that stay open indefinitely, and anytime unlocking of expired flocks.`,
-      zh: `两种都支持。免费快闪群可在 15 分钟至 ${FREE_MAX_TTL_HOURS} 小时后自动锁定为只读档案，散场不丢记录。Popflock Pro 支持最长 ${PRO_MAX_DAYS} 天的多日群、永不自动锁定的永久房间，以及随时重新解锁已到期的快闪群。`,
+      en: `Popflock supports both. Free flocks auto-lock into a clean read-only archive after 1 hour up to ${FREE_MAX_TTL_HOURS} hours so nothing is deleted when an event ends. Popflock Pro unlocks multi-day rooms up to ${PRO_MAX_DAYS} days, Permanent rooms that stay open indefinitely, and anytime unlocking of expired flocks.`,
+      zh: `两种都支持。免费快闪群可在 1 小时至 ${FREE_MAX_TTL_HOURS} 小时后自动锁定为只读档案，散场不丢记录。Popflock Pro 支持最长 ${PRO_MAX_DAYS} 天的多日群、永不自动锁定的永久房间，以及随时重新解锁已到期的快闪群。`,
     },
   },
   {

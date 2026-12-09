@@ -1,6 +1,8 @@
 import type { UserPlan, UserProfileRecord } from "./types";
 
 export const FREE_AI_CALLS_PER_FLOCK = 10;
+export const MIN_TTL_HOURS = 1;
+export const DEFAULT_TTL_HOURS = 1;
 export const FREE_MAX_TTL_HOURS = 24;
 export const PRO_MAX_TTL_HOURS = 720;
 export const PERMANENT_EXPIRES_AT = "9999-12-31T23:59:59.000Z";

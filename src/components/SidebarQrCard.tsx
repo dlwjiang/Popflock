@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { Check, Copy, Lock, Maximize2 } from "lucide-react";
 import { PopflockQrCode } from "./PopflockQrCode";
 import { useLocale } from "@/lib/i18n";
+import { formatSlugShort, isTwelveWordSlug } from "@/lib/words";
 
 export interface PortalJoinEvent {
   eventId: string;
@@ -114,14 +115,24 @@ export function SidebarQrCard({
               </span>
             </p>
           ) : (
-            <p className="font-mono-code truncate text-xs font-semibold text-[var(--ink-primary)]">
-              /{slug}
+            <p
+              title={`/${slug}`}
+              className="font-mono-code truncate text-xs font-semibold text-[var(--ink-primary)]"
+            >
+              /{formatSlugShort(slug)}
             </p>
           )}
-          {hasPin && !recentJoinerName && (
-            <p className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-medium text-[var(--ink-secondary)]">
-              <Lock aria-hidden="true" className="h-2.5 w-2.5" />
-              <span>{isZh ? "需访问口令" : "PIN protected"}</span>
+          {!recentJoinerName && (isTwelveWordSlug(slug) || hasPin) && (
+            <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+              {isTwelveWordSlug(slug) && (
+                <span>{isZh ? "12 词私密" : "12-word secret"}</span>
+              )}
+              {hasPin && (
+                <span className="inline-flex items-center gap-1">
+                  <Lock aria-hidden="true" className="h-2.5 w-2.5" />
+                  <span>{isZh ? "需访问口令" : "PIN protected"}</span>
+                </span>
+              )}
             </p>
           )}
         </div>

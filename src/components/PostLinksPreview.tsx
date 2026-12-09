@@ -14,6 +14,7 @@ import type { ExternalUrlDescriptor } from "@/lib/links";
 import { isPermanentExpiresAt } from "@/lib/plans";
 import { buildThreadPath } from "@/lib/threads";
 import type { FlockLinkPreview } from "@/lib/types";
+import { formatSlugShort, isTwelveWordSlug } from "@/lib/words";
 
 interface PostLinksPreviewProps {
   currentSlug?: string;
@@ -61,11 +62,20 @@ export function PostLinksPreview({
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <GitBranch className="h-3.5 w-3.5 shrink-0 text-[var(--ink-secondary)]" />
-                    <span className="font-mono-code text-[12px] font-semibold text-[var(--ink-primary)]">
-                      /{slug}
+                    <span
+                      title={`/${slug}`}
+                      className="font-mono-code truncate text-[12px] font-semibold text-[var(--ink-primary)]"
+                    >
+                      /{formatSlugShort(slug)}
                     </span>
                     <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
-                      {isZh ? "关联群" : "Flock"}
+                      {isTwelveWordSlug(slug)
+                        ? isZh
+                          ? "12 词关联群"
+                          : "12-word flock"
+                        : isZh
+                          ? "关联群"
+                          : "Flock"}
                     </span>
                     {loaded && exists && preview.hasPin && (
                       <span className="inline-flex items-center gap-0.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">

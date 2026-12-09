@@ -10,6 +10,7 @@ import {
   ChevronDown,
   Clock,
   Infinity as InfinityIcon,
+  KeyRound,
   Lock,
   Moon,
   Plus,
@@ -36,9 +37,9 @@ import {
   shouldSkipFlockIntro,
 } from "@/lib/flock-intro-gate";
 import { LocaleToggle, useLocale } from "@/lib/i18n";
-import { FREE_MAX_TTL_HOURS } from "@/lib/plans";
+import { DEFAULT_TTL_HOURS, FREE_MAX_TTL_HOURS } from "@/lib/plans";
 import { sanitizePollOptions } from "@/lib/polls";
-import { isValidSlug, normalizeSlug } from "@/lib/words";
+import { isValidSlug, normalizeSlug, SECRET_PHRASE_WORD_COUNT } from "@/lib/words";
 
 const useIsomorphicLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect;
@@ -67,43 +68,19 @@ const LandingFooter = dynamic(
 // sessionStorage also prevents replaying it on repeated loads in the same tab.
 let hasPlayedIntroInSpa = false;
 
-const PROMPT_SUGGESTIONS: Array<{ id: string; label: { en: string; zh: string }; prompt: { en: string; zh: string } }> = [
-  {
-    id: "event",
-    label: { en: "Event Q&A", zh: "现场问答" },
-    prompt: {
-      en: "Drop questions, reactions, and takeaways from today's session.",
-      zh: "欢迎发帖提问、分享收获和实时吐槽。",
-    },
-  },
-  {
-    id: "checkin",
-    label: { en: "Quick poll", zh: "团队表决" },
-    prompt: {
-      en: "What should we focus on next?",
-      zh: "接下来我们优先推进哪一项？",
-    },
-  },
-  {
-    id: "agents",
-    label: { en: "Human × Bot", zh: "人机共创" },
-    prompt: {
-      en: "Open flock for humans and AI agents — post via web or POST /posts.",
-      zh: "真人与 AI Agent 同屏交流的快闪群，支持网页或 API 直接发帖。",
-    },
-  },
-];
-
-const TWO_WORDS_ERROR = {
-  en: "Flock addresses use exactly two words (e.g. amber otter).",
-  zh: "快闪群地址由两个英文单词组成，例如 amber otter。",
+const ADDRESS_WORDS_ERROR = {
+  en: "Flock addresses use either 2 words (e.g. amber otter) or a 12-word secret phrase.",
+  zh: "快闪群地址须为 2 个英文单词（如 amber otter）或 12 词密语。",
 };
 
 const CREATE_ERRORS_ZH: Partial<Record<string, string>> = {
   INVALID_PIN: "访问口令须为 4 至 16 个字符。",
-  NAMESPACE_BUSY: "暂时无法分配双词地址，请重试。",
+  INVALID_WORD_COUNT: "词数须为 2 词或 12 词。",
+  NAMESPACE_BUSY: "暂时无法分配快闪群地址，请重试。",
   PRO_REQUIRED: "超过 24 小时的快闪群需要 Popflock Pro。",
 };
+
+const EMPTY_TWELVE_WORDS: string[] = Array.from({ length: SECRET_PHRASE_WORD_COUNT }, () => "");
 
 export function HomeClient() {
 
@@ -111,19 +88,25 @@ export function HomeClient() {
   const { locale, isZh } = useLocale();
   const { isPro, openUpgradeModal } = useAuth();
   const { openPreferences } = useConsent();
+  const [joinMode, setJoinMode] = useState<"two" | "twelve">("two");
   const [word1, setWord1] = useState("");
   const [word2, setWord2] = useState("");
+  const [twelveWords, setTwelveWords] = useState<string[]>(() => [...EMPTY_TWELVE_WORDS]);
   const word1Ref = useRef<HTMLInputElement>(null);
   const word2Ref = useRef<HTMLInputElement>(null);
+  const twelveWordRefs = useRef<Array<HTMLInputElement | null>>([]);
   const promptInputRef = useRef<HTMLInputElement>(null);
+  const pollTitleInputRef = useRef<HTMLInputElement>(null);
 
   const [showOptions, setShowOptions] = useState(false);
   const [showJoinBar, setShowJoinBar] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [pin, setPin] = useState("");
-  const [ttlHours, setTtlHours] = useState<number | "permanent">(24);
+  const [useTwelveWords, setUseTwelveWords] = useState(false);
+  const [ttlHours, setTtlHours] = useState<number | "permanent">(DEFAULT_TTL_HOURS);
   const [votingEnabled, setVotingEnabled] = useState(true);
   const [includeStarterPoll, setIncludeStarterPoll] = useState(false);
+  const [pollTitle, setPollTitle] = useState("");
   const [pollOptionsDraft, setPollOptionsDraft] = useState<string[]>(["", ""]);
 
   const [creating, setCreating] = useState(false);
@@ -224,29 +207,56 @@ export function HomeClient() {
       if (intent === "poll") {
         setVotingEnabled(true);
         setIncludeStarterPoll(true);
-        setTtlHours(24);
+        setTtlHours(DEFAULT_TTL_HOURS);
       } else if (intent === "agents") {
         setIncludeStarterPoll(false);
-        setTtlHours(isPro ? 168 : 24);
+        setTtlHours(isPro ? 168 : DEFAULT_TTL_HOURS);
       } else {
         setIncludeStarterPoll(false);
-        setTtlHours(24);
+        setTtlHours(DEFAULT_TTL_HOURS);
       }
       scrollToTop();
       window.setTimeout(() => {
-        promptInputRef.current?.focus();
+        if (intent === "poll") {
+          pollTitleInputRef.current?.focus();
+        } else {
+          promptInputRef.current?.focus();
+        }
       }, 360);
     },
     [isPro, scrollToTop]
   );
+
+  const applyTwelveWordPaste = (parts: string[], startIndex = 0) => {
+    setJoinMode("twelve");
+    setTwelveWords((prev) => {
+      const next = parts.length === SECRET_PHRASE_WORD_COUNT ? [...EMPTY_TWELVE_WORDS] : [...prev];
+      const base = parts.length === SECRET_PHRASE_WORD_COUNT ? 0 : startIndex;
+      for (let i = 0; i < parts.length && base + i < SECRET_PHRASE_WORD_COUNT; i++) {
+        next[base + i] = parts[i].slice(0, 20);
+      }
+      return next;
+    });
+    const nextFocus = Math.min(
+      SECRET_PHRASE_WORD_COUNT - 1,
+      (parts.length === SECRET_PHRASE_WORD_COUNT ? 0 : startIndex) + parts.length
+    );
+    window.setTimeout(() => {
+      twelveWordRefs.current[nextFocus]?.focus();
+    }, 20);
+  };
 
   const handleWord1Change = (value: string) => {
     setError(null);
     if (/[\s\-/]/.test(value.trim())) {
       const normalized = normalizeSlug(value);
       const parts = normalized.split("-").filter(Boolean);
+      if (parts.length === SECRET_PHRASE_WORD_COUNT) {
+        applyTwelveWordPaste(parts, 0);
+        return;
+      }
       if (parts.length > 2) {
-        setError(TWO_WORDS_ERROR);
+        setError(ADDRESS_WORDS_ERROR);
         return;
       }
       if (parts.length === 2) {
@@ -272,8 +282,12 @@ export function HomeClient() {
     if (/[\s\-/]/.test(value.trim())) {
       const normalized = normalizeSlug(value);
       const parts = normalized.split("-").filter(Boolean);
+      if (parts.length === SECRET_PHRASE_WORD_COUNT) {
+        applyTwelveWordPaste(parts, 0);
+        return;
+      }
       if (parts.length > 2) {
-        setError(TWO_WORDS_ERROR);
+        setError(ADDRESS_WORDS_ERROR);
         return;
       }
       if (parts.length === 2) {
@@ -285,15 +299,58 @@ export function HomeClient() {
     setWord2(value.replace(/[^a-zA-Z]/g, "").toLowerCase().slice(0, 20));
   };
 
+  const handleTwelveWordChange = (index: number, value: string) => {
+    setError(null);
+    if (/[\s\-/\n]/.test(value.trim())) {
+      const normalized = normalizeSlug(value);
+      const parts = normalized.split("-").filter(Boolean);
+      if (parts.length === 2 && index === 0 && twelveWords.every((w) => !w)) {
+        setJoinMode("two");
+        setWord1(parts[0]);
+        setWord2(parts[1]);
+        window.setTimeout(() => word2Ref.current?.focus(), 20);
+        return;
+      }
+      if (parts.length > 1) {
+        if (parts.length > SECRET_PHRASE_WORD_COUNT) {
+          setError(ADDRESS_WORDS_ERROR);
+          return;
+        }
+        applyTwelveWordPaste(parts, index);
+        return;
+      }
+    }
+    if (value.endsWith(" ") || value.endsWith("-")) {
+      const clean = value.replace(/[^a-zA-Z]/g, "").toLowerCase().slice(0, 20);
+      setTwelveWords((prev) => prev.map((item, i) => (i === index ? clean : item)));
+      if (clean.length > 0 && index < SECRET_PHRASE_WORD_COUNT - 1) {
+        twelveWordRefs.current[index + 1]?.focus();
+      }
+      return;
+    }
+    const clean = value.replace(/[^a-zA-Z]/g, "").toLowerCase().slice(0, 20);
+    setTwelveWords((prev) => prev.map((item, i) => (i === index ? clean : item)));
+  };
+
   const handleOpenCache = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    const slug = normalizeSlug(`${word1} ${word2}`);
+    const slug =
+      joinMode === "twelve"
+        ? normalizeSlug(twelveWords.join(" "))
+        : normalizeSlug(`${word1} ${word2}`);
     if (!isValidSlug(slug)) {
-      setError({
-        en: "Enter two simple words, like amber otter.",
-        zh: "请输入两个英文单词，例如 amber otter。",
-      });
+      setError(
+        joinMode === "twelve"
+          ? {
+              en: "Enter all 12 words of the secret phrase.",
+              zh: "请完整输入 12 个英文单词。",
+            }
+          : {
+              en: "Enter two simple words, like amber otter.",
+              zh: "请输入两个英文单词，例如 amber otter。",
+            }
+      );
       return;
     }
     router.push(`/${slug}`);
@@ -330,13 +387,18 @@ export function HomeClient() {
         body: JSON.stringify({
           prompt: useCustom ? prompt.trim() || undefined : undefined,
           pin: appliedPin || undefined,
-          ttlHours: useCustom && typeof ttlHours === "number" ? ttlHours : 24,
+          wordCount: useCustom && useTwelveWords ? SECRET_PHRASE_WORD_COUNT : undefined,
+          ttlHours: useCustom && typeof ttlHours === "number" ? ttlHours : DEFAULT_TTL_HOURS,
           permanent: useCustom && ttlHours === "permanent" ? true : undefined,
           votingEnabled: useCustom
             ? includeStarterPoll
               ? true
               : votingEnabled
             : true,
+          pollTitle:
+            useCustom && includeStarterPoll && cleanedPollOptions.length >= 2
+              ? pollTitle.trim() || undefined
+              : undefined,
           pollOptions:
             cleanedPollOptions.length >= 2 ? cleanedPollOptions : undefined,
           displayName: preferredName || undefined,
@@ -400,11 +462,20 @@ export function HomeClient() {
     setShowJoinBar(!showJoinBar);
     if (!showJoinBar) {
       setShowOptions(false);
-      window.setTimeout(() => word1Ref.current?.focus(), 60);
+      window.setTimeout(() => {
+        if (joinMode === "twelve") {
+          twelveWordRefs.current[0]?.focus();
+        } else {
+          word1Ref.current?.focus();
+        }
+      }, 60);
     }
   };
 
-  const canOpen = isValidSlug(normalizeSlug(`${word1} ${word2}`));
+  const canOpen =
+    joinMode === "twelve"
+      ? isValidSlug(normalizeSlug(twelveWords.join(" ")))
+      : isValidSlug(normalizeSlug(`${word1} ${word2}`));
 
   return (
     <div className="flex min-h-dvh flex-col">
@@ -488,9 +559,9 @@ export function HomeClient() {
               type="button"
               onClick={() => createFlock()}
               disabled={creating}
-              className="hidden h-8 items-center gap-1 rounded-full bg-[var(--accent-ink)] px-2.5 text-xs font-semibold text-[var(--accent-contrast)] transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:opacity-90 disabled:opacity-50 sm:inline-flex sm:gap-1.5 sm:px-3.5"
+              className="group hidden h-8 cursor-pointer items-center gap-1 rounded-full bg-[var(--accent-ink)] px-3 text-xs font-semibold text-[var(--accent-contrast)] shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_1px_2px_rgba(0,0,0,0.14)] transition-all duration-150 ease-spring hover:brightness-110 motion-safe:active:scale-[0.97] disabled:opacity-50 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_1px_2px_rgba(0,0,0,0.4)] dark:hover:brightness-95 sm:inline-flex sm:gap-1.5 sm:px-3.5"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-3.5 w-3.5 transition-transform duration-200 group-hover:rotate-90" />
               <span className="whitespace-nowrap">{isZh ? "开个快闪群" : "Start a flock"}</span>
             </button>
           </div>
@@ -555,7 +626,7 @@ export function HomeClient() {
                   <AvatarBadge avatarId="fox" colorHex="#059669" size="xs" eager className="rounded-full ring-2 ring-[var(--bg-card)]" />
                   <AvatarBadge avatarId="typewriter-bot" colorHex="#D97706" size="xs" eager className="rounded-full ring-2 ring-[var(--bg-card)]" />
                 </span>
-                <span>{isZh ? "真人 · 匿名者 · AI Agent — 无需注册" : "Humans · Anons · AI agents — no signup required"}</span>
+                <span>{isZh ? "真人 · 匿名者 · Agents — 无需注册" : "Humans · Anons · Agents — no signup required"}</span>
               </div>
 
               <h1 className="text-3xl font-semibold tracking-[-0.035em] leading-[1.06] text-[var(--ink-primary)] sm:text-5xl xl:text-[52px]">
@@ -579,8 +650,8 @@ export function HomeClient() {
                 className={`mt-3.5 max-w-lg text-sm leading-relaxed text-[var(--ink-secondary)] sm:text-[15px] ${stageClass("animate-hero-float")}`}
               >
                 {isZh
-                  ? "免注册的实时快闪群：真人、匿名参与者与 AI Agent 同屏发帖盖楼——念出两个词、投屏扫码，或一行命令接入 Bot。"
-                  : "An instant, pseudonymous micro-feed where humans, anons, and AI agents post in live threads — say two words aloud, project a QR, or plug in a bot."}
+                  ? "免注册的实时快闪群：真人、匿名参与者与 Agent 同屏发帖盖楼——念出两个词、投屏扫码，或一行命令接入 Bot。"
+                  : "An instant, pseudonymous micro-feed where humans, anons, and agents post in live threads — say two words aloud, project a QR, or plug in a bot."}
               </p>
 
               {/* Hero CTAs */}
@@ -593,12 +664,12 @@ export function HomeClient() {
                     type="button"
                     onClick={() => createFlock()}
                     disabled={creating}
-                    className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[var(--accent-ink)] px-5 text-sm font-semibold text-[var(--accent-contrast)] shadow-[0_6px_20px_rgba(0,0,0,0.08)] transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:opacity-90 disabled:opacity-50"
+                    className="group relative inline-flex h-11 cursor-pointer items-center justify-center gap-2 rounded-xl border border-black/15 bg-[var(--accent-ink)] px-5 text-sm font-semibold tracking-[-0.01em] text-[var(--accent-contrast)] shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_1px_2px_rgba(0,0,0,0.14),0_10px_24px_-8px_rgba(0,0,0,0.32)] transition-all duration-200 ease-spring hover:-translate-y-0.5 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_2px_4px_rgba(0,0,0,0.18),0_14px_28px_-8px_rgba(0,0,0,0.38)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-canvas)] motion-safe:active:translate-y-0 motion-safe:active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/15 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.5),0_1px_2px_rgba(0,0,0,0.4),0_10px_24px_-8px_rgba(0,0,0,0.6)] dark:hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.6),0_2px_6px_rgba(0,0,0,0.45),0_14px_28px_-8px_rgba(0,0,0,0.7)]"
                   >
-                    <Plus className="h-4 w-4" />
+                    <Plus className="h-4 w-4 transition-transform duration-200 group-hover:rotate-90" />
                     <span>
                       {creating
-                        ? (isZh ? "正在分配双词地址…" : "Picking two words...")
+                        ? (isZh ? "正在创建快闪群…" : "Creating flock...")
                         : (isZh ? "开个快闪群" : "Start a flock")}
                     </span>
                   </button>
@@ -608,14 +679,14 @@ export function HomeClient() {
                     onClick={handleToggleJoinBar}
                     aria-expanded={showJoinBar}
                     aria-controls={showJoinBar ? "join-cache" : undefined}
-                    className={`inline-flex h-11 items-center justify-center gap-2 rounded-xl border px-4 text-sm font-medium transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] ${
+                    className={`group inline-flex h-11 cursor-pointer items-center justify-center gap-2 rounded-xl border px-4.5 text-sm font-medium tracking-[-0.01em] transition-all duration-200 ease-spring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-canvas)] motion-safe:active:translate-y-0 motion-safe:active:scale-[0.98] ${
                       showJoinBar
-                        ? "border-[var(--ink-primary)] bg-[var(--bg-subtle)] text-[var(--ink-primary)]"
-                        : "border-[var(--border-strong)] bg-[var(--bg-card)]/90 text-[var(--ink-primary)] backdrop-blur-sm hover:bg-[var(--bg-subtle)]"
+                        ? "border-[var(--ink-primary)]/50 bg-[var(--bg-subtle)] text-[var(--ink-primary)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.06)]"
+                        : "border-[var(--border-strong)] bg-[var(--bg-card)]/95 text-[var(--ink-primary)] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_1px_2px_rgba(0,0,0,0.04),0_6px_16px_-8px_rgba(0,0,0,0.12)] backdrop-blur-sm hover:-translate-y-0.5 hover:border-[var(--ink-primary)]/40 hover:bg-[var(--bg-card)] hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_6px_rgba(0,0,0,0.06),0_10px_22px_-8px_rgba(0,0,0,0.16)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_1px_2px_rgba(0,0,0,0.3),0_6px_16px_-8px_rgba(0,0,0,0.45)] dark:hover:border-[var(--ink-primary)]/45 dark:hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.1),0_2px_6px_rgba(0,0,0,0.35),0_10px_22px_-8px_rgba(0,0,0,0.55)]"
                     }`}
                   >
-                    <span>{isZh ? "输入双词加入" : "Join with two words"}</span>
-                    <ArrowRight className="h-4 w-4" />
+                    <span>{isZh ? "加入快闪群" : "Join a flock"}</span>
+                    <ArrowRight className="h-4 w-4 text-[var(--ink-muted)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--ink-primary)]" />
                   </button>
                 </div>
 
@@ -632,24 +703,14 @@ export function HomeClient() {
                     }}
                     aria-expanded={showOptions}
                     aria-controls={showOptions ? "cache-options" : undefined}
-                    className="inline-flex items-center gap-1 font-medium transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:text-[var(--ink-primary)]"
+                    className="inline-flex cursor-pointer items-center gap-1 font-medium transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:text-[var(--ink-primary)]"
                   >
                     <SlidersHorizontal className="h-3 w-3" />
-                    <span>
-                      {showOptions
-                        ? (isZh ? "收起自定义设置" : "Hide custom options")
-                        : (isZh ? "自定义话题、投票或口令" : "Customize topic, poll, or PIN")}
-                    </span>
+                    <span>{isZh ? "自定义快闪群" : "Customize flock"}</span>
                     <ChevronDown
                       className={`h-3 w-3 transition-transform ${showOptions ? "rotate-180" : ""}`}
                     />
                   </button>
-                  <span aria-hidden="true" className="hidden opacity-40 sm:inline">
-                    ·
-                  </span>
-                  <span className="hidden sm:inline">
-                    {isZh ? "无需注册 · 无算法流 · 到期自动锁定" : "No signup required · No algo feed · Auto-locks"}
-                  </span>
                 </div>
 
                 {/* Clearly labeled Join Existing Flock bar (revealed on click) */}
@@ -659,80 +720,199 @@ export function HomeClient() {
                     onSubmit={handleOpenCache}
                     className="animate-panel-enter mt-3.5 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)]/95 p-4 text-left shadow-[0_10px_30px_rgba(0,0,0,0.08)] backdrop-blur-md"
                   >
-                    <p id="join-cache-hint" className="mb-2 text-xs font-medium text-[var(--ink-secondary)]">
-                      {isZh ? "拿到双词地址？输入两个英文单词立刻加入快闪群。" : "Got two words from a host or friend? Enter them to join the flock:"}
-                    </p>
-                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-                      <div className="flex flex-1 items-center gap-2">
-                        <input
-                          ref={word1Ref}
-                          type="text"
-                          inputMode="text"
-                          autoCapitalize="none"
-                          autoCorrect="off"
-                          spellCheck={false}
-                          placeholder={isZh ? "第一个词" : "first word"}
-                          aria-label={isZh ? "第一个英文单词" : "First word"}
-                          aria-describedby="join-cache-hint"
-                          value={word1}
-                          onChange={(e) => handleWord1Change(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (
-                              e.key === "ArrowRight" &&
-                              e.currentTarget.selectionStart === word1.length &&
-                              e.currentTarget.selectionEnd === word1.length
-                            ) {
-                              e.preventDefault();
-                              word2Ref.current?.focus();
-                              word2Ref.current?.setSelectionRange(0, 0);
-                            }
-                          }}
-                          className="font-mono-code h-11 w-full min-w-0 flex-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-center text-[15px] font-medium text-[var(--ink-primary)] outline-none transition placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:text-[var(--ink-muted)]/60 hover:border-[var(--border-strong)] focus:border-[var(--ink-primary)] focus:bg-[var(--bg-card)] focus:ring-2 focus:ring-[var(--ink-primary)]/10"
-                        />
-                        <span
-                          aria-hidden="true"
-                          className={`h-[2px] w-2.5 shrink-0 rounded-full transition-colors ${
-                            canOpen
-                              ? "bg-[var(--ink-primary)]"
-                              : "bg-[var(--border-strong)]"
-                          }`}
-                        />
-                        <input
-                          ref={word2Ref}
-                          type="text"
-                          inputMode="text"
-                          autoCapitalize="none"
-                          autoCorrect="off"
-                          spellCheck={false}
-                          placeholder={isZh ? "第二个词" : "second word"}
-                          aria-label={isZh ? "第二个英文单词" : "Second word"}
-                          value={word2}
-                          onChange={(e) => handleWord2Change(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Backspace" && word2.length === 0) {
-                              word1Ref.current?.focus();
-                            } else if (
-                              e.key === "ArrowLeft" &&
-                              e.currentTarget.selectionStart === 0 &&
-                              e.currentTarget.selectionEnd === 0
-                            ) {
-                              e.preventDefault();
-                              word1Ref.current?.focus();
-                              word1Ref.current?.setSelectionRange(word1.length, word1.length);
-                            }
-                          }}
-                          className="font-mono-code h-11 w-full min-w-0 flex-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-center text-[15px] font-medium text-[var(--ink-primary)] outline-none transition placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:text-[var(--ink-muted)]/60 hover:border-[var(--border-strong)] focus:border-[var(--ink-primary)] focus:bg-[var(--bg-card)] focus:ring-2 focus:ring-[var(--ink-primary)]/10"
-                        />
-                      </div>
-                      <button
-                        type="submit"
-                        disabled={!canOpen}
-                        className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent-ink)] px-5 text-sm font-semibold text-[var(--accent-contrast)] transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <p id="join-cache-hint" className="text-xs font-medium text-[var(--ink-secondary)]">
+                        {joinMode === "twelve"
+                          ? (isZh
+                              ? "输入或粘贴 12 词密语即可进入私密快闪群："
+                              : "Enter or paste a 12-word secret phrase:")
+                          : (isZh
+                              ? "拿到双词地址？输入两个英文单词立刻加入："
+                              : "Got a flock code? Enter the words to join:")}
+                      </p>
+                      <div
+                        role="group"
+                        aria-label={isZh ? "地址长度" : "Address length"}
+                        className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-0.5 text-[11px]"
                       >
-                        <span>{isZh ? "进入快闪群" : "Join flock"}</span>
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            setJoinMode("two");
+                            window.setTimeout(() => word1Ref.current?.focus(), 20);
+                          }}
+                          aria-pressed={joinMode === "two"}
+                          className={`rounded-md px-2 py-0.5 font-medium transition ${
+                            joinMode === "two"
+                              ? "bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
+                              : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          {isZh ? "2 词" : "2 words"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            setJoinMode("twelve");
+                            window.setTimeout(() => twelveWordRefs.current[0]?.focus(), 20);
+                          }}
+                          aria-pressed={joinMode === "twelve"}
+                          className={`rounded-md px-2 py-0.5 font-medium transition ${
+                            joinMode === "twelve"
+                              ? "bg-[var(--accent-ink)] text-[var(--accent-contrast)]"
+                              : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          {isZh ? "12 词" : "12 words"}
+                        </button>
+                      </div>
                     </div>
+
+                    {joinMode === "two" ? (
+                      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                        <div className="flex flex-1 items-center gap-2">
+                          <input
+                            ref={word1Ref}
+                            type="text"
+                            inputMode="text"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            placeholder={isZh ? "第一个词" : "first word"}
+                            aria-label={isZh ? "第一个英文单词" : "First word"}
+                            aria-describedby="join-cache-hint"
+                            value={word1}
+                            onChange={(e) => handleWord1Change(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (
+                                e.key === "ArrowRight" &&
+                                e.currentTarget.selectionStart === word1.length &&
+                                e.currentTarget.selectionEnd === word1.length
+                              ) {
+                                e.preventDefault();
+                                word2Ref.current?.focus();
+                                word2Ref.current?.setSelectionRange(0, 0);
+                              }
+                            }}
+                            className="font-mono-code h-11 w-full min-w-0 flex-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-center text-[15px] font-medium text-[var(--ink-primary)] outline-none transition placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:text-[var(--ink-muted)]/60 hover:border-[var(--border-strong)] focus:border-[var(--ink-primary)] focus:bg-[var(--bg-card)] focus:ring-2 focus:ring-[var(--ink-primary)]/10"
+                          />
+                          <span
+                            aria-hidden="true"
+                            className={`h-[2px] w-2.5 shrink-0 rounded-full transition-colors ${
+                              canOpen
+                                ? "bg-[var(--ink-primary)]"
+                                : "bg-[var(--border-strong)]"
+                            }`}
+                          />
+                          <input
+                            ref={word2Ref}
+                            type="text"
+                            inputMode="text"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            placeholder={isZh ? "第二个词" : "second word"}
+                            aria-label={isZh ? "第二个英文单词" : "Second word"}
+                            value={word2}
+                            onChange={(e) => handleWord2Change(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Backspace" && word2.length === 0) {
+                                word1Ref.current?.focus();
+                              } else if (
+                                e.key === "ArrowLeft" &&
+                                e.currentTarget.selectionStart === 0 &&
+                                e.currentTarget.selectionEnd === 0
+                              ) {
+                                e.preventDefault();
+                                word1Ref.current?.focus();
+                                word1Ref.current?.setSelectionRange(word1.length, word1.length);
+                              }
+                            }}
+                            className="font-mono-code h-11 w-full min-w-0 flex-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-center text-[15px] font-medium text-[var(--ink-primary)] outline-none transition placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:text-[var(--ink-muted)]/60 hover:border-[var(--border-strong)] focus:border-[var(--ink-primary)] focus:bg-[var(--bg-card)] focus:ring-2 focus:ring-[var(--ink-primary)]/10"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={!canOpen}
+                          className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent-ink)] px-5 text-sm font-semibold text-[var(--accent-contrast)] transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <span>{isZh ? "进入快闪群" : "Join flock"}</span>
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                          {twelveWords.map((word, idx) => (
+                            <div
+                              key={idx}
+                              className="flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-1 focus-within:border-[var(--ink-primary)] focus-within:bg-[var(--bg-card)] focus-within:ring-2 focus-within:ring-[var(--ink-primary)]/10"
+                            >
+                              <span className="font-mono-code w-4 shrink-0 select-none text-[10px] tabular-nums text-[var(--ink-muted)]">
+                                {String(idx + 1).padStart(2, "0")}
+                              </span>
+                              <input
+                                ref={(el) => {
+                                  twelveWordRefs.current[idx] = el;
+                                }}
+                                type="text"
+                                inputMode="text"
+                                autoCapitalize="none"
+                                autoCorrect="off"
+                                spellCheck={false}
+                                aria-label={isZh ? `第 ${idx + 1} 个单词` : `Word ${idx + 1}`}
+                                placeholder={isZh ? `词 ${idx + 1}` : `word ${idx + 1}`}
+                                value={word}
+                                onChange={(e) => handleTwelveWordChange(idx, e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Backspace" && word.length === 0 && idx > 0) {
+                                    e.preventDefault();
+                                    twelveWordRefs.current[idx - 1]?.focus();
+                                  } else if (
+                                    e.key === "ArrowLeft" &&
+                                    e.currentTarget.selectionStart === 0 &&
+                                    e.currentTarget.selectionEnd === 0 &&
+                                    idx > 0
+                                  ) {
+                                    e.preventDefault();
+                                    const prevEl = twelveWordRefs.current[idx - 1];
+                                    prevEl?.focus();
+                                    const len = twelveWords[idx - 1]?.length ?? 0;
+                                    prevEl?.setSelectionRange(len, len);
+                                  } else if (
+                                    e.key === "ArrowRight" &&
+                                    e.currentTarget.selectionStart === word.length &&
+                                    e.currentTarget.selectionEnd === word.length &&
+                                    idx < SECRET_PHRASE_WORD_COUNT - 1
+                                  ) {
+                                    e.preventDefault();
+                                    const nextEl = twelveWordRefs.current[idx + 1];
+                                    nextEl?.focus();
+                                    nextEl?.setSelectionRange(0, 0);
+                                  }
+                                }}
+                                className="font-mono-code h-7 w-full min-w-0 bg-transparent text-xs font-medium text-[var(--ink-primary)] outline-none placeholder:font-sans placeholder:font-normal placeholder:text-[var(--ink-muted)]/50"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-[var(--ink-muted)]">
+                            {isZh ? "支持在任意输入框直接粘贴整段 12 词" : "Tip: paste all 12 words into any box"}
+                          </span>
+                          <button
+                            type="submit"
+                            disabled={!canOpen}
+                            className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent-ink)] px-4 text-xs font-semibold text-[var(--accent-contrast)] transition-all duration-150 ease-spring motion-safe:active:scale-[0.97] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            <span>{isZh ? "解锁并加入" : "Join flock"}</span>
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </form>
                 )}
 
@@ -745,39 +925,18 @@ export function HomeClient() {
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                       <div className="sm:col-span-2">
                         <label htmlFor="cache-prompt" className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
-                          {includeStarterPoll
-                            ? (isZh ? "开场投票问题" : "Starter poll question")
-                            : (isZh ? "开场话题（选填）" : "Topic or prompt (optional)")}
+                          {isZh ? "开场话题（选填）" : "Topic or prompt (optional)"}
                         </label>
                         <input
                           ref={promptInputRef}
                           id="cache-prompt"
                           type="text"
                           maxLength={280}
-                          placeholder={
-                            includeStarterPoll
-                              ? (isZh ? "例如：大家觉得我们最应该先推进哪一项？" : "e.g. What should we focus on next?")
-                              : (isZh ? "例如：今天发布会的实时提问、快闪讨论或人机协作" : "e.g. Live keynote Q&A, workshop notes, or human + bot thread")
-                          }
+                          placeholder={isZh ? "大家都在忙什么？" : "What is everyone working on?"}
                           value={prompt}
                           onChange={(e) => setPrompt(e.target.value)}
                           className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-base outline-none focus:border-[var(--ink-primary)] focus:bg-[var(--bg-card)] sm:text-sm"
                         />
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                          <span className="text-[11px] text-[var(--ink-muted)]">
-                            {isZh ? "灵感：" : "Ideas:"}
-                          </span>
-                          {PROMPT_SUGGESTIONS.map((item) => (
-                            <button
-                              key={item.id}
-                              type="button"
-                              onClick={() => setPrompt(item.prompt[locale])}
-                              className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
-                            >
-                              {item.label[locale]}
-                            </button>
-                          ))}
-                        </div>
                       </div>
                       <div>
                         <label htmlFor="cache-pin" className="mb-1 flex items-center gap-1 text-xs font-medium text-[var(--ink-secondary)]">
@@ -795,6 +954,32 @@ export function HomeClient() {
                           className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-base outline-none focus:border-[var(--ink-primary)] focus:bg-[var(--bg-card)] sm:text-sm"
                         />
                       </div>
+                    </div>
+
+                    {/* 12-word secret phrase toggle (mini BIP-32 style) */}
+                    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-3">
+                      <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-[var(--ink-secondary)]">
+                        <span className="inline-flex items-center gap-1.5">
+                          <KeyRound className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                          <span>{isZh ? "使用 12 词密语地址" : "Use a 12-word secret phrase"}</span>
+                          <span className="font-mono-code rounded bg-[var(--bg-subtle)] px-1.5 py-px text-[10px] font-medium text-[var(--ink-muted)]">
+                            mini BIP-32
+                          </span>
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={useTwelveWords}
+                          onChange={(e) => setUseTwelveWords(e.target.checked)}
+                          className="h-3.5 w-3.5 accent-zinc-900 transition-all duration-150 dark:accent-zinc-100"
+                        />
+                      </label>
+                      {useTwelveWords && (
+                        <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--ink-muted)]">
+                          {isZh
+                            ? "用 12 个随机英文单词替代双词地址（类似助记词），极难被猜中，无需额外口令即可私密分享。"
+                            : "Generates a 12-word recovery-style phrase instead of 2 words — unguessable without needing a PIN."}
+                        </p>
+                      )}
                     </div>
 
                     {/* Independent starter poll toggle */}
@@ -818,7 +1003,29 @@ export function HomeClient() {
 
                       {includeStarterPoll && (
                         <div className="mt-2.5 space-y-2 border-t border-[var(--border-hairline)] pt-2.5">
-                          <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <label
+                              htmlFor="starter-poll-title"
+                              className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]"
+                            >
+                              {isZh ? "投票标题" : "Poll title"}
+                            </label>
+                            <input
+                              ref={pollTitleInputRef}
+                              id="starter-poll-title"
+                              type="text"
+                              maxLength={280}
+                              value={pollTitle}
+                              onChange={(e) => setPollTitle(e.target.value)}
+                              placeholder={
+                                isZh
+                                  ? "例如：今天最想先讨论哪一项？"
+                                  : "e.g. What should we focus on next?"
+                              }
+                              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-card)] px-2.5 py-1.5 text-base outline-none focus:border-[var(--ink-primary)] sm:text-xs"
+                            />
+                          </div>
+                          <div className="flex items-center justify-between gap-2 pt-0.5">
                             <span className="text-[11px] text-[var(--ink-muted)]">
                               {isZh ? "填写 2–4 个选项（每条投票每人限投 1 票，可改投）" : "Add 2–4 choices (1 vote per person per poll, switchable)"}
                             </span>
@@ -876,7 +1083,6 @@ export function HomeClient() {
                         </span>
                         {(
                           [
-                            { value: 0.25, label: isZh ? "15 分钟" : "15m", proOnly: false },
                             { value: 1, label: isZh ? "1 小时" : "1h", proOnly: false },
                             { value: 6, label: isZh ? "6 小时" : "6h", proOnly: false },
                             { value: 24, label: isZh ? "24 小时" : "24h", proOnly: false },
@@ -942,7 +1148,7 @@ export function HomeClient() {
                       >
                         <span>
                           {creating
-                            ? (isZh ? "正在创建…" : "Creating...")
+                            ? (isZh ? "正在创建快闪群…" : "Creating flock...")
                             : (isZh ? "按此配置开群" : "Create custom flock")}
                         </span>
                         <ArrowRight className="h-3.5 w-3.5" />
